@@ -32,12 +32,20 @@ export const resolveRef = <T>(doc: OpenAPIV3.Document, ref: string): T => {
 
   for (const segment of path) {
     if (current === null || typeof current !== 'object') {
-      throw new Error(`Invalid $ref path: ${ref}`);
+      throw new Error(`Invalid $ref path "${ref}": segment "${segment}" is not navigable.`);
     }
     current = (current as Record<string, unknown>)[segment];
   }
 
   if (current === undefined) {
+    const schemaMatch = ref.match(/^#\/components\/schemas\/(.+)$/);
+    if (schemaMatch) {
+      throw new Error(
+        `$ref not found: ${ref}\n` +
+          `  Schema "${schemaMatch[1]}" is not defined under components.schemas. ` +
+          `Check for typos or a missing schema definition.`,
+      );
+    }
     throw new Error(`$ref not found: ${ref}`);
   }
 

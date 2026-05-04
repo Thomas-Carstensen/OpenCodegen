@@ -30,7 +30,7 @@ describe('loadConfig', () => {
 
   test('throws for missing default export', async () => {
     await expect(loadConfig(join(fixturesDir, 'no-default-export.ts'))).rejects.toThrow(
-      'Config file must have a default export',
+      'has no default export',
     );
   });
 

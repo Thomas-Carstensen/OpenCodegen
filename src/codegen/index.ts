@@ -1,5 +1,6 @@
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
 import type {OpenCodegenConfig} from '../config/schema.js';
 import {generateBase} from './base.js';
@@ -97,8 +98,33 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
 };
 
 /**
+ * Format file content with Prettier.
+ * Resolves the user's prettier config (walks up from the file's location);
+ * falls back to prettier defaults if no config is found.
+ * Throws a descriptive error if formatting fails (e.g. invalid syntax in
+ * generated output - this would indicate a codegen bug).
+ */
+const formatWithPrettier = async (filePath: string, content: string): Promise<string> => {
+  const userConfig = await prettier.resolveConfig(filePath);
+  try {
+    return await prettier.format(content, {
+      ...userConfig,
+      filepath: filePath,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Failed to format generated file ${filePath} with Prettier. ` +
+        `This usually indicates invalid syntax in the generated code (a codegen bug).\n\n` +
+        `Prettier error: ${message}`,
+    );
+  }
+};
+
+/**
  * Write generated files to the target directory.
  * Creates the directory if it doesn't exist.
+ * Each file is formatted with Prettier before being written.
  */
 export const writeGeneratedFiles = async (files: GeneratedFiles, targetDir: string): Promise<void> => {
   // Ensure target directory exists
@@ -107,6 +133,7 @@ export const writeGeneratedFiles = async (files: GeneratedFiles, targetDir: stri
   // Write each file
   for (const [filename, content] of files) {
     const filePath = join(targetDir, filename);
-    await writeFile(filePath, content, 'utf-8');
+    const formatted = await formatWithPrettier(filePath, content);
+    await writeFile(filePath, formatted, 'utf-8');
   }
 };

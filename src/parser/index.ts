@@ -29,7 +29,9 @@ const getFormat = (source: string, contentType?: string): 'json' | 'yaml' => {
   if (ext === '.json') return 'json';
   if (ext === '.yaml' || ext === '.yml') return 'yaml';
 
-  throw new Error(`Unsupported file format. Expected .json, .yaml, or .yml extension.`);
+  throw new Error(
+    `Unsupported file format for "${source}". Expected .json, .yaml, or .yml extension.`,
+  );
 };
 
 /**
@@ -39,7 +41,9 @@ const fetchContent = async (url: string): Promise<{content: string; contentType?
   const response = await fetch(url);
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+    throw new Error(
+      `Failed to fetch OpenAPI spec from ${url}: HTTP ${response.status} ${response.statusText}`,
+    );
   }
 
   const content = await response.text();
@@ -80,34 +84,48 @@ export const parseOpenApiSpec = async (source: string): Promise<OpenAPIV3.Docume
   const format = getFormat(source, contentType);
   const doc = parseContent(content, format);
 
-  if (!isValidOpenApiDoc(doc)) {
-    throw new Error('Invalid OpenAPI document: missing openapi version or paths');
-  }
+  validateOpenApiDoc(doc);
 
-  return doc;
+  return doc as OpenAPIV3.Document;
 };
 
 /**
- * Basic validation that the document looks like an OpenAPI spec.
+ * Validate that the document looks like an OpenAPI 3.0+ spec.
+ * Throws a descriptive error pointing at the specific problem.
  */
-const isValidOpenApiDoc = (doc: unknown): doc is OpenAPIV3.Document => {
+const validateOpenApiDoc = (doc: unknown): void => {
   if (typeof doc !== 'object' || doc === null) {
-    return false;
+    throw new Error('Invalid OpenAPI document: parsed content is not an object');
   }
 
   const obj = doc as Record<string, unknown>;
 
-  // Must have openapi version starting with "3."
+  // Detect Swagger 2.0 - common mistake, give specific guidance
+  if (typeof obj['swagger'] === 'string') {
+    throw new Error(
+      `Invalid OpenAPI document: this is a Swagger ${obj['swagger']} (OpenAPI 2.x) spec, ` +
+        `which is not supported. OpenCodegen requires OpenAPI 3.0+. ` +
+        `Convert your spec with a tool like swagger2openapi (https://github.com/Mermade/oas-kit).`,
+    );
+  }
+
+  if (obj['openapi'] === undefined) {
+    throw new Error(
+      `Invalid OpenAPI document: missing required "openapi" field. ` +
+        `Expected a version string like "3.0.0".`,
+    );
+  }
+
   if (typeof obj['openapi'] !== 'string' || !obj['openapi'].startsWith('3.')) {
-    return false;
+    throw new Error(
+      `Invalid OpenAPI document: unsupported openapi version "${obj['openapi']}". ` +
+        `OpenCodegen requires OpenAPI 3.0+ (e.g. "3.0.0", "3.1.0").`,
+    );
   }
 
-  // Must have paths object
-  if (typeof obj['paths'] !== 'object') {
-    return false;
+  if (typeof obj['paths'] !== 'object' || obj['paths'] === null) {
+    throw new Error('Invalid OpenAPI document: missing required "paths" object.');
   }
-
-  return true;
 };
 
 /**
