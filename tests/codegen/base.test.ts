@@ -54,7 +54,7 @@ describe('generateBase', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('body?: unknown;');
-    expect(result).toContain('JSON.stringify(options.body)');
+    expect(result).toContain('JSON.stringify(options.body, this.config.replacer)');
     expect(result).toContain("headers['Content-Type'] = 'application/json'");
   });
 
@@ -98,5 +98,159 @@ describe('generateBase', () => {
 
     expect(result).toContain("typeof this.config.headers === 'function'");
     expect(result).toContain('await this.config.headers()');
+  });
+
+  test('generates JsonReviver type', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('export type JsonReviver = (key: string, value: unknown) => unknown;');
+  });
+
+  test('generates JsonReplacer type', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('export type JsonReplacer = (key: string, value: unknown) => unknown;');
+  });
+
+  test('ApiConfig includes reviver option', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('reviver?: JsonReviver;');
+  });
+
+  test('ApiConfig includes replacer option', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('replacer?: JsonReplacer;');
+  });
+
+  test('request method uses reviver for JSON parsing', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('JSON.parse(text, this.config.reviver)');
+  });
+
+  test('request method uses replacer for JSON serialization', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('JSON.stringify(options.body, this.config.replacer)');
+  });
+});
+
+describe('generateBase with dayjs', () => {
+  const dayjsConfig: CodegenConfig = {
+    ...defaultConfig,
+    dateType: 'dayjs',
+  };
+
+  test('includes dayjs import', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain("import dayjs from 'dayjs';");
+  });
+
+  test('generates dayjsReviver function', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('const dayjsReviver: JsonReviver');
+    expect(result).toContain('ISO_DATE_PATTERN.test(value)');
+    expect(result).toContain('return dayjs(value);');
+  });
+
+  test('generates dayjsReplacer function', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('const dayjsReplacer: JsonReplacer');
+    expect(result).toContain('dayjs.isDayjs(value)');
+    expect(result).toContain('return value.toISOString();');
+  });
+
+  test('BaseClient has private reviver/replacer properties', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('private readonly reviver: JsonReviver;');
+    expect(result).toContain('private readonly replacer: JsonReplacer;');
+  });
+
+  test('constructor initializes reviver/replacer with defaults', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('this.reviver = config.reviver ?? dayjsReviver;');
+    expect(result).toContain('this.replacer = config.replacer ?? dayjsReplacer;');
+  });
+
+  test('request method uses this.reviver for dayjs mode', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('JSON.parse(text, this.reviver)');
+    expect(result).not.toContain('this.config.reviver');
+  });
+
+  test('request method uses this.replacer for dayjs mode', () => {
+    const result = generateBase(dayjsConfig);
+
+    expect(result).toContain('JSON.stringify(options.body, this.replacer)');
+    expect(result).not.toContain('this.config.replacer');
+  });
+
+  test('non-dayjs mode does not include dayjs import', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).not.toContain("import dayjs from 'dayjs'");
+    expect(result).not.toContain('dayjsReviver');
+    expect(result).not.toContain('dayjsReplacer');
+  });
+});
+
+describe('generateBase with AbortSignal', () => {
+  test('request options include signal parameter', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('signal?: AbortSignal;');
+  });
+
+  test('fetch call includes signal', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('signal: options?.signal,');
+  });
+});
+
+describe('generateBase with typed error responses', () => {
+  test('generates ApiErrorBody type for single error type', () => {
+    const errorTypes = new Set(['ProblemDetails']);
+    const result = generateBase({config: defaultConfig, errorTypes});
+
+    expect(result).toContain('export type ApiErrorBody = ProblemDetails;');
+    expect(result).toContain('body?: ApiErrorBody;');
+  });
+
+  test('generates ApiErrorBody union for multiple error types', () => {
+    const errorTypes = new Set(['ValidationError', 'NotFoundError']);
+    const result = generateBase({config: defaultConfig, errorTypes});
+
+    expect(result).toContain('export type ApiErrorBody = NotFoundError | ValidationError;');
+    expect(result).toContain('body?: ApiErrorBody;');
+  });
+
+  test('imports error types from types.ts', () => {
+    const errorTypes = new Set(['ProblemDetails']);
+    const result = generateBase({config: defaultConfig, errorTypes});
+
+    expect(result).toContain("import type { ProblemDetails } from './types.js';");
+  });
+
+  test('no ApiErrorBody when no error types', () => {
+    const result = generateBase({config: defaultConfig, errorTypes: new Set()});
+
+    expect(result).not.toContain('ApiErrorBody');
+    expect(result).toContain('body?: unknown;');
+  });
+
+  test('backward compatible with config-only signature', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('body?: unknown;');
+    expect(result).not.toContain('ApiErrorBody');
   });
 });

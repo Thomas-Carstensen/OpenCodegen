@@ -27,6 +27,8 @@ interface GenerationContext {
   inlineEnums: InlineEnum[];
   /** Maps schema name to its discriminator literal info */
   discriminatorLiterals: Map<string, DiscriminatorLiteral>;
+  /** Track if Dayjs type is used (for import generation) */
+  usesDayjs: boolean;
 }
 
 /**
@@ -63,6 +65,22 @@ export const formatPropertyName = (name: string): string => {
   }
   // Quote the property name, escaping any single quotes inside
   return `'${name.replace(/'/g, "\\'")}'`;
+};
+
+/**
+ * Format a description as a JSDoc comment.
+ * Returns empty string if no description provided.
+ */
+export const formatJsDoc = (description: string | undefined, indent: string = ''): string => {
+  if (!description) return '';
+
+  const lines = description.split('\n');
+  if (lines.length === 1) {
+    return `${indent}/** ${description} */\n`;
+  }
+
+  const formatted = lines.map((line) => `${indent} * ${line}`).join('\n');
+  return `${indent}/**\n${formatted}\n${indent} */\n`;
 };
 
 /**
@@ -181,6 +199,10 @@ export const schemaToTypeString = (
     case 'string':
       // Check for date formats
       if (schemaObj.format === 'date' || schemaObj.format === 'date-time') {
+        if (ctx.config.dateType === 'dayjs') {
+          ctx.usesDayjs = true;
+          return 'Dayjs';
+        }
         return ctx.config.dateType;
       }
       return 'string';
@@ -335,8 +357,8 @@ interface PropertyOptions {
 }
 
 /**
- * Generate a single property declaration.
- * Returns the property as a string like "name?: string" or "'@type': string".
+ * Generate a single property declaration with optional JSDoc.
+ * Returns the property with optional JSDoc comment on the line above.
  */
 const generateProperty = (opts: PropertyOptions): string => {
   const {propName, propSchema, isRequired, ctx, parentName, overrideType, forceRequired} = opts;
@@ -362,7 +384,11 @@ const generateProperty = (opts: PropertyOptions): string => {
   const isActuallyRequired = forceRequired || isRequired;
   const optionalMark = isActuallyRequired ? '' : '?';
 
-  return `${tsName}${optionalMark}: ${fullType}`;
+  // Get description for JSDoc
+  const description = 'description' in resolved ? resolved.description : undefined;
+  const jsDoc = description ? `/** ${description} */\n  ` : '';
+
+  return `${jsDoc}${tsName}${optionalMark}: ${fullType}`;
 };
 
 /**
@@ -483,31 +509,37 @@ export const generateInterface = (
   }
 
   const schemaObj = schema as OpenAPIV3.SchemaObject;
+  const description = schemaObj.description;
 
   // Handle enum at top level
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
-    return generateEnum(name, schemaObj.enum as (string | number)[], ctx.config);
+    const jsDoc = formatJsDoc(description);
+    return `${jsDoc}${generateEnum(name, schemaObj.enum as (string | number)[], ctx.config)}`;
   }
 
   // Handle allOf (inheritance)
   if (schemaObj.allOf) {
-    return generateAllOfInterface(name, schemaObj.allOf, ctx);
+    const jsDoc = formatJsDoc(description);
+    return `${jsDoc}${generateAllOfInterface(name, schemaObj.allOf, ctx)}`;
   }
 
   // Handle oneOf/anyOf (union types)
   if (schemaObj.oneOf) {
+    const jsDoc = formatJsDoc(description);
     const unionType = handleUnionType(schemaObj.oneOf, ctx);
-    return `export type ${name} = ${unionType};`;
+    return `${jsDoc}export type ${name} = ${unionType};`;
   }
   if (schemaObj.anyOf) {
+    const jsDoc = formatJsDoc(description);
     const unionType = handleUnionType(schemaObj.anyOf, ctx);
-    return `export type ${name} = ${unionType};`;
+    return `${jsDoc}export type ${name} = ${unionType};`;
   }
 
   // Handle non-object types at top level
   if (schemaObj.type !== 'object' && !schemaObj.properties) {
+    const jsDoc = formatJsDoc(description);
     const typeStr = schemaToTypeString(schemaObj, ctx, name);
-    return `export type ${name} = ${typeStr};`;
+    return `${jsDoc}export type ${name} = ${typeStr};`;
   }
 
   const hasProperties = schemaObj.properties && Object.keys(schemaObj.properties).length > 0;
@@ -515,18 +547,21 @@ export const generateInterface = (
 
   // Pure dictionary - no fixed properties, just additionalProperties
   if (!hasProperties && hasAdditionalProps) {
+    const jsDoc = formatJsDoc(description);
     const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
-    return `export type ${name} = Record<string, ${valueType}>;`;
+    return `${jsDoc}export type ${name} = Record<string, ${valueType}>;`;
   }
 
   // Empty object without properties
   if (!hasProperties) {
-    return `export interface ${name} {}`;
+    const jsDoc = formatJsDoc(description);
+    return `${jsDoc}export interface ${name} {}`;
   }
 
   // Object with fixed properties
+  const jsDoc = formatJsDoc(description);
   const props = generateProperties(schemaObj, ctx, name);
-  const lines: string[] = [`export interface ${name} {`];
+  const lines: string[] = [`${jsDoc}export interface ${name} {`];
 
   for (const prop of props) {
     lines.push(`  ${prop};`);
@@ -542,7 +577,7 @@ export const generateInterface = (
       // Typed additionalProperties - can't use interface, fall back to type
       console.warn(`Warning: ${name} has mixed properties with typed additionalProperties, using intersection type`);
       const propsBlock = props.map((p) => `  ${p};`).join('\n');
-      return `export type ${name} = {\n${propsBlock}\n} & Record<string, ${valueType}>;`;
+      return `${jsDoc}export type ${name} = {\n${propsBlock}\n} & Record<string, ${valueType}>;`;
     }
   }
 
@@ -630,6 +665,7 @@ export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenCo
     config: fullConfig,
     inlineEnums: [],
     discriminatorLiterals,
+    usesDayjs: false,
   };
 
   // First pass: generate all interfaces (this collects inline enums)
@@ -638,11 +674,17 @@ export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenCo
     interfaces.push(generateInterface(name, schema, ctx));
   }
 
-  // Build output: inline enums first, then interfaces
+  // Build output: imports, inline enums, then interfaces
   const parts: string[] = [];
 
   parts.push('// Generated by OpenCodegen - do not edit manually');
   parts.push('');
+
+  // Add dayjs import if used
+  if (ctx.usesDayjs) {
+    parts.push("import type { Dayjs } from 'dayjs';");
+    parts.push('');
+  }
 
   // Add inline enums
   if (ctx.inlineEnums.length > 0) {

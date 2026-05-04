@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateClients, getClientClassNames, getClientFileNames} from '../../src/codegen/clients.js';
+import {generateClients, getClientClassNames, getClientFileNames, collectErrorTypes} from '../../src/codegen/clients.js';
 
 // Helper to create a minimal OpenAPI document
 const createDoc = (
@@ -185,7 +185,8 @@ describe('generateClients', () => {
     const content = files.get('pets-client.ts')!;
 
     expect(content).toContain('async createPet(body: Pet, requestOptions?:');
-    expect(content).toContain('{ body, headers: requestOptions?.headers }');
+    expect(content).toContain('body, headers: requestOptions?.headers');
+    expect(content).toContain('signal: requestOptions?.signal');
   });
 
   test('extracts response type from 200 response', () => {
@@ -340,8 +341,82 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('requestOptions?: { headers?: Record<string, string> }');
+    expect(content).toContain('requestOptions?: { headers?: Record<string, string>; signal?: AbortSignal }');
     expect(content).toContain('headers: requestOptions?.headers');
+    expect(content).toContain('signal: requestOptions?.signal');
+  });
+
+  test('generates JSDoc from operation summary', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {
+          tags: ['pets'],
+          operationId: 'listPets',
+          summary: 'List all pets',
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('/**');
+    expect(content).toContain('* List all pets');
+    expect(content).toContain('*/');
+  });
+
+  test('generates JSDoc with @param for path parameters', () => {
+    const doc = createDoc({
+      '/pets/{petId}': {
+        get: {
+          tags: ['pets'],
+          operationId: 'getPetById',
+          summary: 'Get a pet by ID',
+          parameters: [
+            {
+              name: 'petId',
+              in: 'path',
+              required: true,
+              description: 'The unique pet identifier',
+              schema: {type: 'integer'},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('* Get a pet by ID');
+    expect(content).toContain('@param petId - The unique pet identifier');
+  });
+
+  test('generates JSDoc with @returns', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {'application/json': {schema: {type: 'array', items: {$ref: '#/components/schemas/Pet'}}}},
+              },
+            },
+          },
+        },
+      },
+      {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('@returns Pet[]');
   });
 });
 
@@ -391,5 +466,135 @@ describe('getClientFileNames', () => {
 
     expect(names).toContain('pets-client');
     expect(names).toContain('users-client');
+  });
+});
+
+describe('collectErrorTypes', () => {
+  test('collects error types from 4xx responses', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {description: 'OK'},
+              '400': {
+                description: 'Bad Request',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/ValidationError'}}},
+              },
+            },
+          },
+        },
+      },
+      {ValidationError: {type: 'object', properties: {message: {type: 'string'}}}},
+    );
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    expect(errorTypes.has('ValidationError')).toBe(true);
+  });
+
+  test('collects error types from 5xx responses', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {description: 'OK'},
+              '500': {
+                description: 'Server Error',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/ServerError'}}},
+              },
+            },
+          },
+        },
+      },
+      {ServerError: {type: 'object', properties: {code: {type: 'string'}}}},
+    );
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    expect(errorTypes.has('ServerError')).toBe(true);
+  });
+
+  test('collects error types from default response', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {description: 'OK'},
+              default: {
+                description: 'Error',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/ProblemDetails'}}},
+              },
+            },
+          },
+        },
+      },
+      {ProblemDetails: {type: 'object', properties: {title: {type: 'string'}}}},
+    );
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    expect(errorTypes.has('ProblemDetails')).toBe(true);
+  });
+
+  test('returns empty set when no error responses', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {
+          tags: ['pets'],
+          operationId: 'listPets',
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    expect(errorTypes.size).toBe(0);
+  });
+
+  test('deduplicates error types across operations', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {description: 'OK'},
+              '400': {
+                description: 'Bad Request',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/ValidationError'}}},
+              },
+            },
+          },
+          post: {
+            tags: ['pets'],
+            operationId: 'createPet',
+            responses: {
+              '201': {description: 'Created'},
+              '400': {
+                description: 'Bad Request',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/ValidationError'}}},
+              },
+            },
+          },
+        },
+      },
+      {ValidationError: {type: 'object', properties: {message: {type: 'string'}}}},
+    );
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    expect(errorTypes.size).toBe(1);
+    expect(errorTypes.has('ValidationError')).toBe(true);
   });
 });

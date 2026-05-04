@@ -46,10 +46,12 @@ export interface CodegenConfig {
    *
    * - `'string'` - Dates are typed as `string` (safer, no parsing needed)
    * - `'Date'` - Dates are typed as `Date` (requires parsing from JSON)
+   * - `'dayjs'` - Dates are typed as `Dayjs` (requires `dayjs` package installed)
+   *   Automatically generates reviver/replacer for JSON serialization.
    *
    * @default 'string'
    */
-  dateType: 'string' | 'Date';
+  dateType: 'string' | 'Date' | 'dayjs';
 
   /**
    * How to generate TypeScript types for OpenAPI enums.

@@ -335,7 +335,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, dateType: 'string'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('createdAt?: string;');
@@ -353,11 +353,30 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, dateType: 'Date'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('createdAt?: Date;');
     expect(result).toContain('birthday?: Date;');
+  });
+
+  test('handles date formats with dayjs config', () => {
+    const doc = createDoc({});
+    const schema: OpenAPIV3.SchemaObject = {
+      type: 'object',
+      properties: {
+        createdAt: {type: 'string', format: 'date-time'},
+        birthday: {type: 'string', format: 'date'},
+      },
+    };
+
+    const config: CodegenConfig = {...defaultConfig, dateType: 'dayjs'};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false};
+    const result = generateInterface('User', schema, ctx);
+
+    expect(result).toContain('createdAt?: Dayjs;');
+    expect(result).toContain('birthday?: Dayjs;');
+    expect(ctx.usesDayjs).toBe(true);
   });
 
   test('handles array properties', () => {
@@ -972,5 +991,88 @@ describe('generateTypes', () => {
     expect(result).toContain('created_at?: string;');
     // Default enumType is 'constObject'
     expect(result).toContain('export const UserStatus = {');
+  });
+
+  test('generates Dayjs import when dateType is dayjs', () => {
+    const doc = createDoc({
+      User: {
+        type: 'object',
+        properties: {
+          createdAt: {type: 'string', format: 'date-time'},
+        },
+      },
+    });
+
+    const result = generateTypes(doc, {dateType: 'dayjs'});
+
+    expect(result).toContain("import type { Dayjs } from 'dayjs';");
+    expect(result).toContain('createdAt?: Dayjs;');
+  });
+
+  test('does not generate Dayjs import when no date fields', () => {
+    const doc = createDoc({
+      User: {
+        type: 'object',
+        properties: {
+          name: {type: 'string'},
+        },
+      },
+    });
+
+    const result = generateTypes(doc, {dateType: 'dayjs'});
+
+    expect(result).not.toContain("import type { Dayjs }");
+    expect(result).toContain('name?: string;');
+  });
+
+  test('generates JSDoc for interface from schema description', () => {
+    const doc = createDoc({
+      User: {
+        type: 'object',
+        description: 'Represents a user in the system',
+        properties: {
+          name: {type: 'string'},
+        },
+      },
+    });
+
+    const result = generateTypes(doc, defaultConfig);
+
+    expect(result).toContain('/** Represents a user in the system */');
+    expect(result).toContain('export interface User {');
+  });
+
+  test('generates JSDoc for properties from property description', () => {
+    const doc = createDoc({
+      User: {
+        type: 'object',
+        properties: {
+          name: {type: 'string', description: 'The user full name'},
+          email: {type: 'string', description: 'Email address'},
+        },
+      },
+    });
+
+    const result = generateTypes(doc, defaultConfig);
+
+    expect(result).toContain('/** The user full name */');
+    expect(result).toContain('/** Email address */');
+  });
+
+  test('handles interface without description', () => {
+    const doc = createDoc({
+      User: {
+        type: 'object',
+        properties: {
+          name: {type: 'string'},
+        },
+      },
+    });
+
+    const result = generateTypes(doc, defaultConfig);
+
+    // Should not have JSDoc before interface (no description)
+    expect(result).toContain('export interface User {');
+    expect(result).not.toContain('/** */');
   });
 });

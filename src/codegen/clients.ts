@@ -21,6 +21,10 @@ interface ParsedOperation {
   requestBody?: OpenAPIV3.RequestBodyObject;
   responseType: string;
   hasRequestBody: boolean;
+  /** Operation summary (short description) */
+  summary?: string;
+  /** Operation description (detailed) */
+  description?: string;
 }
 
 /**
@@ -124,6 +128,65 @@ const getResponseType = (
 };
 
 /**
+ * Check if a status code is an error code (4xx or 5xx).
+ */
+const isErrorCode = (code: string): boolean => {
+  return code.startsWith('4') || code.startsWith('5') || code === 'default';
+};
+
+/**
+ * Get error response type from a response object.
+ */
+const getErrorResponseType = (
+  response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
+  config: CodegenConfig,
+): string | null => {
+  if (isRef(response)) return null;
+
+  const responseObj = response as OpenAPIV3.ResponseObject;
+  const content = responseObj.content;
+
+  if (!content) return null;
+
+  const jsonContent = content['application/json'];
+  if (jsonContent?.schema) {
+    return getTypeFromSchema(jsonContent.schema, config);
+  }
+
+  return null;
+};
+
+/**
+ * Collect all unique error response types from an OpenAPI document.
+ */
+export const collectErrorTypes = (
+  doc: OpenAPIV3.Document,
+  config: CodegenConfig,
+): Set<string> => {
+  const errorTypes = new Set<string>();
+
+  for (const pathItem of Object.values(doc.paths ?? {})) {
+    if (!pathItem) continue;
+
+    for (const method of HTTP_METHODS) {
+      const operation = pathItem[method] as OpenAPIV3.OperationObject | undefined;
+      if (!operation?.responses) continue;
+
+      for (const [code, response] of Object.entries(operation.responses)) {
+        if (!isErrorCode(code)) continue;
+
+        const errorType = getErrorResponseType(response, config);
+        if (errorType && errorType !== 'unknown') {
+          errorTypes.add(errorType);
+        }
+      }
+    }
+  }
+
+  return errorTypes;
+};
+
+/**
  * Get the request body type for an operation.
  */
 const getRequestBodyType = (
@@ -211,6 +274,8 @@ const parseOperations = (
         requestBody,
         responseType,
         hasRequestBody,
+        summary: operation.summary,
+        description: operation.description,
       });
     }
   }
@@ -259,13 +324,14 @@ const generateParamsType = (params: OpenAPIV3.ParameterObject[], config: Codegen
 /**
  * Request options that can be passed to each method.
  */
-const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string> }';
+const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
 
 const generateMethod = (op: ParsedOperation, config: CodegenConfig): string => {
   const methodName = op.operationId;
 
   // Collect path parameters
   const pathParams = op.parameters.filter((p) => p.in === 'path');
+  const queryParams = op.parameters.filter((p) => p.in === 'query');
 
   // Build method arguments
   const args: string[] = [];
@@ -310,13 +376,52 @@ const generateMethod = (op: ParsedOperation, config: CodegenConfig): string => {
   if (bodyType) {
     requestOpts.push('body');
   }
-  // Always include headers from requestOptions
+  // Always include headers and signal from requestOptions
   requestOpts.push('headers: requestOptions?.headers');
+  requestOpts.push('signal: requestOptions?.signal');
 
   const optsArg = `, { ${requestOpts.join(', ')} }`;
 
+  // Build JSDoc comment
+  const jsDocLines: string[] = ['  /**'];
+
+  // Add summary or description
+  const mainDescription = op.summary ?? op.description;
+  if (mainDescription) {
+    jsDocLines.push(`   * ${mainDescription}`);
+  }
+
+  // Add @param tags for path parameters
+  for (const param of pathParams) {
+    const name = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
+    const desc = param.description ? ` - ${param.description}` : '';
+    jsDocLines.push(`   * @param ${name}${desc}`);
+  }
+
+  // Add @param for body
+  if (bodyType) {
+    const bodyDesc = op.requestBody?.description ? ` - ${op.requestBody.description}` : '';
+    jsDocLines.push(`   * @param body${bodyDesc}`);
+  }
+
+  // Add @param for query params
+  if (paramsType && queryParams.length > 0) {
+    jsDocLines.push('   * @param params - Query parameters');
+  }
+
+  // Add @param for requestOptions
+  jsDocLines.push('   * @param requestOptions - Optional request configuration');
+
+  // Add @returns
+  if (op.responseType !== 'void') {
+    jsDocLines.push(`   * @returns ${op.responseType}`);
+  }
+
+  jsDocLines.push('   */');
+
   // Build method
   const lines: string[] = [
+    ...jsDocLines,
     `  async ${methodName}(${args.join(', ')}): Promise<${op.responseType}> {`,
     `    return this.request<${op.responseType}>('${op.method.toUpperCase()}', ${pathString}${optsArg});`,
     '  }',
