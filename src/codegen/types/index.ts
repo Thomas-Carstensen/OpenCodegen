@@ -14,6 +14,7 @@ import {
   generateProperty,
   generateProperties,
   generatePropertiesInline,
+  readEnumVarNames,
   type GenerationContext,
   type PropertyOptions,
 } from './schema.js';
@@ -131,7 +132,9 @@ export const generateInterface = (
   // Handle enum at top level
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
     const jsDoc = formatJsDoc(description);
-    return `${jsDoc}${generateEnum(name, schemaObj.enum as (string | number | null)[], ctx.config)}`;
+    const values = schemaObj.enum as (string | number | null)[];
+    const varNames = readEnumVarNames(schemaObj, name, values.length);
+    return `${jsDoc}${generateEnum(name, values, ctx.config, varNames)}`;
   }
 
   // Handle allOf (inheritance)
@@ -261,8 +264,8 @@ export const generateTypes = (
   // Add inline enums
   if (ctx.inlineEnums.length > 0) {
     parts.push('// Inline enums');
-    for (const {name, values} of ctx.inlineEnums) {
-      parts.push(generateEnum(name, values, fullConfig));
+    for (const {name, values, varNames} of ctx.inlineEnums) {
+      parts.push(generateEnum(name, values, fullConfig, varNames));
       parts.push('');
     }
   }

@@ -35,6 +35,32 @@ export interface GenerationContext {
 }
 
 /**
+ * Read and validate `x-enum-varnames` from an enum schema.
+ * Returns the names array if present and well-formed, undefined otherwise.
+ * Throws on length mismatch — a contract violation worth surfacing rather than silently
+ * truncating or padding.
+ */
+export const readEnumVarNames = (
+  schemaObj: OpenAPIV3.SchemaObject,
+  enumName: string,
+  enumLength: number,
+): string[] | undefined => {
+  const raw = (schemaObj as unknown as {'x-enum-varnames'?: unknown})['x-enum-varnames'];
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || !raw.every((v): v is string => typeof v === 'string')) {
+    throw new Error(
+      `Schema '${enumName}': 'x-enum-varnames' must be an array of strings, got ${JSON.stringify(raw)}`,
+    );
+  }
+  if (raw.length !== enumLength) {
+    throw new Error(
+      `Schema '${enumName}': 'x-enum-varnames' length (${raw.length}) does not match 'enum' length (${enumLength}). The arrays must be positionally aligned.`,
+    );
+  }
+  return raw;
+};
+
+/**
  * Resolve a generic instantiation (named via concreteInstantiations or inline)
  * to a TypeScript type string like "Template<X, Y>".
  */
@@ -135,7 +161,8 @@ export const schemaToTypeString = (
     // If this is an inline enum (has parent and property), extract it
     if (parentName && propertyName) {
       const enumName = `${parentName}${toPascalCase(propertyName)}`;
-      ctx.inlineEnums.push({name: enumName, values});
+      const varNames = readEnumVarNames(schemaObj, enumName, values.length);
+      ctx.inlineEnums.push({name: enumName, values, varNames});
       return enumName;
     }
 
@@ -348,16 +375,21 @@ export const generateProperty = (opts: PropertyOptions): string => {
   // Get type string
   const typeStr = overrideType ?? schemaToTypeString(propSchema, ctx, parentName, propName);
 
-  // Build full type with nullable
-  let fullType = typeStr;
-  if (nullable && !overrideType) {
-    const nullType = ctx.config.nullableType === 'null' ? 'null' : 'undefined';
-    fullType = `${typeStr} | ${nullType}`;
-  }
-
   // Determine if optional
   const isActuallyRequired = forceRequired || isRequired;
   const optionalMark = isActuallyRequired ? '' : '?';
+
+  // Build full type with nullable. Skip `| undefined` on optional properties since
+  // the `?:` modifier already implies undefined under strictNullChecks — emitting both
+  // is just noise. `| null` is always kept (null and undefined are distinct values).
+  let fullType = typeStr;
+  if (nullable && !overrideType) {
+    const nullType = ctx.config.nullableType === 'null' ? 'null' : 'undefined';
+    const isRedundantUndefined = nullType === 'undefined' && !isActuallyRequired;
+    if (!isRedundantUndefined) {
+      fullType = `${typeStr} | ${nullType}`;
+    }
+  }
 
   // Get description and example for JSDoc
   const description = 'description' in resolved ? resolved.description : undefined;

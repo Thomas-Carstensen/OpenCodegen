@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {generateCode, writeGeneratedFiles} from '../../codegen/index.js';
 import {loadConfig} from '../../config/loader.js';
 import {getSpecSummary, parseOpenApiSpec} from '../../parser/index.js';
+import {startSpinner} from '../spinner.js';
 
 export interface GenerateOptions {
   config?: string;
@@ -48,9 +49,12 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
   }
 
   let config;
+  const configSpinner = verbose ? null : startSpinner('Loading config');
   try {
     config = await loadConfig(configPath);
+    configSpinner?.succeed('Loaded config');
   } catch (error) {
+    configSpinner?.fail('Failed to load config');
     throw exitWithError(`Failed to load config: ${getErrorMessage(error)}`);
   }
 
@@ -78,9 +82,12 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
   }
 
   let doc;
+  const parseSpinner = verbose ? null : startSpinner('Parsing OpenAPI spec');
   try {
     doc = await parseOpenApiSpec(source);
+    parseSpinner?.succeed('Parsed OpenAPI spec');
   } catch (error) {
+    parseSpinner?.fail('Failed to parse OpenAPI spec');
     throw exitWithError(`Failed to parse OpenAPI spec: ${getErrorMessage(error)}`);
   }
 
@@ -101,7 +108,9 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     console.log(chalk.dim('Generating code...'));
   }
 
+  const generateSpinner = verbose ? null : startSpinner('Generating code');
   const files = generateCode(doc, config);
+  generateSpinner?.succeed('Generated code');
 
   // Write files
   const targetDir = resolve(configPath, '..', config.target);
@@ -110,9 +119,12 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     console.log(chalk.dim(`Writing files to ${targetDir}`));
   }
 
+  const writeSpinner = verbose ? null : startSpinner('Writing and formatting files');
   try {
     await writeGeneratedFiles(files, targetDir);
+    writeSpinner?.succeed('Wrote and formatted files');
   } catch (error) {
+    writeSpinner?.fail('Failed to write generated files');
     throw exitWithError(`Failed to write generated files: ${getErrorMessage(error)}`);
   }
 

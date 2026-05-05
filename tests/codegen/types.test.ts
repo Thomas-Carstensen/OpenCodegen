@@ -247,6 +247,179 @@ describe('generateEnum', () => {
 
     expect(result).toBe("export type MixedEnum = 'auto' | 0 | 100;");
   });
+
+  describe('x-enum-varnames', () => {
+    test('uses varNames as keys (constObject)', () => {
+      const config: CodegenConfig = {...defaultConfig, enumType: 'constObject'};
+      const result = generateEnum('ConsumptionType', [0, 1, 2], config, ['Electricity', 'Water', 'Heat']);
+
+      expect(result).toContain('Electricity: 0');
+      expect(result).toContain('Water: 1');
+      expect(result).toContain('Heat: 2');
+      expect(result).not.toContain('_0:');
+      expect(result).not.toContain('_1:');
+      expect(result).toContain('export type ConsumptionType = typeof ConsumptionType[keyof typeof ConsumptionType];');
+    });
+
+    test('uses varNames as members (enum)', () => {
+      const config: CodegenConfig = {...defaultConfig, enumType: 'enum'};
+      const result = generateEnum('ConsumptionType', [0, 1, 2], config, ['Electricity', 'Water', 'Heat']);
+
+      expect(result).toBe('export enum ConsumptionType {\n  Electricity = 0,\n  Water = 1,\n  Heat = 2,\n}');
+    });
+
+    test('handles non-sequential values ([Flags] enum, constObject)', () => {
+      const config: CodegenConfig = {...defaultConfig, enumType: 'constObject'};
+      const result = generateEnum(
+        'MeterHierarchy',
+        [0, 1, 2, 3, 4, 6],
+        config,
+        ['LotMeter', 'EstateMeter', 'BuildingMeter', 'FloorMeter', 'RoomMeter', 'VirtualMeter'],
+      );
+
+      expect(result).toContain('LotMeter: 0');
+      expect(result).toContain('EstateMeter: 1');
+      expect(result).toContain('BuildingMeter: 2');
+      expect(result).toContain('FloorMeter: 3');
+      expect(result).toContain('RoomMeter: 4');
+      expect(result).toContain('VirtualMeter: 6');
+    });
+
+    test('handles non-sequential values ([Flags] enum, enum)', () => {
+      const config: CodegenConfig = {...defaultConfig, enumType: 'enum'};
+      const result = generateEnum(
+        'FilePerm',
+        [0, 1, 2, 4, 8],
+        config,
+        ['None', 'Read', 'Write', 'Execute', 'Delete'],
+      );
+
+      expect(result).toContain('None = 0');
+      expect(result).toContain('Read = 1');
+      expect(result).toContain('Write = 2');
+      expect(result).toContain('Execute = 4');
+      expect(result).toContain('Delete = 8');
+    });
+
+    test('union style ignores varNames (no representation possible)', () => {
+      const config: CodegenConfig = {...defaultConfig, enumType: 'union'};
+      const result = generateEnum('ConsumptionType', [0, 1, 2], config, ['Electricity', 'Water', 'Heat']);
+
+      expect(result).toBe('export type ConsumptionType = 0 | 1 | 2;');
+    });
+
+    test('falls back to value-derived keys when varNames absent', () => {
+      // Sanity: confirms additive code path doesn't change existing behavior
+      const config: CodegenConfig = {...defaultConfig, enumType: 'constObject'};
+      const result = generateEnum('StatusCode', [200, 404], config);
+      expect(result).toContain('_200: 200');
+      expect(result).toContain('_404: 404');
+    });
+  });
+});
+
+describe('x-enum-varnames extension via generateTypes', () => {
+  test('top-level integer enum reads x-enum-varnames (enum style)', () => {
+    const schema = {
+      type: 'integer',
+      enum: [0, 1, 2],
+      'x-enum-varnames': ['Electricity', 'Water', 'Heat'],
+    } as unknown as OpenAPIV3.SchemaObject;
+    const doc = createDoc({ConsumptionType: schema});
+
+    const result = generateTypes(doc, {enumType: 'enum'});
+
+    expect(result).toContain('export enum ConsumptionType {');
+    expect(result).toContain('Electricity = 0');
+    expect(result).toContain('Water = 1');
+    expect(result).toContain('Heat = 2');
+  });
+
+  test('top-level integer enum reads x-enum-varnames (constObject style)', () => {
+    const schema = {
+      type: 'integer',
+      enum: [0, 1, 2, 3, 4, 6],
+      'x-enum-varnames': ['LotMeter', 'EstateMeter', 'BuildingMeter', 'FloorMeter', 'RoomMeter', 'VirtualMeter'],
+    } as unknown as OpenAPIV3.SchemaObject;
+    const doc = createDoc({MeterHierarchy: schema});
+
+    const result = generateTypes(doc, {enumType: 'constObject'});
+
+    expect(result).toContain('LotMeter: 0');
+    expect(result).toContain('VirtualMeter: 6');
+  });
+
+  test('inline integer enum reads x-enum-varnames', () => {
+    const enumSchema = {
+      type: 'integer',
+      enum: [0, 1],
+      'x-enum-varnames': ['Off', 'On'],
+    } as unknown as OpenAPIV3.SchemaObject;
+    const parent: OpenAPIV3.SchemaObject = {
+      type: 'object',
+      properties: {state: enumSchema},
+    };
+    const doc = createDoc({Device: parent});
+
+    const result = generateTypes(doc, {enumType: 'enum'});
+
+    expect(result).toContain('export enum DeviceState {');
+    expect(result).toContain('Off = 0');
+    expect(result).toContain('On = 1');
+  });
+
+  test('mismatched x-enum-varnames length throws clear error', () => {
+    const schema = {
+      type: 'integer',
+      enum: [0, 1, 2],
+      'x-enum-varnames': ['Electricity', 'Water'],
+    } as unknown as OpenAPIV3.SchemaObject;
+    const doc = createDoc({ConsumptionType: schema});
+
+    expect(() => generateTypes(doc, {enumType: 'enum'})).toThrow(
+      /ConsumptionType.*x-enum-varnames.*length.*2.*does not match.*enum.*length.*3/,
+    );
+  });
+
+  test('non-array x-enum-varnames throws clear error', () => {
+    const schema = {
+      type: 'integer',
+      enum: [0, 1],
+      'x-enum-varnames': 'Electricity,Water',
+    } as unknown as OpenAPIV3.SchemaObject;
+    const doc = createDoc({Bad: schema});
+
+    expect(() => generateTypes(doc, {enumType: 'enum'})).toThrow(
+      /Bad.*x-enum-varnames.*must be an array of strings/,
+    );
+  });
+
+  test('absent x-enum-varnames preserves existing fallback (integer enum keys derived from values)', () => {
+    const schema: OpenAPIV3.SchemaObject = {
+      type: 'integer',
+      enum: [0, 1, 2],
+    };
+    const doc = createDoc({UnnamedEnum: schema});
+
+    const result = generateTypes(doc, {enumType: 'constObject'});
+
+    expect(result).toContain('_0: 0');
+    expect(result).toContain('_1: 1');
+    expect(result).toContain('_2: 2');
+  });
+
+  test('string enum still works without x-enum-varnames (regression guard)', () => {
+    const schema: OpenAPIV3.SchemaObject = {
+      type: 'string',
+      enum: ['active', 'inactive'],
+    };
+    const doc = createDoc({Status: schema});
+
+    const result = generateTypes(doc, {enumType: 'constObject'});
+
+    expect(result).toContain("Active: 'active'");
+    expect(result).toContain("Inactive: 'inactive'");
+  });
 });
 
 describe('generateInterface', () => {
@@ -308,7 +481,8 @@ describe('generateInterface', () => {
     expect(result).toContain('name?: string | null;');
   });
 
-  test('handles nullable properties with undefined type', () => {
+  test('optional + nullable with nullableType: "undefined" omits redundant `| undefined`', () => {
+    // `?:` already implies `undefined` under strictNullChecks; emitting both is noise.
     const doc = createDoc({});
     const schema: OpenAPIV3.SchemaObject = {
       type: 'object',
@@ -321,7 +495,26 @@ describe('generateInterface', () => {
     const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
     const result = generateInterface('User', schema, ctx);
 
-    expect(result).toContain('name?: string | undefined;');
+    expect(result).toContain('name?: string;');
+    expect(result).not.toContain('| undefined');
+  });
+
+  test('required + nullable with nullableType: "undefined" keeps `| undefined`', () => {
+    // No `?:` modifier here, so the union is the only thing communicating "may be undefined".
+    const doc = createDoc({});
+    const schema: OpenAPIV3.SchemaObject = {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: {type: 'string', nullable: true},
+      },
+    };
+
+    const config: CodegenConfig = {...defaultConfig, nullableType: 'undefined'};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const result = generateInterface('User', schema, ctx);
+
+    expect(result).toContain('name: string | undefined;');
   });
 
   test('handles date formats with string config', () => {
@@ -1232,6 +1425,7 @@ describe('OAS 3.1 nullable via type array', () => {
   });
 
   test('OAS 3.1 type array ["string", "null"] respects nullableType: "undefined"', () => {
+    // Optional + nullable + nullableType: 'undefined' → omit redundant `| undefined`
     const schema = {
       type: 'object',
       properties: {
@@ -1242,7 +1436,8 @@ describe('OAS 3.1 nullable via type array', () => {
     const ctx = makeCtx({...defaultConfig, nullableType: 'undefined'});
     const result = generateInterface('User', schema, ctx);
 
-    expect(result).toContain('name?: string | undefined;');
+    expect(result).toContain('name?: string;');
+    expect(result).not.toContain('| undefined');
   });
 
   test('OAS 3.1 type array ["integer", "null"] produces nullable number property', () => {

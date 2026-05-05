@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-05-05
+
+### Added
+
+- **`x-enum-varnames` extension** — integer enums in the spec can now declare member identifiers via the de-facto-standard `x-enum-varnames` array (positionally aligned with `enum`). Used as keys in `constObject` and members in `enum` styles; ignored by `union` (no place for names in a value-only union). Length mismatch throws a clear error. Pairs with backends emitting the OpenAPI Generator convention (e.g. ASP.NET Core's `Microsoft.AspNetCore.OpenApi` with a custom `IOpenApiSchemaTransformer`).
+- **CLI progress spinner** — `opencodegen` now shows an animated spinner per phase (load config → parse spec → generate → write & format). Resolves to a green ✓ on success or red ✗ on failure. `--verbose` keeps the existing plain-text logs. Non-TTY environments (CI, piped output) degrade to plain status lines, no animation frames.
+
+### Changed
+
+- **Optional + nullable + `nullableType: 'undefined'`** no longer emits a redundant `| undefined`. The `?:` modifier already implies `undefined` under `strictNullChecks`, so `name?: string | undefined` is now just `name?: string`. Required-but-nullable still emits `name: string | undefined` (no `?:` to imply it). Behavior under `nullableType: 'null'` is unchanged.
+
 ## [0.2.0] - 2026-05-05
 
 Initial public release.
@@ -64,5 +75,6 @@ Initial public release.
 - Prettier formatting (resolves user's `.prettierrc`, falls back to defaults)
 - Auto-imported types per file; TypeScript built-ins (`Record`, `Partial`, etc.) excluded from imports
 
-[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Thomas-Carstensen/OpenCodegen/releases/tag/v0.2.0
