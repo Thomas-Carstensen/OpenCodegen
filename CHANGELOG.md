@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-05-05
+
+### Added
+
+- **`engines` field** declared in `package.json` (`node: ">=20.0.0"`) so unsupported Node versions surface as install-time warnings instead of cryptic runtime errors.
+- **Optional `dayjs` peer dependency** declared (`^1.11.0`, optional). No effect for users on `dateType: 'string' | 'Date'`; users on `dateType: 'dayjs'` now get an install-time warning if `dayjs` isn't already a dep.
+- **CLI smoke test** (`tests/smoke/cli.test.ts`) and `test:smoke` script that builds and exercises `dist/cli/index.js` end-to-end. Catches bundle breakages that `bun link` masks (the link uses source files, never the built bundle).
+- **README rewrite** — opinionated-output note up front; Method signatures section showing the fixed argument order; Limitations section listing what throws (external/URL `$ref`, Swagger 2.0, `style: deepObject`, multipart with nested objects); "Working with .NET specs" section covering `operationId` fallback and `x-enum-varnames`; typed `ApiErrorBody` shown in the catch example.
+
 ## [0.3.0] - 2026-05-05
 
 ### Added

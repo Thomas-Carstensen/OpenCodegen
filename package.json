@@ -1,6 +1,6 @@
 {
   "name": "opencodegen",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Generate typed API clients from OpenAPI specifications",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,6 +25,7 @@
     "build": "bun run build:cli && bun run build:lib && bun run build:types",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "test:smoke": "bun run build && bun test tests/smoke",
     "prepublishOnly": "bun run build"
   },
   "keywords": [
@@ -43,10 +44,21 @@
     "url": "https://github.com/Thomas-Carstensen/OpenCodegen/issues"
   },
   "homepage": "https://github.com/Thomas-Carstensen/OpenCodegen#readme",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "dependencies": {
     "chalk": "5.6.2",
     "prettier": "3.8.3",
     "yaml": "2.8.4"
+  },
+  "peerDependencies": {
+    "dayjs": "^1.11.0"
+  },
+  "peerDependenciesMeta": {
+    "dayjs": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/bun": "latest",
