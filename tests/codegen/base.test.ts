@@ -254,3 +254,117 @@ describe('generateBase with typed error responses', () => {
     expect(result).not.toContain('ApiErrorBody');
   });
 });
+
+describe('generateBase query array serialization (OAS form+explode=true default)', () => {
+  test('generated request() uses append for array values (form+explode=true default)', () => {
+    const result = generateBase(defaultConfig);
+
+    // The new array branch must use append, not set
+    expect(result).toContain('url.searchParams.append(key, String(item))');
+  });
+
+  test('generated request() still uses set for non-array scalar values', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('url.searchParams.set(key, String(value))');
+  });
+
+  test('generated request() skips null/undefined items in array', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('if (item !== undefined && item !== null)');
+  });
+});
+
+describe('generateBase binary response handling', () => {
+  test('request method branches on application/octet-stream content-type', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain("response.headers.get('content-type')");
+    expect(result).toContain("contentType.startsWith('application/octet-stream')");
+    expect(result).toContain('return response.blob() as unknown as T;');
+  });
+
+  test('JSON parse path still present after binary branch', () => {
+    const result = generateBase(defaultConfig);
+
+    // JSON parsing must still be emitted after the octet-stream branch
+    expect(result).toContain('JSON.parse(text, this.config.reviver)');
+  });
+});
+
+describe('generateBase multipart FormData support', () => {
+  test('request options include multipart flag', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('multipart?: boolean;');
+  });
+
+  test('generated base contains serializeFormDataValue helper', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('serializeFormDataValue');
+    expect(result).toContain('const serializeFormDataValue');
+  });
+
+  test('serializeFormDataValue handles Blob by appending as-is', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('value instanceof Blob');
+    expect(result).toContain('formData.append(key, value)');
+  });
+
+  test('serializeFormDataValue handles Date and Dayjs-like via toISOString', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('value instanceof Date');
+    expect(result).toContain('toISOString');
+  });
+
+  test('serializeFormDataValue handles arrays by recursing per item', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('Array.isArray(value)');
+    expect(result).toContain('serializeFormDataValue(formData, key, item)');
+  });
+
+  test('serializeFormDataValue skips null and undefined', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('value === null || value === undefined');
+  });
+
+  test('serializeFormDataValue coerces primitives via String()', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('formData.append(key, String(value))');
+  });
+
+  test('multipart branch builds FormData and does not set Content-Type', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain('options?.multipart && options.body !== undefined');
+    expect(result).toContain('new FormData()');
+    // Content-Type must NOT be set in the multipart branch
+    expect(result).toContain('Do NOT set Content-Type');
+  });
+
+  test('multipart branch does not call JSON.stringify for body', () => {
+    const result = generateBase(defaultConfig);
+
+    // The JSON.stringify call must be inside the else-if (non-multipart) branch.
+    // Verify the multipart check appears before JSON.stringify.
+    const multipartIdx = result.indexOf('options?.multipart');
+    const jsonStringifyIdx = result.indexOf('JSON.stringify(options.body');
+    expect(multipartIdx).toBeGreaterThan(-1);
+    expect(jsonStringifyIdx).toBeGreaterThan(-1);
+    // JSON.stringify must appear after the multipart branch (else-if path)
+    expect(jsonStringifyIdx).toBeGreaterThan(multipartIdx);
+  });
+
+  test('JSON path still sets Content-Type for non-multipart requests', () => {
+    const result = generateBase(defaultConfig);
+
+    expect(result).toContain("headers['Content-Type'] = 'application/json'");
+  });
+});

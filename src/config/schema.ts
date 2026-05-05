@@ -106,6 +106,21 @@ export interface CodegenConfig {
    * @default 'Client'
    */
   clientSuffix?: 'Client' | 'Api';
+
+  /**
+   * How to represent `integer` fields with `format: int64` in generated types.
+   *
+   * JavaScript's `number` type cannot safely represent all 64-bit integer values
+   * (precision is lost above 2^53 - 1). C# `long` fields (common for database IDs
+   * and large counters) are serialized as int64 and frequently exceed this limit.
+   *
+   * - `'number'` - Use `number` (default; backward-compatible, but may lose precision for large values)
+   * - `'bigint'` - Use `bigint` (safe for all int64 values; requires JSON parsing with a reviver)
+   * - `'string'` - Use `string` (safe, no parsing needed; common for APIs that serialize large IDs as strings)
+   *
+   * @default 'number'
+   */
+  int64Type?: 'number' | 'bigint' | 'string';
 }
 
 /**
@@ -128,3 +143,17 @@ export interface CodegenConfig {
 export const defineConfig = (config: OpenCodegenConfig): OpenCodegenConfig => {
   return config;
 };
+
+/**
+ * Fill in defaults for any unset codegen options. Centralised so types.ts and
+ * index.ts can't drift out of sync.
+ */
+export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<CodegenConfig> => ({
+  dateType: config.dateType ?? 'string',
+  enumType: config.enumType ?? 'constObject',
+  propertyNameStyle: config.propertyNameStyle ?? 'original',
+  nullableType: config.nullableType ?? 'null',
+  methodNameStyle: config.methodNameStyle ?? 'operationId',
+  clientSuffix: config.clientSuffix ?? 'Client',
+  int64Type: config.int64Type ?? 'number',
+});

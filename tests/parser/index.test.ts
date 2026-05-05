@@ -103,3 +103,4 @@ describe('getSpecSummary', () => {
     expect(summary.tags).toEqual([]);
   });
 });
+

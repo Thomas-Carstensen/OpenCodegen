@@ -190,6 +190,43 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '',
   );
 
+  // serializeFormDataValue helper
+  lines.push(
+    '/**',
+    ' * Serialize a single value for a FormData field.',
+    ' * Arrays are expanded — one append per item.',
+    ' * null/undefined fields are omitted.',
+    ' * Nested plain objects are rejected at runtime with a clear error.',
+    ' */',
+    'const serializeFormDataValue = (formData: FormData, key: string, value: unknown): void => {',
+    '  if (value === null || value === undefined) {',
+    '    return;',
+    '  }',
+    '  if (Array.isArray(value)) {',
+    '    for (const item of value) {',
+    '      serializeFormDataValue(formData, key, item);',
+    '    }',
+    '    return;',
+    '  }',
+    '  if (value instanceof Blob) {',
+    '    formData.append(key, value);',
+    '    return;',
+    '  }',
+    "  if (value instanceof Date || (typeof (value as {toISOString?: unknown}).toISOString === 'function')) {",
+    '    formData.append(key, (value as {toISOString(): string}).toISOString());',
+    '    return;',
+    '  }',
+    "  if (typeof value === 'object') {",
+    '    throw new Error(',
+    '      `FormData serialization error: field "${key}" is a plain object. ` +',
+    "        'Flatten the schema or use application/json instead.',",
+    '    );',
+    '  }',
+    '  formData.append(key, String(value));',
+    '};',
+    '',
+  );
+
   // BaseClient class
   lines.push(
     '/**',
@@ -230,6 +267,7 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '    options?: {',
     '      query?: Record<string, unknown>;',
     '      body?: unknown;',
+    '      multipart?: boolean;',
     '      headers?: Record<string, string>;',
     '      signal?: AbortSignal;',
     '    },',
@@ -239,7 +277,15 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '',
     '    if (options?.query) {',
     '      for (const [key, value] of Object.entries(options.query)) {',
-    '        if (value !== undefined && value !== null) {',
+    '        if (value === undefined || value === null) continue;',
+    '        if (Array.isArray(value)) {',
+    '          // OAS default: form + explode=true → one entry per item',
+    '          for (const item of value) {',
+    '            if (item !== undefined && item !== null) {',
+    '              url.searchParams.append(key, String(item));',
+    '            }',
+    '          }',
+    '        } else {',
     '          url.searchParams.set(key, String(value));',
     '        }',
     '      }',
@@ -257,34 +303,36 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '      ...options?.headers,',
     '    };',
     '',
-    '    // Add Content-Type for requests with body',
-    '    if (options?.body !== undefined) {',
+    '    // Serialize body: multipart → FormData (browser sets Content-Type with boundary);',
+    '    // JSON → JSON.stringify (with optional replacer); no body → undefined.',
+    '    let body: BodyInit | undefined;',
+    '    if (options?.multipart && options.body !== undefined) {',
+    '      const formData = new FormData();',
+    '      for (const [key, value] of Object.entries(options.body as Record<string, unknown>)) {',
+    '        serializeFormDataValue(formData, key, value);',
+    '      }',
+    '      body = formData;',
+    '      // Do NOT set Content-Type — browser must set it with the multipart boundary.',
+    '    } else if (options?.body !== undefined) {',
     "      headers['Content-Type'] = 'application/json';",
-    '    }',
-    '',
   );
 
   // Serialize body - use stored replacer for dayjs, config for others
   if (useDayjs) {
     lines.push(
-      '    // Serialize body with replacer (defaults to dayjsReplacer)',
-      '    const body = options?.body !== undefined',
-      '      ? JSON.stringify(options.body, this.replacer)',
-      '      : undefined;',
+      '      body = JSON.stringify(options.body, this.replacer);',
     );
   } else {
     lines.push(
-      '    // Serialize body with optional replacer',
-      '    const body = options?.body !== undefined',
-      '      ? JSON.stringify(options.body, this.config.replacer)',
-      '      : undefined;',
+      '      body = JSON.stringify(options.body, this.config.replacer);',
     );
   }
 
   lines.push(
+    '    }',
     '',
     '    // Make request',
-    '    const response = await fetch(url.toString(), {',
+    '    const response = await fetch(url, {',
     '      method,',
     '      headers,',
     '      body,',
@@ -305,6 +353,12 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '    // Handle empty responses (204 No Content)',
     '    if (response.status === 204) {',
     '      return undefined as T;',
+    '    }',
+    '',
+    '    // Handle binary responses',
+    "    const contentType = response.headers.get('content-type') ?? '';",
+    "    if (contentType.startsWith('application/octet-stream')) {",
+    '      return response.blob() as unknown as T;',
     '    }',
     '',
   );

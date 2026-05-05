@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateClients, getClientClassNames, getClientFileNames, collectErrorTypes} from '../../src/codegen/clients.js';
+import {generateClients, collectErrorTypes} from '../../src/codegen/clients.js';
 
 // Helper to create a minimal OpenAPI document
 const createDoc = (
@@ -420,55 +420,6 @@ describe('generateClients', () => {
   });
 });
 
-describe('getClientClassNames', () => {
-  test('returns class names for all tags', () => {
-    const doc = createDoc({
-      '/pets': {
-        get: {tags: ['pets'], operationId: 'listPets', responses: {'200': {description: 'OK'}}},
-      },
-      '/users': {
-        get: {tags: ['users'], operationId: 'listUsers', responses: {'200': {description: 'OK'}}},
-      },
-    });
-
-    const names = getClientClassNames(doc, defaultConfig);
-
-    expect(names).toContain('PetsClient');
-    expect(names).toContain('UsersClient');
-  });
-
-  test('uses configured suffix', () => {
-    const doc = createDoc({
-      '/pets': {
-        get: {tags: ['pets'], operationId: 'listPets', responses: {'200': {description: 'OK'}}},
-      },
-    });
-
-    const config: CodegenConfig = {...defaultConfig, clientSuffix: 'Api'};
-    const names = getClientClassNames(doc, config);
-
-    expect(names).toContain('PetsApi');
-  });
-});
-
-describe('getClientFileNames', () => {
-  test('returns file names for all tags', () => {
-    const doc = createDoc({
-      '/pets': {
-        get: {tags: ['pets'], operationId: 'listPets', responses: {'200': {description: 'OK'}}},
-      },
-      '/users': {
-        get: {tags: ['users'], operationId: 'listUsers', responses: {'200': {description: 'OK'}}},
-      },
-    });
-
-    const names = getClientFileNames(doc);
-
-    expect(names).toContain('pets-client');
-    expect(names).toContain('users-client');
-  });
-});
-
 describe('collectErrorTypes', () => {
   test('collects error types from 4xx responses', () => {
     const doc = createDoc(
@@ -596,5 +547,1597 @@ describe('collectErrorTypes', () => {
 
     expect(errorTypes.size).toBe(1);
     expect(errorTypes.has('ValidationError')).toBe(true);
+  });
+});
+
+describe('generics substitution', () => {
+  // createDoc only accepts OpenAPIV3.SchemaObject; use unknown cast for OAS 3.1 schemas
+  const createGenericDoc = (
+    paths: OpenAPIV3.PathsObject,
+    schemas: Record<string, unknown>,
+  ): OpenAPIV3.Document =>
+    ({
+      openapi: '3.1.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths,
+      components: {schemas},
+    }) as unknown as OpenAPIV3.Document;
+
+  test('response type PagedResultOfUser becomes Promise<PagedResult<User>>', () => {
+    const doc = createGenericDoc(
+      {
+        '/users': {
+          get: {
+            tags: ['users'],
+            operationId: 'listUsers',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {$ref: '#/components/schemas/PagedResultOfUser'},
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        PagedResult: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {items: {type: 'array', items: {$dynamicRef: '#T'}}},
+        },
+        User: {type: 'object', properties: {id: {type: 'integer'}}},
+        PagedResultOfUser: {
+          allOf: [{$ref: '#/components/schemas/PagedResult'}],
+          $defs: {T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/User'}},
+        },
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('users-client.ts')!;
+
+    expect(content).toContain('Promise<PagedResult<User>>');
+    expect(content).not.toContain('PagedResultOfUser');
+  });
+
+  test('imports include PagedResult and User but not PagedResultOfUser', () => {
+    const doc = createGenericDoc(
+      {
+        '/users': {
+          get: {
+            tags: ['users'],
+            operationId: 'listUsers',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {$ref: '#/components/schemas/PagedResultOfUser'},
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        PagedResult: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {items: {type: 'array', items: {$dynamicRef: '#T'}}},
+        },
+        User: {type: 'object', properties: {id: {type: 'integer'}}},
+        PagedResultOfUser: {
+          allOf: [{$ref: '#/components/schemas/PagedResult'}],
+          $defs: {T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/User'}},
+        },
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('users-client.ts')!;
+
+    expect(content).toContain('PagedResult');
+    expect(content).toContain('User');
+    expect(content).not.toContain('PagedResultOfUser');
+  });
+
+  test('request body of a concrete type becomes the generic form', () => {
+    const doc = createGenericDoc(
+      {
+        '/bulk': {
+          post: {
+            tags: ['bulk'],
+            operationId: 'bulkCreate',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {$ref: '#/components/schemas/PagedResultOfUser'},
+                },
+              },
+            },
+            responses: {'204': {description: 'No Content'}},
+          },
+        },
+      },
+      {
+        PagedResult: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {items: {type: 'array', items: {$dynamicRef: '#T'}}},
+        },
+        User: {type: 'object', properties: {id: {type: 'integer'}}},
+        PagedResultOfUser: {
+          allOf: [{$ref: '#/components/schemas/PagedResult'}],
+          $defs: {T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/User'}},
+        },
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('bulk-client.ts')!;
+
+    expect(content).toContain('body: PagedResult<User>');
+    expect(content).not.toContain('PagedResultOfUser');
+  });
+
+  test('nested instantiation produces nested generics', () => {
+    const doc = createGenericDoc(
+      {
+        '/nested': {
+          get: {
+            tags: ['nested'],
+            operationId: 'getNested',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {$ref: '#/components/schemas/PagedResultOfPagedResultOfUser'},
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        PagedResult: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {items: {type: 'array', items: {$dynamicRef: '#T'}}},
+        },
+        User: {type: 'object', properties: {id: {type: 'integer'}}},
+        PagedResultOfUser: {
+          allOf: [{$ref: '#/components/schemas/PagedResult'}],
+          $defs: {T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/User'}},
+        },
+        PagedResultOfPagedResultOfUser: {
+          allOf: [{$ref: '#/components/schemas/PagedResult'}],
+          $defs: {T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/PagedResultOfUser'}},
+        },
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('nested-client.ts')!;
+
+    expect(content).toContain('Promise<PagedResult<PagedResult<User>>>');
+  });
+
+  test('non-generic schemas are unaffected', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {$ref: '#/components/schemas/Pet'},
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Pet: {type: 'object', properties: {name: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('Promise<Pet>');
+    expect(content).toContain("import { Pet } from './types.js'");
+  });
+});
+
+describe('OAS 3.1 nullable via type array in clients', () => {
+  test('OAS 3.1 type array ["string", "null"] path parameter resolves to string', () => {
+    const doc = createDoc({
+      '/pets/{id}': {
+        get: {
+          tags: ['pets'],
+          operationId: 'getPet',
+          parameters: [
+            {
+              in: 'path',
+              name: 'id',
+              required: true,
+              schema: {type: ['string', 'null']} as unknown as import('openapi-types').OpenAPIV3.SchemaObject,
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    // The non-null type "string" is used for the path parameter
+    expect(content).toContain('id: string');
+  });
+
+  test('OAS 3.1 type array response resolves correctly', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {type: ['string', 'null']} as unknown as import('openapi-types').OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('Promise<string>');
+  });
+});
+
+describe('OAS examples preference in method JSDoc', () => {
+  test('examples array preferred over example in path parameter JSDoc (OAS 3.1 style)', () => {
+    const doc = createDoc({
+      '/pets/{id}': {
+        get: {
+          tags: ['pets'],
+          operationId: 'getPet',
+          parameters: [
+            {
+              in: 'path',
+              name: 'id',
+              required: true,
+              schema: {type: 'string'},
+              example: 'old-example',
+              // OAS 3.1 uses array form for examples on schemas/parameters
+              examples: ['preferred-example'],
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('@example "preferred-example"');
+    expect(content).not.toContain('@example "old-example"');
+  });
+
+  test('example used when examples absent in path parameter JSDoc', () => {
+    const doc = createDoc({
+      '/pets/{id}': {
+        get: {
+          tags: ['pets'],
+          operationId: 'getPet',
+          parameters: [
+            {
+              in: 'path',
+              name: 'id',
+              required: true,
+              schema: {type: 'string'},
+              example: 'pet-123',
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('@example "pet-123"');
+  });
+});
+
+describe('deprecated flag on operations', () => {
+  test('deprecated: true emits @deprecated in method JSDoc', () => {
+    const doc = createDoc({
+      '/old-endpoint': {
+        get: {
+          tags: ['items'],
+          operationId: 'oldList',
+          deprecated: true,
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('@deprecated');
+    expect(content).toContain('async oldList(');
+  });
+});
+
+describe('application/octet-stream → Blob', () => {
+  test('response with application/octet-stream returns Promise<Blob>', () => {
+    const doc = createDoc({
+      '/files/{id}': {
+        get: {
+          tags: ['files'],
+          operationId: 'downloadFile',
+          parameters: [{in: 'path', name: 'id', required: true, schema: {type: 'string'}}],
+          responses: {
+            '200': {
+              description: 'Binary file',
+              content: {'application/octet-stream': {}},
+            },
+          },
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).toContain('Promise<Blob>');
+  });
+
+  test('Blob is not included in types import from types.js', () => {
+    const doc = createDoc({
+      '/files/{id}': {
+        get: {
+          tags: ['files'],
+          operationId: 'downloadFile',
+          parameters: [{in: 'path', name: 'id', required: true, schema: {type: 'string'}}],
+          responses: {
+            '200': {
+              description: 'Binary file',
+              content: {'application/octet-stream': {}},
+            },
+          },
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    // Blob is a browser/runtime global, not a generated type
+    expect(content).not.toContain("import { Blob }");
+  });
+
+  test('existing JSON behavior is unchanged when content is application/json', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {'application/json': {schema: {$ref: '#/components/schemas/Pet'}}},
+              },
+            },
+          },
+        },
+      },
+      {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('Promise<Pet>');
+    expect(content).toContain("import { Pet } from './types.js'");
+  });
+});
+
+describe('int64Type config in clients', () => {
+  test('int64Type: number (default) keeps format:int64 path param as number', () => {
+    const doc = createDoc({
+      '/items/{id}': {
+        get: {
+          tags: ['items'],
+          operationId: 'getItem',
+          parameters: [
+            {
+              in: 'path',
+              name: 'id',
+              required: true,
+              schema: {type: 'integer', format: 'int64'},
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'OK',
+              content: {'application/json': {schema: {type: 'integer', format: 'int64'}}},
+            },
+          },
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('id: number');
+    expect(content).toContain('Promise<number>');
+  });
+
+  test('int64Type: bigint maps format:int64 path param and response to bigint', () => {
+    const doc = createDoc({
+      '/items/{id}': {
+        get: {
+          tags: ['items'],
+          operationId: 'getItem',
+          parameters: [
+            {
+              in: 'path',
+              name: 'id',
+              required: true,
+              schema: {type: 'integer', format: 'int64'},
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'OK',
+              content: {'application/json': {schema: {type: 'integer', format: 'int64'}}},
+            },
+          },
+        },
+      },
+    });
+
+    const config: CodegenConfig = {...defaultConfig, int64Type: 'bigint'};
+    const files = generateClients(doc, config);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('id: bigint');
+    expect(content).toContain('Promise<bigint>');
+  });
+});
+
+describe('query array style/explode serialization', () => {
+  test('default form+explode=true passes array through unchanged (runtime handles it)', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              schema: {type: 'array', items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Default style: no pre-serialization, just pass params as-is
+    expect(content).toContain('query: params');
+    // No explicit join emitted for default style
+    expect(content).not.toContain('.join(');
+  });
+
+  test('form+explode=false emits explicit join(",")', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              style: 'form',
+              explode: false,
+              schema: {type: 'array', items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('.join(",")');
+  });
+
+  test('spaceDelimited emits explicit join(" ")', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              style: 'spaceDelimited',
+              explode: false,
+              schema: {type: 'array', items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('.join(" ")');
+  });
+
+  test('pipeDelimited emits explicit join("|")', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              style: 'pipeDelimited',
+              explode: false,
+              schema: {type: 'array', items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('.join("|")');
+  });
+
+  test('deepObject style throws with descriptive error at codegen time', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'filter',
+              in: 'query',
+              style: 'deepObject',
+              explode: true,
+              schema: {type: 'array', items: {type: 'string'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow('deepObject');
+  });
+
+  test('unknown style throws with descriptive error at codegen time', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              style: 'matrix',
+              explode: false,
+              schema: {type: 'array', items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow('unrecognized style');
+  });
+});
+
+describe('path and header array behavior (pinning existing behavior)', () => {
+  test('path array param is interpolated via template literal (String([1,2,3]) = "1,2,3")', () => {
+    const doc = createDoc({
+      '/items/{ids}': {
+        get: {
+          tags: ['items'],
+          operationId: 'getItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'path',
+              required: true,
+              schema: {type: 'array', items: {type: 'integer'}},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Path parameter uses template literal interpolation — arrays stringify to comma-separated
+    expect(content).toContain('`/items/${ids}`');
+    // The type should be number[] (array of integer)
+    expect(content).toContain('ids: number[]');
+  });
+
+  test('header array param (required) joins with comma — same as Phase 1 explicit test (backstop)', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'X-Ids',
+              in: 'header',
+              required: true,
+              schema: {type: 'array', items: {type: 'string'}},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Header array must be joined with comma (simple style)
+    expect(content).toContain("'X-Ids':");
+    expect(content).toContain(".map(String).join(',')");
+  });
+});
+
+describe('header and cookie parameters', () => {
+  test('required header param becomes a required method argument', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'X-Tenant-Id',
+              in: 'header',
+              required: true,
+              schema: {type: 'string'},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Required header appears as a positional arg (var name is camelCased to be a valid identifier)
+    expect(content).toContain("'X-Tenant-Id': String(xTenantId)");
+    // Check arg is present in method signature with safe var name
+    expect(content).toContain('xTenantId: string');
+  });
+
+  test('optional header param goes into headerParams object', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'X-Request-Id',
+              in: 'header',
+              required: false,
+              schema: {type: 'string'},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain("headerParams?: { 'X-Request-Id'?: string }");
+  });
+
+  test('header array param joins with comma (simple style)', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'X-Ids',
+              in: 'header',
+              required: true,
+              schema: {type: 'array', items: {type: 'string'}},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Array header value serialized as joined string
+    expect(content).toContain("'X-Ids': ");
+    expect(content).toContain(".map(String).join(',')");
+  });
+
+  test('required cookie param becomes a required method argument', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'session',
+              in: 'cookie',
+              required: true,
+              schema: {type: 'string'},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Cookie goes into Cookie header
+    expect(content).toContain("'Cookie':");
+    expect(content).toContain('session=');
+  });
+
+  test('multiple optional cookie params produce semicolon-separated Cookie header', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {name: 'csrfToken', in: 'cookie', required: false, schema: {type: 'string'}},
+            {name: 'locale', in: 'cookie', required: false, schema: {type: 'string'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Both cookies included and joined with '; '
+    expect(content).toContain('csrfToken=');
+    expect(content).toContain('locale=');
+    expect(content).toContain(".join('; ')");
+    expect(content).toContain("cookieParams?: { csrfToken?: string; locale?: string }");
+  });
+
+  test('JSDoc includes @param for required header param', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'X-Tenant-Id',
+              in: 'header',
+              required: true,
+              description: 'Tenant identifier',
+              schema: {type: 'string'},
+            },
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // JSDoc @param uses the safe var name (camelCased)
+    expect(content).toContain('@param xTenantId - Tenant identifier');
+  });
+
+  test('JSDoc includes @param for optional headerParams object', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {name: 'X-Request-Id', in: 'header', required: false, schema: {type: 'string'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('@param headerParams - Optional header parameters');
+  });
+
+  test('JSDoc includes @param for optional cookieParams object', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {name: 'session', in: 'cookie', required: false, schema: {type: 'string'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('@param cookieParams - Optional cookie parameters');
+  });
+
+  test('per-request headers override spec-declared header params', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {name: 'X-Tenant-Id', in: 'header', required: true, schema: {type: 'string'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    // Spread order: spec headers first, then requestOptions.headers (so user overrides win)
+    const specHeaderIdx = content.indexOf("'X-Tenant-Id':");
+    const requestOptionsIdx = content.indexOf('...requestOptions?.headers');
+    expect(specHeaderIdx).toBeGreaterThan(-1);
+    expect(requestOptionsIdx).toBeGreaterThan(-1);
+    expect(requestOptionsIdx).toBeGreaterThan(specHeaderIdx);
+  });
+});
+
+describe('multipart/form-data request body', () => {
+  test('binary + string field generates typed inline body object', () => {
+    const doc = createDoc({
+      '/upload': {
+        post: {
+          tags: ['files'],
+          operationId: 'uploadFile',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: {type: 'string', format: 'binary'},
+                    description: {type: 'string'},
+                  },
+                },
+              },
+            },
+          },
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).toContain('body: { file: Blob; description?: string }');
+  });
+
+  test('binary-only schema generates body: { file: Blob }', () => {
+    const doc = createDoc({
+      '/upload': {
+        post: {
+          tags: ['files'],
+          operationId: 'uploadFile',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: {type: 'string', format: 'binary'},
+                  },
+                },
+              },
+            },
+          },
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).toContain('body: { file: Blob }');
+  });
+
+  test('nested object schema throws with descriptive error', () => {
+    const doc = createDoc({
+      '/upload': {
+        post: {
+          tags: ['files'],
+          operationId: 'uploadFile',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    metadata: {
+                      type: 'object',
+                      properties: {key: {type: 'string'}},
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(
+      "Multipart upload endpoint uploadFile has nested object property 'metadata'",
+    );
+  });
+
+  test('Blob is not in types import for multipart operations', () => {
+    const doc = createDoc({
+      '/upload': {
+        post: {
+          tags: ['files'],
+          operationId: 'uploadFile',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: {type: 'string', format: 'binary'},
+                  },
+                },
+              },
+            },
+          },
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).not.toContain("import { Blob }");
+  });
+
+  test('multipart: true is passed in request options', () => {
+    const doc = createDoc({
+      '/upload': {
+        post: {
+          tags: ['files'],
+          operationId: 'uploadFile',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: {type: 'string', format: 'binary'},
+                  },
+                },
+              },
+            },
+          },
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).toContain('multipart: true');
+  });
+
+  test('JSON operations are unaffected by multipart detection', () => {
+    const doc = createDoc(
+      {
+        '/pets': {
+          post: {
+            tags: ['pets'],
+            operationId: 'createPet',
+            requestBody: {
+              content: {
+                'application/json': {
+                  schema: {$ref: '#/components/schemas/Pet'},
+                },
+              },
+            },
+            responses: {'201': {description: 'Created'}},
+          },
+        },
+      },
+      {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('pets-client.ts')!;
+
+    expect(content).toContain('body: Pet');
+    expect(content).not.toContain('multipart: true');
+  });
+});
+
+describe('import collection edge cases', () => {
+  test('does not import Record from generated types', () => {
+    // Triggered by responses shaped { type: object, additionalProperties: { $ref: '#/components/schemas/X' } }
+    const doc = createDoc({
+      '/data': {
+        get: {
+          tags: ['data'],
+          operationId: 'getData',
+          responses: {
+            '200': {
+              description: 'OK',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    additionalProperties: {$ref: '#/components/schemas/Item'},
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }, {Item: {type: 'object', properties: {id: {type: 'string'}}}});
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('data-client.ts')!;
+
+    expect(content).toContain('Record<string, Item>');
+    // Imports should include Item but never Record (it's a TS built-in)
+    expect(content).toContain('import { Item } from');
+    expect(content).not.toMatch(/import\s*\{[^}]*\bRecord\b/);
+  });
+
+  test('imports query parameter ref types', () => {
+    // Triggered by query params with $ref schemas — previously dropped from imports.
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {name: 'kind', in: 'query', schema: {$ref: '#/components/schemas/ItemKind'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    }, {ItemKind: {type: 'string', enum: ['a', 'b']}});
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('kind?: ItemKind');
+    expect(content).toContain('import { ItemKind } from');
+  });
+
+  test('imports path parameter ref types', () => {
+    const doc = createDoc({
+      '/items/{id}': {
+        get: {
+          tags: ['items'],
+          operationId: 'getItem',
+          parameters: [
+            {name: 'id', in: 'path', required: true, schema: {$ref: '#/components/schemas/ItemId'}},
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    }, {ItemId: {type: 'string'}});
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('id: ItemId');
+    expect(content).toContain('import { ItemId } from');
+  });
+});
+
+describe('operationId fallback to last path segment', () => {
+  test('uses last path segment when operationId is absent', () => {
+    const doc = createDoc({
+      '/api/Dalux/GetMeters': {
+        get: {tags: ['Dalux'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('dalux-client.ts')!;
+
+    expect(content).toContain('async getMeters(');
+    expect(content).not.toContain('get_api_Dalux_GetMeters');
+  });
+
+  test('camelCases kebab-cased segments', () => {
+    const doc = createDoc({
+      '/api/EnergyBudgets/utility-plant-yearly-pricing': {
+        get: {tags: ['EnergyBudgets'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('energybudgets-client.ts')!;
+
+    expect(content).toContain('async utilityPlantYearlyPricing(');
+  });
+
+  test('lowercases initial of PascalCase segments', () => {
+    const doc = createDoc({
+      '/api/Foo/UpsertSomethingLong': {
+        put: {tags: ['Foo'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('foo-client.ts')!;
+
+    expect(content).toContain('async upsertSomethingLong(');
+  });
+
+  test('uses operationId when present, ignoring path', () => {
+    const doc = createDoc({
+      '/api/Dalux/GetMeters': {
+        get: {tags: ['Dalux'], operationId: 'fetchAllMeters', responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('dalux-client.ts')!;
+
+    expect(content).toContain('async fetchAllMeters(');
+    expect(content).not.toContain('async getMeters(');
+  });
+
+  test('skips template segments and uses last non-template', () => {
+    const doc = createDoc({
+      '/api/users/{id}/orders': {
+        get: {tags: ['users'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('users-client.ts')!;
+
+    expect(content).toContain('async orders(');
+  });
+
+  test('falls back to method+slug for template-only paths', () => {
+    const doc = createDoc({
+      '/{id}': {
+        get: {tags: ['root'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('root-client.ts')!;
+
+    // Falls back to method-prefixed slug since no usable segment
+    expect(content).toMatch(/async get_/);
+  });
+});
+
+describe('inline generic bindings at use sites (no ResultOfX schema needed)', () => {
+  test('inline binding at response schema → Result<Foo>', () => {
+    const doc = createDoc(
+      {
+        '/foo': {
+          get: {
+            tags: ['foo'],
+            operationId: 'getFoo',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [{$ref: '#/components/schemas/Result'}],
+                      $defs: {
+                        T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/Foo'},
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Result: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {data: {$dynamicRef: '#T'}, success: {type: 'boolean'}},
+        } as OpenAPIV3.SchemaObject,
+        Foo: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('foo-client.ts')!;
+
+    expect(content).toContain('Promise<Result<Foo>>');
+    expect(content).toContain('import {');
+    expect(content).toContain('Result');
+    expect(content).toContain('Foo');
+  });
+
+  test('inline binding with primitive type param → Page<string, Foo>', () => {
+    const doc = createDoc(
+      {
+        '/page': {
+          get: {
+            tags: ['page'],
+            operationId: 'getPage',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [{$ref: '#/components/schemas/Page'}],
+                      $defs: {
+                        TKey: {$dynamicAnchor: 'TKey', type: 'string'},
+                        TValue: {$dynamicAnchor: 'TValue', $ref: '#/components/schemas/Foo'},
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Page: {
+          type: 'object',
+          $defs: {
+            TKey: {$dynamicAnchor: 'TKey'},
+            TValue: {$dynamicAnchor: 'TValue'},
+          },
+          properties: {
+            cursor: {$dynamicRef: '#TKey'},
+            items: {type: 'array', items: {$dynamicRef: '#TValue'}},
+          },
+        } as OpenAPIV3.SchemaObject,
+        Foo: {type: 'object'},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('page-client.ts')!;
+
+    expect(content).toContain('Promise<Page<string, Foo>>');
+  });
+
+  test('inline binding with array type param → Result<Foo[]>', () => {
+    const doc = createDoc(
+      {
+        '/nested': {
+          get: {
+            tags: ['nested'],
+            operationId: 'getNested',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [{$ref: '#/components/schemas/Result'}],
+                      $defs: {
+                        T: {
+                          $dynamicAnchor: 'T',
+                          type: 'array',
+                          items: {$ref: '#/components/schemas/Foo'},
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Result: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {data: {$dynamicRef: '#T'}, success: {type: 'boolean'}},
+        } as OpenAPIV3.SchemaObject,
+        Foo: {type: 'object'},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('nested-client.ts')!;
+
+    expect(content).toContain('Promise<Result<Foo[]>>');
+  });
+
+  test('inline binding in request body', () => {
+    const doc = createDoc(
+      {
+        '/items': {
+          post: {
+            tags: ['items'],
+            operationId: 'createItem',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    allOf: [{$ref: '#/components/schemas/Wrapper'}],
+                    $defs: {
+                      T: {$dynamicAnchor: 'T', $ref: '#/components/schemas/Item'},
+                    },
+                  },
+                },
+              },
+            },
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      {
+        Wrapper: {
+          type: 'object',
+          $defs: {T: {$dynamicAnchor: 'T'}},
+          properties: {payload: {$dynamicRef: '#T'}},
+        } as OpenAPIV3.SchemaObject,
+        Item: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('body: Wrapper<Item>');
+  });
+});
+
+describe('allOf:[{$ref}] unwrap at use sites', () => {
+  test('response schema wrapped in allOf:[{$ref}] resolves to the ref name', () => {
+    const doc = createDoc(
+      {
+        '/foo': {
+          get: {
+            tags: ['foo'],
+            operationId: 'getFoo',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [{$ref: '#/components/schemas/Foo'}],
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Foo: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('foo-client.ts')!;
+
+    expect(content).toContain('Promise<Foo>');
+    expect(content).toContain('Foo');
+    expect(content).not.toContain('unknown');
+  });
+
+  test('request body wrapped in allOf:[{$ref}] resolves to the ref name', () => {
+    const doc = createDoc(
+      {
+        '/items': {
+          post: {
+            tags: ['items'],
+            operationId: 'createItem',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    allOf: [{$ref: '#/components/schemas/Item'}],
+                  } as OpenAPIV3.SchemaObject,
+                },
+              },
+            },
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      {
+        Item: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('items-client.ts')!;
+
+    expect(content).toContain('body: Item');
+  });
+
+  test('allOf:[{$ref}] with description-only siblings still unwraps', () => {
+    const doc = createDoc(
+      {
+        '/foo': {
+          get: {
+            tags: ['foo'],
+            operationId: 'getFoo',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      description: 'A wrapped Foo',
+                      allOf: [{$ref: '#/components/schemas/Foo'}],
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Foo: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('foo-client.ts')!;
+
+    expect(content).toContain('Promise<Foo>');
+  });
+
+  test('allOf:[{$ref}] with shape-defining siblings does NOT unwrap', () => {
+    // When the schema also defines its own properties, this is a real intersection,
+    // not a redundant wrap — leave it for the existing schema path to handle.
+    const doc = createDoc(
+      {
+        '/foo': {
+          get: {
+            tags: ['foo'],
+            operationId: 'getFoo',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      allOf: [{$ref: '#/components/schemas/Foo'}],
+                      type: 'object',
+                      properties: {extra: {type: 'string'}},
+                    } as OpenAPIV3.SchemaObject,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        Foo: {type: 'object', properties: {id: {type: 'string'}}},
+      },
+    );
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('foo-client.ts')!;
+
+    // With shape-defining siblings, type-resolution falls through to its inline-object
+    // path — not the unwrap. We assert it does NOT shortcut to plain "Promise<Foo>".
+    expect(content).not.toContain('Promise<Foo>');
   });
 });

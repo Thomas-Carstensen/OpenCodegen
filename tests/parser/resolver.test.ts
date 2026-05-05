@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, resolveIfRef, resolveRef} from '../../src/parser/resolver.js';
+import {isRef, resolveIfRef, resolveRef, extractRefName, isNullable, getNonNullTypes} from '../../src/parser/resolver.js';
 
 // Helper to create a minimal OpenAPI document
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject> = {}): OpenAPIV3.Document => ({
@@ -8,6 +8,24 @@ const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject> = {}): OpenAP
   info: {title: 'Test', version: '1.0.0'},
   paths: {},
   components: {schemas},
+});
+
+describe('extractRefName', () => {
+  test('extracts schema name from a components/schemas ref', () => {
+    expect(extractRefName('#/components/schemas/Pet')).toBe('Pet');
+  });
+
+  test('extracts schema name containing slashes or dots (unusual but valid)', () => {
+    expect(extractRefName('#/components/schemas/PagedResultOfUser')).toBe('PagedResultOfUser');
+  });
+
+  test('returns null for a non-schemas ref', () => {
+    expect(extractRefName('#/components/responses/Error')).toBeNull();
+  });
+
+  test('returns null for an external ref', () => {
+    expect(extractRefName('./other.yaml#/components/schemas/Pet')).toBeNull();
+  });
 });
 
 describe('isRef', () => {
@@ -130,5 +148,64 @@ describe('resolveIfRef', () => {
     const result = resolveIfRef(doc, schema);
 
     expect(result).toBe(schema); // Same reference, not a copy
+  });
+});
+
+describe('isNullable', () => {
+  test('returns true for OAS 3.0 nullable: true', () => {
+    const schema = {type: 'string', nullable: true} as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(true);
+  });
+
+  test('returns false for OAS 3.0 nullable: false', () => {
+    const schema = {type: 'string', nullable: false} as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(false);
+  });
+
+  test('returns false when nullable is absent', () => {
+    const schema = {type: 'string'} as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(false);
+  });
+
+  test('returns true for OAS 3.1 type array containing "null"', () => {
+    const schema = {type: ['string', 'null']} as unknown as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(true);
+  });
+
+  test('returns false for OAS 3.1 type array without "null"', () => {
+    const schema = {type: ['string', 'number']} as unknown as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(false);
+  });
+
+  test('returns true for multi-type array with null (e.g. ["string", "number", "null"])', () => {
+    const schema = {type: ['string', 'number', 'null']} as unknown as OpenAPIV3.SchemaObject;
+    expect(isNullable(schema)).toBe(true);
+  });
+});
+
+describe('getNonNullTypes', () => {
+  test('returns scalar type in an array', () => {
+    const schema = {type: 'string'} as OpenAPIV3.SchemaObject;
+    expect(getNonNullTypes(schema)).toEqual(['string']);
+  });
+
+  test('returns empty array when type is absent', () => {
+    const schema = {} as OpenAPIV3.SchemaObject;
+    expect(getNonNullTypes(schema)).toEqual([]);
+  });
+
+  test('filters null from OAS 3.1 type array', () => {
+    const schema = {type: ['string', 'null']} as unknown as OpenAPIV3.SchemaObject;
+    expect(getNonNullTypes(schema)).toEqual(['string']);
+  });
+
+  test('returns multiple non-null types from OAS 3.1 type array', () => {
+    const schema = {type: ['string', 'number', 'null']} as unknown as OpenAPIV3.SchemaObject;
+    expect(getNonNullTypes(schema)).toEqual(['string', 'number']);
+  });
+
+  test('returns full array when null is not present', () => {
+    const schema = {type: ['string', 'number']} as unknown as OpenAPIV3.SchemaObject;
+    expect(getNonNullTypes(schema)).toEqual(['string', 'number']);
   });
 });

@@ -1,6 +1,49 @@
 import type {OpenAPIV3} from 'openapi-types';
 
 /**
+ * Narrow type for schemas that may use OAS 3.1 array-typed `type` field.
+ * openapi-types declares `type` as a scalar string; we cast locally to handle both.
+ */
+interface SchemaWith31Type {
+  type?: string | string[];
+  nullable?: boolean;
+}
+
+/**
+ * Check if a schema is nullable.
+ * Handles both OAS 3.0 (`nullable: true`) and OAS 3.1 (`type` array containing "null").
+ */
+export const isNullable = (schema: OpenAPIV3.SchemaObject): boolean => {
+  const s = schema as unknown as SchemaWith31Type;
+
+  // OAS 3.0 form
+  if (s.nullable === true) return true;
+
+  // OAS 3.1 form: type is an array containing "null"
+  if (Array.isArray(s.type) && s.type.includes('null')) return true;
+
+  return false;
+};
+
+/**
+ * Return the non-null type members of a schema's `type` field.
+ * For a scalar type string, returns a single-element array with that string.
+ * For an array type (OAS 3.1), filters out "null" and returns the rest.
+ * Returns an empty array if `type` is not defined.
+ */
+export const getNonNullTypes = (schema: OpenAPIV3.SchemaObject): string[] => {
+  const s = schema as unknown as SchemaWith31Type;
+
+  if (!s.type) return [];
+
+  if (Array.isArray(s.type)) {
+    return s.type.filter((t) => t !== 'null');
+  }
+
+  return [s.type];
+};
+
+/**
  * Resolve a $ref pointer to its target in the document.
  * Only handles internal references (starting with #/).
  *
@@ -62,6 +105,18 @@ export const isRef = (obj: unknown): obj is OpenAPIV3.ReferenceObject => {
     '$ref' in obj &&
     typeof (obj as Record<string, unknown>)['$ref'] === 'string'
   );
+};
+
+/**
+ * Extract the schema name from a $ref string pointing to components/schemas.
+ * Returns null if the ref does not match the expected pattern.
+ *
+ * @param ref - The $ref string (e.g., "#/components/schemas/Pet")
+ * @returns The schema name (e.g., "Pet"), or null if not a schemas ref
+ */
+export const extractRefName = (ref: string): string | null => {
+  const match = ref.match(/^#\/components\/schemas\/(.+)$/);
+  return match ? match[1] : null;
 };
 
 /**
