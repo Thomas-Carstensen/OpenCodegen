@@ -1,32 +1,41 @@
 import type {OpenAPIV3} from 'openapi-types';
 
-/**
- * Language-neutral readers for OpenAPI schema extensions and OAS 3.1 keywords that
- * `openapi-types`' `OpenAPIV3.SchemaObject` does not declare.
- *
- * Both generators consume these: the values they read are properties of the OpenAPI
- * document, not of any target language, so forking the interpretation between languages
- * would let the two drift apart on what the same spec means.
- */
+// Language-neutral readers for schema extensions and OAS 3.1 keywords `openapi-types`
+// doesn't declare. Shared so the two generators can't drift on what a spec means.
+
+const NUMERIC_FORMATS = new Set(['int32', 'int64', 'double', 'float', 'decimal']);
 
 /**
- * Read and validate `x-enum-varnames` (the OpenAPI Generator convention) for an enum
- * schema, returning the member identifiers or `undefined` when the extension is absent.
- *
- * This is a backend contract — it is paired with a schema transformer on the API side
- * (see the root `CLAUDE.md`) — so the validation lives here, in one place, for both
- * languages. There is deliberately no fallback alias (`x-enumNames`/`x-ms-enum` are not
- * recognized) and no silent recovery: a malformed or misaligned array throws.
+ * ASP.NET's quoted-number shape — `type: ["number"|"integer", "string"]` — means "may arrive quoted", not a union. Returns the numeric member, or `null` otherwise.
+ * `format`/`pattern` is required as corroboration, since a non-.NET spec could genuinely mean "number or string".
+ */
+export const numericStringPairType = (schema: {
+  type?: unknown;
+  format?: unknown;
+  pattern?: unknown;
+}): 'number' | 'integer' | null => {
+  if (!Array.isArray(schema.type)) return null;
+
+  const nonNull = schema.type.filter((t) => t !== 'null');
+  if (nonNull.length !== 2 || !nonNull.includes('string')) return null;
+
+  const numeric = nonNull.find((t) => t === 'number' || t === 'integer');
+  if (numeric !== 'number' && numeric !== 'integer') return null;
+
+  const corroborated = typeof schema.format === 'string' && NUMERIC_FORMATS.has(schema.format);
+  return corroborated ? numeric : null;
+};
+
+/**
+ * Enum member names from `x-enum-varnames`, or `undefined` when absent. A backend contract
+ * (paired with an API-side schema transformer), so no fallback alias and no silent recovery:
+ * a malformed or misaligned array throws.
  */
 export const readEnumVarNames = (
   schemaObj: OpenAPIV3.SchemaObject,
   enumName: string,
   enumLength: number,
 ): string[] | undefined => {
-  // `x-enum-varnames` is a vendor extension `openapi-types` doesn't declare. The cast is
-  // localized here, in the one place that reads it, rather than repeated at each call
-  // site — the same "local cast for undeclared OAS fields" pattern used for OAS 3.1
-  // keywords elsewhere in this directory.
   const raw = (schemaObj as unknown as {'x-enum-varnames'?: unknown})['x-enum-varnames'];
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || !raw.every((v): v is string => typeof v === 'string')) {

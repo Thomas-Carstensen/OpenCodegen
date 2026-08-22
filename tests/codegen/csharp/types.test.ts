@@ -14,7 +14,6 @@ import {classifyPolymorphism} from '../../../src/codegen/csharp/polymorphism.js'
 
 const fixturesDir = join(import.meta.dir, '../../fixtures');
 
-// Minimal doc helper for unit tests that don't need the full fixture spec.
 const createDoc = (schemas: Record<string, unknown>): OpenAPIV3.Document =>
   ({
     openapi: '3.1.0',
@@ -55,8 +54,7 @@ describe('identifiers', () => {
   });
 
   test('sanitizeIdentifier never needs to escape a keyword, because PascalCasing already changes the casing', () => {
-    // Documents why escapeReservedKeyword mostly matters for anchors used verbatim,
-    // not for PascalCased property/type names.
+    // escapeReservedKeyword mostly matters for anchors used verbatim, not PascalCased names.
     expect(sanitizeIdentifier('class')).toBe('Class');
   });
 });
@@ -89,8 +87,7 @@ describe('generateCsharpEnum', () => {
     expect(decl).toContain('InProgress');
     expect(decl).toContain('OnHold');
 
-    // Read: wire value -> member. Write: member -> wire value. Both directions must
-    // reference the exact original strings, not the sanitized member name.
+    // Both read and write directions must use the exact original strings, not the sanitized member name.
     expect(decl).toContain('"in-progress" => Status.InProgress');
     expect(decl).toContain('Status.InProgress => "in-progress"');
     expect(decl).toContain('"on hold" => Status.OnHold');
@@ -154,9 +151,7 @@ describe('schemaToCsharpType', () => {
   });
 
   test('a $ref to a top-level bare-primitive-alias schema resolves straight through to the primitive type', () => {
-    // FilePart is never emitted as its own class (see the `generateCsharpTypes` tests
-    // below) — a $ref to it must not fall back to `sanitizeIdentifier(name)` ("FilePart"),
-    // which would reference a type that doesn't exist.
+    // FilePart is never emitted as its own class, so a $ref to it must not fall back to sanitizeIdentifier(name) — a type that doesn't exist.
     const doc = createDoc({FilePart: {type: 'string', format: 'binary', nullable: true}});
     const ctx = createCsharpContext(doc);
     expect(schemaToCsharpType({$ref: '#/components/schemas/FilePart'} as OpenAPIV3.ReferenceObject, ctx)).toBe('string');
@@ -292,8 +287,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
     expect(output).toMatch(/public sealed class Cat : Pet/);
     expect(output).toMatch(/public sealed class Dog : Pet/);
 
-    // The discriminator property is owned entirely by the JsonPolymorphic/JsonDerivedType
-    // attributes — it must not also appear as a regular member on Cat/Dog.
+    // The discriminator property is owned by the attributes; it must not also appear as a regular member.
     const catBlock = output.slice(output.indexOf('class Cat'), output.indexOf('class Dog'));
     expect(catBlock).not.toMatch(/\bPetType\b/);
   });
@@ -301,14 +295,12 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('Shape/Circle/Square: the canonical allOf-to-own-base idiom is not a single-inheritance conflict', async () => {
     const output = await load();
 
-    // Circle/Square really do inherit from Shape, own members present, no duplication.
     expect(output).toMatch(/public sealed class Circle : Shape/);
     expect(output).toMatch(/public sealed class Square : Shape/);
     expect(output).toMatch(/required double Radius \{ get; init; \}/);
     expect(output).toMatch(/required double Side \{ get; init; \}/);
 
-    // The discriminator property is still excluded, and Circle doesn't pick up Square's
-    // (or Shape's) members through the redundant self-ref.
+    // Circle must not pick up Square's (or Shape's) members through the redundant self-ref.
     const circleBlock = output.slice(output.indexOf('class Circle'), output.indexOf('class Square'));
     expect(circleBlock).not.toMatch(/\bShapeType\b/);
     expect(circleBlock).not.toMatch(/\bSide\b/);
@@ -317,8 +309,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('a discriminated variant whose allOf references a genuinely different schema still throws', async () => {
     const doc = await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'));
     const schemas = doc.components!.schemas as Record<string, OpenAPIV3.SchemaObject>;
-    // Circle is a variant of Shape; point its allOf at NamedEntity instead of (or in
-    // addition to) Shape — an unrelated second base, which C# cannot express.
+    // Point Circle's allOf at an unrelated second base — C# cannot express multiple inheritance.
     schemas.Circle!.allOf = [{$ref: '#/components/schemas/NamedEntity'}];
 
     expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/single inheritance/);
@@ -343,9 +334,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
     const doc = await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'));
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api', objectStyle: 'record'});
 
-    // `record X : Dictionary<,>` is CS8864 — records may only inherit from object or
-    // another record. This is the one declaration that derives from a BCL type, so it
-    // is pinned to `class` independently of objectStyle.
+    // `record X : Dictionary<,>` is CS8864 (records may only inherit object/another record), so this one declaration is pinned to `class` independently of objectStyle.
     expect(output).toMatch(/public sealed class Tags : Dictionary<string, string>/);
     expect(output).not.toMatch(/record Tags/);
   });
@@ -427,8 +416,7 @@ describe('primitive-alias schemas (resolve-through — C# has no type-alias equi
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
     expect(output).not.toMatch(/\bclass LongId\b/);
     expect(output).not.toMatch(/\benum LongId\b/);
-    // Reuses the same format mapping schemaToCsharpType already applies inline
-    // (format: int64 -> long) — not a forked/duplicated mapping.
+    // Reuses schemaToCsharpType's own format mapping, not a forked/duplicated one.
     expect(output).toMatch(/required long\? Id \{ get; init; \}/);
   });
 
@@ -445,10 +433,7 @@ describe('primitive-alias schemas (resolve-through — C# has no type-alias equi
 });
 
 describe('synthesized inline type name collisions', () => {
-  // Every synthesized name lands in the same C# namespace as every components.schemas
-  // entry and every other synthesized name, so a clash is a CS0101 duplicate regardless
-  // of which two kinds clash. Each direction throws at codegen naming both sources,
-  // rather than emitting two same-named types for the consumer's compiler to reject.
+  // Every synthesized name shares a namespace with components.schemas entries and other synthesized names, so any clash is a CS0101 duplicate; codegen throws naming both sources rather than let the consumer's compiler reject it.
 
   test('an inline enum colliding with a components.schemas entry throws, naming both', () => {
     const doc = createDoc({
@@ -467,9 +452,7 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test('a synthesized inline enum colliding with a synthesized inline object throws', () => {
-    // Neither `FooBarBaz` name exists in components.schemas, so this can only be caught
-    // by checking synthesized names across *kinds*: `Foo.BarBaz` synthesizes it as an
-    // object, `FooBar.Baz` as an enum. Same C# type name either way.
+    // Neither `FooBarBaz` exists in components.schemas — only cross-kind checking catches this (Foo.BarBaz synthesizes an object, FooBar.Baz an enum, same name either way).
     const doc = createDoc({
       Foo: {type: 'object', properties: {BarBaz: {type: 'object', properties: {x: {type: 'integer'}}}}},
       FooBar: {type: 'object', properties: {Baz: {type: 'string', enum: ['open', 'closed']}}},
@@ -491,5 +474,70 @@ describe('identifier derivation guards', () => {
     // Two such names would otherwise both become `_`, silently merging into one member.
     expect(() => toPascalCase('---')).toThrow(/no ASCII/);
     expect(() => sanitizeIdentifier('日本語')).toThrow(/no ASCII/);
+  });
+});
+
+describe('ASP.NET quoted-number shape (type: [numeric, string])', () => {
+  // Microsoft.AspNetCore.OpenApi emits this when NumberHandling is AllowReadingFromString; it means "may arrive quoted", not "number or string" — safe to collapse since the generated BaseClient uses the matching JsonSerializerDefaults.Web.
+
+  test('collapses each numeric/string pair to the CLR type its format implies', async () => {
+    const doc = await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'));
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+
+    expect(output).toMatch(/required double GrossArea \{ get; init; \}/);
+    expect(output).toMatch(/required int Count \{ get; init; \}/);
+    expect(output).toMatch(/required long BigCount \{ get; init; \}/);
+  });
+
+  test('a "null" member in the same type array still produces a nullable CLR type', async () => {
+    const doc = await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'));
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+
+    expect(output).toMatch(/double\? OptionalArea \{ get; init; \}/);
+    expect(output).toMatch(/int\? OptionalCount \{ get; init; \}/);
+  });
+
+  test('an uncorroborated multi-type array still throws, and does not advise adding a discriminator', () => {
+    // No format/pattern: could genuinely mean "a number or a string" from a non-.NET producer, so collapsing would silently under-type it.
+    const doc = createDoc({
+      Thing: {type: 'object', properties: {value: {type: ['number', 'string']}}},
+    });
+
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/Thing\.value/);
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).not.toThrow(/discriminator/);
+  });
+
+  test('a genuinely unrelated multi-type array (no string member) is not collapsed', () => {
+    const doc = createDoc({
+      Thing: {type: 'object', properties: {value: {type: ['number', 'boolean'], format: 'double'}}},
+    });
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
+  });
+});
+
+describe('remaining C# correctness guards', () => {
+  test('x-enum-varnames stays aligned when the enum array contains null', () => {
+    // varNames is validated against values.length (nulls included), so indexing by position
+    // in the null-filtered list shifts every name after a null onto the wrong member.
+    const decl = generateCsharpEnum({
+      name: 'Flag',
+      values: [null, 'a', 'b'],
+      isNumeric: false,
+      varNames: ['Unknown', 'A', 'B'],
+    });
+
+    expect(decl).toContain('"a" => Flag.A');
+    expect(decl).toContain('"b" => Flag.B');
+    expect(decl).not.toContain('Flag.Unknown');
+  });
+
+  test('a pattern alone does not collapse a genuine number-or-string union', () => {
+    // In JSON Schema `pattern` constrains only the string member, so it is exactly what a real
+    // union looks like — a numeric `format` is the only accepted corroboration.
+    const doc = createDoc({
+      Thing: {type: 'object', properties: {value: {type: ['number', 'string'], pattern: '^[a-z]+$'}}},
+    });
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
   });
 });

@@ -1,16 +1,12 @@
 import type {CSharpCodegenConfig} from '../../config/schema.js';
 
 /**
- * Generate `BaseClient.cs`: the shared `BaseClient`, `ApiException`/`ApiException<TError>`,
- * and `FileResponse`, plus the small set of protected helpers every generated
- * `{Tag}Client` method calls into (`SendAsync`, `EnsureSuccessAsync`, `ReadJsonAsync`,
- * `ReadTextAsync`, `ReadFileResponse`, `AppendQueryParam`/`AppendQueryParams`,
- * `BuildPath`). Centralizing these here (rather than inlining them per method) is what
- * keeps `method.ts`'s generated method bodies to a handful of lines each.
+ * Generate `BaseClient.cs` — `BaseClient`, `ApiException`/`ApiException<TError>`,
+ * `FileResponse`, and the shared per-request helpers every generated method calls into,
+ * so `method.ts`'s generated bodies stay a handful of lines each.
  *
- * `BaseClient`'s constructor is `(HttpClient, JsonSerializerOptions?)` — no `baseUrl`;
- * the consumer sets `HttpClient.BaseAddress` (typed-client / `IHttpClientFactory`
- * pattern), per the design's binding decision.
+ * Constructor is `(HttpClient, JsonSerializerOptions?)` — no `baseUrl`; the consumer sets
+ * `HttpClient.BaseAddress` itself.
  */
 export const generateCsharpBase = (config: CSharpCodegenConfig): string => {
   const lines: string[] = [
@@ -26,6 +22,7 @@ export const generateCsharpBase = (config: CSharpCodegenConfig): string => {
     'using System.Net.Http;',
     'using System.Net.Http.Headers;',
     'using System.Text.Json;',
+    'using System.Text.Json.Serialization;',
     'using System.Threading;',
     'using System.Threading.Tasks;',
     '',
@@ -127,7 +124,25 @@ export const generateCsharpBase = (config: CSharpCodegenConfig): string => {
     '    protected BaseClient(HttpClient httpClient, JsonSerializerOptions? options = null)',
     '    {',
     '        HttpClient = httpClient;',
-    '        JsonOptions = options ?? new JsonSerializerOptions(JsonSerializerDefaults.Web);',
+    '        // AllowReadingFromString is required, not merely preferred: ASP.NET emits numeric',
+    '        // properties as type: [number, string] under that setting, and the generator collapses',
+    '        // them to the plain numeric type. Consumer-supplied options are copied, never mutated.',
+    '        JsonOptions = options is null',
+    '            ? new JsonSerializerOptions(JsonSerializerDefaults.Web)',
+    '            : new JsonSerializerOptions(options) { NumberHandling = options.NumberHandling | JsonNumberHandling.AllowReadingFromString };',
+    '    }',
+    '',
+    '    /// <summary>',
+    '    /// Resolve a generated path against <see cref="HttpClient.BaseAddress"/>, preserving any',
+    '    /// path prefix on it. Generated paths start with "/", which as an absolute-path reference',
+    '    /// would otherwise replace the prefix (BaseAddress ".../v1/" + "/pets" -> "/pets").',
+    '    /// </summary>',
+    '    protected Uri BuildUri(string path)',
+    '    {',
+    '        var baseAddress = HttpClient.BaseAddress;',
+    '        if (baseAddress is null) return new Uri(path, UriKind.Relative);',
+    "        var prefix = baseAddress.AbsolutePath.TrimEnd('/');",
+    '        return new Uri(baseAddress, prefix + path);',
     '    }',
     '',
     '    /// <summary>Appends one `name=value` query entry, URL-encoded. No-op when <paramref name="value"/> is null.</summary>',

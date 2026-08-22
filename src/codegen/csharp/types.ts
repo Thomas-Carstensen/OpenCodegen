@@ -97,12 +97,7 @@ const EXTENSION_DATA_PROPERTY =
 /** `class` or `record`, per `objectStyle`. */
 const typeKeyword = (config: FullCSharpConfig): string => (config.objectStyle === 'record' ? 'record' : 'class');
 
-/**
- * `abstract` for a discriminated-union base, `` (plain) for a schema that's the target
- * of a single-$ref `allOf` inheritance elsewhere, `sealed` otherwise. Computed the same
- * way for every emission path so the sealed-unless-derived-from rule can't drift
- * between object/allOf/variant emission.
- */
+/** `abstract` for a discriminated-union base, plain for a single-$ref `allOf` base, `sealed` otherwise. */
 const classModifier = (
   name: string,
   allOfBaseNames: Set<string>,
@@ -140,9 +135,8 @@ const generateGenericTemplateType = (
   ctx: CsharpGenerationContext,
   config: FullCSharpConfig,
 ): string => {
-  // Anchor names are emitted verbatim as generic type parameters (matching the spec's
-  // $dynamicAnchor exactly, e.g. "T"/"TKey") — not PascalCased like member names, just
-  // defensively escaped in case one happens to collide with a reserved keyword.
+  // Anchor names are emitted verbatim (matching $dynamicAnchor exactly, e.g. "T"), not
+  // PascalCased like member names — only escaped for a reserved-keyword collision.
   const anchors = (ctx.templateAnchors.get(name) ?? []).map(escapeReservedKeyword);
   const props = generateProperties(schema, ctx, name, config);
   return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(config), name, '', props, anchors.join(', '));
@@ -177,11 +171,9 @@ const generateVariantType = (
   let workingSchema = schema;
   if (schema.allOf) {
     const refs = schema.allOf.filter(isRef);
-    // A $ref to the variant's own base (the canonical OAS polymorphism idiom — the base
-    // is both the discriminator's oneOf branch AND the allOf parent, e.g. Cat: allOf:
-    // [{$ref: Pet}, {...}]) is redundant, not a conflict: real inheritance already
-    // carries Pet's members. Only a $ref to a *different* schema is a genuine C#
-    // single-inheritance conflict.
+    // A $ref to the variant's own base (the canonical OAS idiom, e.g. Cat: allOf:
+    // [{$ref: Pet}, {...}]) is redundant, not a conflict — only a $ref to a *different*
+    // schema is a genuine C# single-inheritance conflict.
     const otherBaseRefs = [...new Set(refs.map((r) => extractRefName(r.$ref)).filter((n): n is string => n !== null))].filter(
       (refName) => refName !== variantInfo.base,
     );
@@ -191,9 +183,8 @@ const generateVariantType = (
           `'${otherBaseRefs.join("', '")}'. C# supports single inheritance only, and '${name}' already derives from '${variantInfo.base}'.`,
       );
     }
-    // Only inline (non-$ref) allOf fragments merge into the variant's own body. The
-    // self-ref to the base contributes nothing here — merging the base's own resolved
-    // properties would duplicate members already provided by `: Pet` inheritance.
+    // Only inline (non-$ref) allOf fragments merge into the body — the self-ref to the
+    // base would duplicate members already provided by `: Pet` inheritance.
     const inlineSchemas = schema.allOf.filter((s): s is OpenAPIV3.SchemaObject => !isRef(s));
     const merged = mergeAllOfProperties(inlineSchemas, ctx.doc);
     workingSchema = {
@@ -260,9 +251,6 @@ const generateObjectType = (
     const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, name);
     // Always `class`, never `record`, regardless of `objectStyle`: C# records may only
     // inherit from `object` or another record (CS8864), and `Dictionary<,>` is neither.
-    // This is the only declaration the emitter derives from a BCL type — every other
-    // `extends` clause here targets a generated type, which follows `objectStyle` and so
-    // stays keyword-consistent with its base on its own.
     return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : Dictionary<string, ${valueType}>`, []);
   }
 
@@ -279,18 +267,12 @@ const generateObjectType = (
 
 /**
  * Emit a synthesized inline object type (registered via `type-map.ts`'s
- * `registerInlineObjectType`). Reuses the same property-emission logic as a plain named
- * object — the guard clause in `type-map.ts` only synthesizes for the plain
- * "object with fixed properties" shape (inline `allOf`, oneOf/discriminator, and generics
- * on an inline schema all stay unsupported), so there's no base-class/polymorphism
- * concern to thread through here: every synthesized type is `sealed`, never a
- * polymorphic base, and never an allOf base (nothing can `$ref` it — it has no name in
- * the spec, only a generated one).
+ * `registerInlineObjectType`). Always `sealed` — a synthesized type is never a
+ * polymorphic base or an allOf base, since nothing in the spec can `$ref` it.
  *
- * Exported so `clients.ts` can emit the identical declaration shape for an inline
- * request/response body: those are discovered while walking operations, not while
- * walking `components.schemas`, so Types.cs has no natural place for them — they're
- * emitted alongside the `{Tag}Client.cs` file that referenced them instead.
+ * Exported so `clients.ts` can emit the same shape for an inline request/response body —
+ * those are discovered while walking operations, not `components.schemas`, so they're
+ * emitted alongside the `{Tag}Client.cs` that referenced them instead of in Types.cs.
  */
 export const generateInlineObjectType = (
   name: string,
@@ -343,9 +325,9 @@ const collectAllOfBaseNames = (schemas: Record<string, SchemaOrRef>): Set<string
 
 /**
  * Generate the full contents of `Types.cs`: usings, namespace, every DTO/enum/generic
- * template/polymorphic hierarchy, and any inline enums synthesized along the way.
+ * template/polymorphic hierarchy, and any inline types synthesized along the way.
  *
- * @param classification - Pre-computed generics classification. Pass the result already
+ * @param classification - Pre-computed generics classification; pass the result already
  *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
  */
 export const generateCsharpTypes = (
@@ -441,10 +423,8 @@ export const generateCsharpTypes = (
     }
 
     if (isPrimitiveAliasSchema(schema)) {
-      // Resolve-through alias (C# has no type-alias construct): nothing is emitted for
-      // the schema itself, referenced or not — every $ref to it resolves straight to
-      // the primitive C# type at the reference site instead (see
-      // `schemaToCsharpType`'s $ref branch in type-map.ts).
+      // Resolve-through alias: nothing is emitted; every $ref to it resolves straight to
+      // the primitive C# type at the reference site instead (type-map.ts's $ref branch).
       continue;
     }
 
@@ -455,10 +435,8 @@ export const generateCsharpTypes = (
     );
   }
 
-  // Drain synthesized inline object types discovered while walking the schemas above.
-  // A `for` re-reading `.length` each iteration (not `for...of`) because emitting one
-  // inline object's own properties can discover further nested inline objects — pushed
-  // onto this same `ctx.inlineObjects` array — that must also be emitted here.
+  // Drain synthesized inline object types. Re-reads `.length` each iteration (not
+  // `for...of`) because emitting one can discover further nested inline objects.
   const inlineObjectDeclarations: string[] = [];
   for (let i = 0; i < ctx.inlineObjects.length; i++) {
     const obj = ctx.inlineObjects[i]!;

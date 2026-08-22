@@ -14,18 +14,10 @@ export {generateBase} from './typescript/base.js';
 export {generateClients} from './typescript/clients.js';
 export {generateCsharpCode} from './csharp/index.js';
 
-/**
- * Map of filename to generated content.
- */
+/** Map of filename to generated content. */
 export type GeneratedFiles = Map<string, string>;
 
-/**
- * Generate all code files from an OpenAPI document.
- * Returns a map of filename to content.
- *
- * This is the single language-dispatch point - nothing upstream of here knows
- * about target languages, and nothing downstream handles more than one.
- */
+/** The single language-dispatch point in the pipeline. */
 export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles => {
   if (config.language === 'csharp') {
     return generateCsharpCode(doc, config.codegen);
@@ -34,14 +26,12 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   return generateTypeScriptCode(doc, config);
 };
 
-/**
- * Generate the TypeScript client files (types.ts, base.ts, one <tag>-client.ts per tag).
- */
+/** Generates types.ts, base.ts, and one <tag>-client.ts per tag. */
 const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfig): GeneratedFiles => {
   const files: GeneratedFiles = new Map();
   const fullConfig = applyCodegenDefaults(config.codegen);
 
-  // Classify generics once — result is shared by every downstream generator.
+  // Must be called only once per run — classifyGenerics has console.warn side effects.
   const classification = classifyGenerics(doc);
 
   const errorTypes = collectErrorTypes(doc, fullConfig, classification);
@@ -60,13 +50,7 @@ const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfi
   return files;
 };
 
-/**
- * Format file content with Prettier.
- * Resolves the user's prettier config (walks up from the file's location);
- * falls back to prettier defaults if no config is found.
- * Throws a descriptive error if formatting fails (e.g. invalid syntax in
- * generated output - this would indicate a codegen bug).
- */
+/** Formats with the user's resolved Prettier config; a failure here means invalid syntax in generated output (a codegen bug). */
 const formatWithPrettier = async (filePath: string, content: string): Promise<string> => {
   const userConfig = await prettier.resolveConfig(filePath);
   try {
@@ -84,21 +68,11 @@ const formatWithPrettier = async (filePath: string, content: string): Promise<st
   }
 };
 
-/**
- * Write generated files to the target directory.
- * Creates the directory if it doesn't exist.
- *
- * TypeScript output is formatted with Prettier before being written. C# output
- * is written verbatim - Prettier has no C# parser, so the C# emitters are
- * responsible for producing already-formatted source.
- */
+/** Writes generated files to the target directory; .ts files go through Prettier, .cs files are written verbatim (no C# parser available). */
 export const writeGeneratedFiles = async (files: GeneratedFiles, targetDir: string): Promise<void> => {
-  // Ensure target directory exists
   await mkdir(targetDir, {recursive: true});
 
-  // Files are independent (distinct filenames, no shared state), so format+write runs
-  // concurrently rather than serially — a spec with many tags emits one client file per
-  // tag, and each .ts file pays a Prettier config resolution plus a disk write.
+  // Independent files, so format+write runs concurrently rather than serially.
   await Promise.all(
     Array.from(files, async ([filename, content]) => {
       const filePath = join(targetDir, filename);

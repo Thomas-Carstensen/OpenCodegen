@@ -4,14 +4,7 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 
-// Smoke test for the bundled CLI in dist/. `bun link` (used by the integration
-// repo) loads source files, so it never exercises the build output. This test
-// runs the actual `dist/cli/index.js` against a fixture spec to catch bundle
-// breakages — bad ESM/CJS interop, missing files in the bundle, broken shebang,
-// path resolution issues that only show up post-bundle.
-//
-// Run with: `bun run build && bun test tests/smoke`
-// Or use the convenience script: `bun run test:smoke`
+// Runs the actual dist/cli/index.js (not source, unlike `bun link`) to catch bundle-only breakages. Run via `bun run test:smoke` (builds first).
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CLI_PATH = join(REPO_ROOT, 'dist', 'cli', 'index.js');

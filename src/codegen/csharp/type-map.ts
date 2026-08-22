@@ -8,7 +8,7 @@ import {
 } from '../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
-import {readEnumVarNames} from '../schema-extensions.js';
+import {numericStringPairType, readEnumVarNames} from '../schema-extensions.js';
 import {type InlineEnum} from './enums.js';
 
 export type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
@@ -28,29 +28,20 @@ export interface InlineObjectType {
 }
 
 /**
- * Context threaded through `schemaToCsharpType`. Deliberately smaller than the TS
- * `GenerationContext` — C# has no `dateType`/`int64Type`/`propertyNameStyle` knobs
- * (they dissolve into fixed mappings), so nothing here needs a `CSharpCodegenConfig`.
+ * Context threaded through `schemaToCsharpType`. Smaller than the TS `GenerationContext`
+ * since C#'s `dateType`/`int64Type`/`propertyNameStyle` knobs dissolve into fixed mappings.
  */
 export interface CsharpGenerationContext {
   doc: OpenAPIV3.Document;
   /** Inline enums synthesized during type resolution, collected for emission in Types.cs. */
   inlineEnums: InlineEnum[];
-  /** Inline object schemas (fixed properties) synthesized into named types during type
-   *  resolution, collected for emission — see `registerInlineObjectType`. */
+  /** Inline object schemas synthesized into named types — see `registerInlineObjectType`. */
   inlineObjects: InlineObjectType[];
-  /** Sanitized inline-enum name -> the location it was synthesized from. Mirrors
-   *  `inlineObjectsBySanitized`'s dedup-vs-collision role for `inlineEnums` (see the
-   *  enum branch of `schemaToCsharpType`) — inline enums have no dedicated registration
-   *  helper of their own, so this map is threaded directly rather than via a second
-   *  `InlineEnum[]`-keyed structure. */
+  /** Sanitized inline-enum name -> the location it was synthesized from, for collision checks. */
   inlineEnumsBySanitized: Map<string, string>;
-  /** Sanitized `components.schemas` name -> its original spec name. Built once, because
-   *  every synthesized inline type name has to be checked against all of them for a
-   *  collision, and the schema names never change during a run. */
+  /** Sanitized `components.schemas` name -> its original spec name, for collision checks. */
   sanitizedSchemaNames: Map<string, string>;
-  /** Sanitized synthesized name -> the inline type registered under it. Kept alongside
-   *  `inlineObjects` so a collision check is a lookup rather than a re-sanitizing scan. */
+  /** Sanitized synthesized name -> the inline type registered under it, for collision checks. */
   inlineObjectsBySanitized: Map<string, InlineObjectType>;
   genericTemplates: Set<string>;
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
@@ -93,11 +84,8 @@ const isNullBranch = (schema: SchemaOrRef): boolean => {
   return false;
 };
 
-/**
- * Result of nullability resolution: whether the schema is nullable, and the schema to
- * actually resolve a type from (the ASP.NET nullable-wrapper shape's non-null branch,
- * once unwrapped — never the wrapper itself).
- */
+/** Result of nullability resolution: whether the schema is nullable, and the effective
+ *  schema to resolve a type from (the unwrapped non-null branch, never the wrapper). */
 export interface NullableResolution {
   nullable: boolean;
   effective: SchemaOrRef;
@@ -105,14 +93,10 @@ export interface NullableResolution {
 
 /**
  * Resolve nullability for a schema, unwrapping the ASP.NET nullable-wrapper shape
- * (`oneOf: [{type: "null"}, {$ref: X}]` — both `oneOf` and `anyOf`) into `{nullable:
- * true, effective: X}` rather than treating it as a union. Also handles the plain OAS
- * 3.0 (`nullable: true`) and OAS 3.1 (`type` array containing `"null"`) forms via
- * `resolver.ts`'s `isNullable`.
- *
- * Detection rule for the wrapper shape: after filtering out `{type: "null"}` branches,
- * exactly one branch remains. More than one remaining branch is a true (unsupported)
- * union and is left for `schemaToCsharpType` to reject with a named error.
+ * (`oneOf`/`anyOf`: `[{type: "null"}, {$ref: X}]`) into `{nullable: true, effective: X}`
+ * rather than treating it as a union. Also handles plain OAS 3.0 `nullable: true` and
+ * OAS 3.1 `type` array forms via `resolver.ts`'s `isNullable`. More than one non-null
+ * branch remaining is a true union, left for `schemaToCsharpType` to reject.
  */
 export const resolveCsharpNullability = (
   schema: SchemaOrRef,
@@ -139,10 +123,9 @@ export const resolveCsharpNullability = (
 
 /**
  * Resolve a schema to its C# type string, unwrapping nullability first and appending
- * `?` when nullable. Used everywhere nullability matters but there is no separate
- * "required" concept to fold in (array items, dictionary values, generic type
- * parameter bindings) — property emission (types.ts) applies the fuller
- * required/nullable cross-product instead of calling this directly.
+ * `?` when nullable. Used where there's no "required" concept to fold in (array items,
+ * dictionary values, generic bindings) — property emission uses the fuller
+ * required/nullable cross-product instead.
  */
 export const resolveNullableType = (
   schema: SchemaOrRef,
@@ -156,16 +139,9 @@ export const resolveNullableType = (
 };
 
 /**
- * Resolve a schema to its emitted C# type plus whether that emitted type is nullable,
- * applying the required/nullable cross-product the root `CLAUDE.md` documents: C# can't
- * distinguish "absent" from "null" on a member, so optional-and-non-nullable collapses
- * into a bare nullable member.
- *
- * Single source of that rule for both member kinds that need it — DTO properties
- * (`types.ts`) and method parameters (`method.ts`) — so the two can't drift. `nullable`
- * is returned as a real boolean; never re-derive it by sniffing `type` for a trailing
- * `?` (doing so previously caused a double schema resolution that double-emitted an
- * inline enum, a CS0101 error).
+ * Emitted C# type plus its nullability, applying the required/nullable cross-product: C# can't
+ * distinguish "absent" from "null", so optional-and-non-nullable collapses to nullable.
+ * Single source of that rule for both DTO properties and method parameters.
  */
 export const resolveRequiredNullableType = (
   schema: SchemaOrRef,
@@ -176,8 +152,6 @@ export const resolveRequiredNullableType = (
 ): {type: string; nullable: boolean} => {
   const {nullable, effective} = resolveCsharpNullability(schema, ctx);
   const typeStr = schemaToCsharpType(effective, ctx, parentName, propertyName);
-  // The `?` is part of the returned type, so a caller never has to reconstruct it:
-  // optional-and-non-nullable collapses to nullable here, once, for every consumer.
   const isNullable = nullable || !required;
   return {type: isNullable ? `${typeStr}?` : typeStr, nullable: isNullable};
 };
@@ -204,16 +178,10 @@ const resolveInstantiation = (
 type SynthesizedKind = 'enum' | 'object';
 
 /**
- * Guard a synthesized inline type name against *every* other name that will land in the
- * same C# namespace: `components.schemas` entries, synthesized inline objects, and
- * synthesized inline enums. All three are checked for both kinds — an enum and an object
- * colliding is a CS0101 duplicate exactly like two enums colliding, so neither path may
- * check only its own kind.
- *
- * Re-registering the *same* location is a dedup, not a collision (a schema can legitimately
- * be resolved more than once in a run), and returns `true` so the caller can return the
- * existing name without pushing a second emission entry. Any other clash throws, naming
- * both sources — OpenCodegen never silently disambiguates a synthesized name.
+ * Check a synthesized name against every other name in the same namespace —
+ * `components.schemas`, synthesized objects, synthesized enums (an enum colliding with a
+ * class is a CS0101 duplicate too). Returns `true` when this exact location already
+ * registered the name (a re-resolution to skip); any other clash throws, naming both sources.
  */
 const checkSynthesizedName = (
   sanitized: string,
@@ -258,20 +226,15 @@ const undiscriminatedUnionError = (location: string): Error =>
   );
 
 /**
- * True for a schema shaped like a bare primitive alias — no `properties`, no
- * `additionalProperties`, no `allOf`/`oneOf`/`anyOf`, no `enum`, and whose non-null
- * type set (OAS 3.0 scalar `type` or OAS 3.1 array-form `type`) is exactly one of
- * `string`/`number`/`integer`/`boolean`. `object` and `array` are deliberately
- * excluded — they have deterministic C# types too (`Dictionary<...>`/`List<...>`), but
- * a top-level bare schema of either shape still has no home to synthesize a name from
- * and is not covered by this deviation; only the primitive case is.
+ * True for a schema shaped like a bare primitive alias — no `properties`,
+ * `additionalProperties`, `allOf`/`oneOf`/`anyOf`, or `enum`, whose non-null type set is
+ * exactly one of `string`/`number`/`integer`/`boolean`. `object`/`array` are excluded —
+ * a top-level bare schema of either shape still has no home to synthesize a name from.
  *
- * This is the only top-level schema shape C# can resolve *through* a `$ref` instead of
- * needing its own named type — C# has no type-alias construct. A real-world example:
- * Dalux FM's `FilePart = {type: "string", format: "binary", nullable: true}`. `types.ts`
- * emits nothing for a schema matching this shape; `schemaToCsharpType`'s `$ref` branch
- * substitutes the primitive type directly at every reference site instead, exactly as
- * if the referencing site had declared the schema inline.
+ * This is the only top-level schema shape C# resolves *through* a `$ref` rather than
+ * needing its own named type, since C# has no type-alias construct: `types.ts` emits
+ * nothing for it, and `schemaToCsharpType`'s `$ref` branch substitutes the primitive
+ * type directly at every reference site instead.
  */
 export const isPrimitiveAliasSchema = (schema: OpenAPIV3.SchemaObject): boolean => {
   if (schema.properties && Object.keys(schema.properties).length > 0) return false;
@@ -288,11 +251,8 @@ export const isPrimitiveAliasSchema = (schema: OpenAPIV3.SchemaObject): boolean 
 /**
  * Convert an OpenAPI schema to a C# type string (never includes a trailing `?` —
  * callers combine that via `resolveCsharpNullability`/`resolveNullableType`).
- *
- * `parentName`/`propertyName` name the enclosing context, used both to synthesize
- * inline enum names (e.g. `PetStatus` for `Pet.status`) and in error messages for
- * schema shapes that require a name C# can't provide anonymously (inline objects,
- * inline allOf, true unions).
+ * `parentName`/`propertyName` name the enclosing context, used to synthesize inline enum
+ * names (e.g. `PetStatus` for `Pet.status`) and in error messages needing a name.
  */
 export const schemaToCsharpType = (
   schema: SchemaOrRef,
@@ -303,8 +263,7 @@ export const schemaToCsharpType = (
   // $dynamicRef — inside a generic template body, this is the type parameter itself.
   const dynSchema = schema as unknown as {$dynamicRef?: string};
   if (dynSchema.$dynamicRef && typeof dynSchema.$dynamicRef === 'string') {
-    // Verbatim anchor name, escaped the same way the template's own <T> declaration is
-    // (see generateGenericTemplateType) — the two must agree exactly.
+    // Must match the template's own <T> declaration exactly (see generateGenericTemplateType).
     return escapeReservedKeyword(dynSchema.$dynamicRef.slice(1));
   }
 
@@ -326,11 +285,7 @@ export const schemaToCsharpType = (
     }
 
     // A $ref to a bare-primitive-alias schema (see `isPrimitiveAliasSchema`) resolves
-    // straight through to the primitive C# type — `types.ts` never emits a class for
-    // it, so `sanitizeIdentifier(name)` below would otherwise reference a type that
-    // doesn't exist. Nullability of the reference site is unaffected by this branch:
-    // it was already decided by `resolveCsharpNullability`, which reads the alias
-    // target's own `nullable`/OAS 3.1 type-array shape before this function ever runs.
+    // straight through to the primitive C# type — `types.ts` never emits a class for it.
     const targetSchema = ctx.doc.components?.schemas?.[name];
     if (targetSchema && !isRef(targetSchema) && !ctx.genericTemplates.has(name) && isPrimitiveAliasSchema(targetSchema)) {
       return schemaToCsharpType(targetSchema, ctx, parentName, propertyName);
@@ -352,7 +307,21 @@ export const schemaToCsharpType = (
       const singleTypeSchema = {...schemaObj, type: nonNullTypes[0]} as unknown as OpenAPIV3.SchemaObject;
       return schemaToCsharpType(singleTypeSchema, ctx, parentName, propertyName);
     }
-    throw undiscriminatedUnionError(location);
+
+    // Safe to collapse: the generated BaseClient uses JsonSerializerDefaults.Web, whose
+    // AllowReadingFromString is the same setting that made ASP.NET emit the pair.
+    const numericType = numericStringPairType(schemaObj as {type?: unknown; format?: unknown; pattern?: unknown});
+    if (numericType) {
+      const collapsed = {...schemaObj, type: numericType} as unknown as OpenAPIV3.SchemaObject;
+      return schemaToCsharpType(collapsed, ctx, parentName, propertyName);
+    }
+
+    throw new Error(
+      `Schema '${location}' declares a multi-type array (type: [${nonNullTypes.join(', ')}]). ` +
+        `C# has no union types, so a schema that can be more than one type at once cannot be generated. ` +
+        `If this is ASP.NET's quoted-number shape, it needs a numeric 'format' (int32/int64/double/float/decimal) ` +
+        `or a 'pattern' for OpenCodegen to recognize it as such; otherwise narrow the schema to a single type.`,
+    );
   }
 
   // OAS 3.1 `const` shorthand, when no sibling `type` narrows it already — informational
@@ -377,12 +346,9 @@ export const schemaToCsharpType = (
     const enumName = `${parentName}${toPascalCase(propertyName)}`;
     const sanitizedEnumName = sanitizeIdentifier(enumName);
 
-    // Same guard the inline-object path uses (see `checkSynthesizedName`): the name is
-    // checked against components.schemas, synthesized objects, and synthesized enums
-    // alike. A repeat resolution of this same location dedups rather than pushing a
-    // second entry — emission (`clients.ts`/`types.ts`) just drains `ctx.inlineEnums` in
-    // order with no dedup of its own, so a repeat push would re-emit the enum and its
-    // JsonConverter, a CS0101 redefinition.
+    // A repeat resolution of this same location dedups rather than pushing a second
+    // entry — emission drains `ctx.inlineEnums` with no dedup of its own, so a repeat
+    // push would re-emit the enum and its JsonConverter (CS0101).
     if (checkSynthesizedName(sanitizedEnumName, location, 'enum', ctx)) {
       return sanitizedEnumName;
     }
@@ -440,10 +406,8 @@ export const schemaToCsharpType = (
 
       const variants = schemaObj.oneOf ?? schemaObj.anyOf;
       if (variants) {
-        // resolveCsharpNullability already unwrapped the single-non-null-branch case
-        // before this function is reached in the normal property/array/dict flow; a
-        // multi-branch oneOf/anyOf reaching here (including via a direct call) is a
-        // true union.
+        // resolveCsharpNullability already unwraps the single-non-null-branch case
+        // upstream; reaching here means a true multi-branch union.
         throw undiscriminatedUnionError(location);
       }
 
@@ -477,26 +441,16 @@ export const getAdditionalPropertiesType = (
 
 /**
  * Derive the synthesized type name for an inline object at `parentName.propertyName`
- * (`Asset.data` -> `AssetData`), register it on `ctx.inlineObjects` for later emission
- * (Types.cs for a schema-level inline object, the referencing `{Tag}Client.cs` for an
- * operation-level one — see `types.ts`/`clients.ts`), and return the sanitized name to
- * use at the reference site. Mirrors the inline-enum naming/registration pattern in
- * `schemaToCsharpType` above (raw name pushed, `sanitizeIdentifier` applied at both the
- * reference and the eventual emission point) so the two synthesis paths stay consistent.
+ * (`Asset.data` -> `AssetData`), register it on `ctx.inlineObjects` for later emission,
+ * and return the sanitized name to use at the reference site.
  *
- * An array-of-inline-objects property (`Asset.items[]`) reaches this function with the
- * *same* `parentName`/`propertyName` the array property itself would use — the array
- * case in `schemaToCsharpType` resolves `items` via `resolveNullableType(schemaObj.items,
- * ctx, parentName, propertyName)`, unchanged. So the item type gets the same derived name
- * the property would get if it weren't an array (`AssetItems`, wrapped in `List<...>` by
- * the caller) — the enclosing `List<T>` already signals "array of", so there's no
- * separate singularization rule to invent (and no way to do so without guessing).
+ * An array-of-inline-objects property (`Asset.items[]`) gets the same derived name the
+ * property would get if it weren't an array (`AssetItems`), wrapped in `List<...>` by the
+ * caller — there's no separate singularization rule.
  *
- * Collisions are never silently resolved (no numeric suffix): a synthesized name that
- * matches an existing `components.schemas` entry, or a synthesized name already derived
- * from a *different* location, throws naming both. The same location registering twice
- * (e.g. the same property resolved more than once during a single generation run) is not
- * a collision — it's deduped.
+ * Collisions are never silently resolved (no numeric suffix): a synthesized name
+ * matching an existing `components.schemas` entry, or one already derived from a
+ * *different* location, throws naming both. The same location registering twice is deduped.
  */
 const registerInlineObjectType = (
   schema: OpenAPIV3.SchemaObject,
@@ -522,14 +476,11 @@ const registerInlineObjectType = (
 };
 
 /**
- * Handle `type: object` schemas reached from `schemaToCsharpType` (i.e. inline, not
+ * Handle `type: object` schemas reached from `schemaToCsharpType` (inline, not
  * top-level named schemas — those are dispatched in types.ts). The pure-dictionary shape
- * (no fixed properties) maps to `Dictionary<string, T>`. An inline object *with* fixed
- * properties is synthesized into its own named type (see `registerInlineObjectType`) —
- * this requires a `parentName`/`propertyName` naming context; a genuinely
- * context-free inline object (reached, e.g., via a generic type-param binding or an
- * `additionalProperties` value schema, neither of which thread a property name through)
- * still has no C# nominal-type home and is rejected.
+ * maps to `Dictionary<string, T>`; an inline object with fixed properties synthesizes
+ * its own named type (see `registerInlineObjectType`), which requires a naming context —
+ * a context-free inline object (e.g. via a generic binding) is rejected.
  */
 const handleObjectType = (
   schema: OpenAPIV3.SchemaObject,

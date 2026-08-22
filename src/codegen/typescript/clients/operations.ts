@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase} from '../types.js';
+import {toCamelCase, isValidIdentifier} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
 import {
   HTTP_METHODS,
@@ -15,9 +15,7 @@ import {getRequestBodyType, getResponseType} from './type-resolution.js';
 
 export {HTTP_METHODS, type HttpMethod};
 
-/**
- * Represents a parsed operation with all relevant info.
- */
+/** A parsed operation with all info needed to generate its client method. */
 export interface ParsedOperation {
   method: HttpMethod;
   path: string;
@@ -39,12 +37,8 @@ export interface ParsedOperation {
   resolvedBodyType?: string;
 }
 
-/**
- * Convert a string (potentially containing hyphens, dots, etc.) to a valid JS identifier.
- * E.g. "X-Tenant-Id" → "xTenantId"
- */
+/** Converts a string (hyphens, dots, etc.) to a valid JS identifier, e.g. "X-Tenant-Id" → "xTenantId". */
 export const toSafeVarName = (name: string): string => {
-  // Split on any non-alphanumeric character, capitalise each segment, join
   const parts = name.split(/[^a-zA-Z0-9]+/);
   return parts
     .map((part, i) => {
@@ -55,12 +49,9 @@ export const toSafeVarName = (name: string): string => {
 };
 
 /**
- * Derive a method name from a path when operationId is missing. Takes the last
- * non-template segment, camelCased. C# specs without operationIds typically
- * follow [Route("api/[controller]/[action]")], so the last segment is the
- * action name.
- *
- * Returns null when no usable segment exists (e.g. "/" or template-only paths).
+ * Derives a method name from a path when operationId is missing — the last non-template segment, camelCased.
+ * C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so that segment is the action name.
+ * Null when no usable segment exists (e.g. "/" or template-only paths).
  */
 export const lastPathSegmentToMethodName = (path: string): string | null => {
   const last = lastPathSegment(path);
@@ -71,19 +62,11 @@ export const lastPathSegmentToMethodName = (path: string): string | null => {
   return last.charAt(0).toLowerCase() + last.slice(1);
 };
 
-/**
- * Group operations by tag. Thin re-export of the shared, shape-generic implementation —
- * kept here (rather than requiring every call site to import from `../../operations.js`)
- * so existing imports of `./operations.js` keep working.
- */
+/** Thin re-export of the shared `groupOperationsByTag`, kept here so existing imports of `./operations.js` keep working. */
 export const groupOperationsByTag = (operations: ParsedOperation[]): Map<string, ParsedOperation[]> =>
   sharedGroupOperationsByTag(operations);
 
-/**
- * Parse all operations from an OpenAPI document. Layers TypeScript type strings
- * (`responseType`, `resolvedBodyType`, multipart detection) on top of the shared,
- * language-neutral `walkOperations` walk.
- */
+/** Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection) on top of the shared `walkOperations` walk. */
 export const parseOperations = (
   doc: OpenAPIV3.Document,
   config: CodegenConfig,
@@ -92,19 +75,26 @@ export const parseOperations = (
   const rawOperations = walkOperations(doc);
 
   return rawOperations.map((raw) => {
-    // Use spec operationId if present; otherwise derive from the last path segment.
-    // Falls back to method+slugified-path for template-only or empty paths.
-    const operationId =
+    // Sanitized only when needed: `pets.list` / `get-pet` are legal operationIds but not legal
+    // JS method names, and emitting one verbatim fails later as a Prettier "invalid syntax"
+    // error pointing at generated code instead of at the spec. An already-valid identifier
+    // (including the method+slug path fallback) passes through untouched.
+    const rawName =
       raw.operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
+    const operationId = isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+    if (!operationId) {
+      throw new Error(
+        `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
+          `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
+      );
+    }
 
-    // Detect multipart/form-data
     const multipartBodyType = getMultipartBodyType(raw.requestBody, operationId, config, generics, doc);
     const isMultipart = multipartBodyType !== null;
 
-    // Resolve body type once — used by both generateMethod and generateClientClass.
+    // Resolved once here — reused by both generateMethod and generateClientClass.
     const resolvedBodyType = isMultipart ? multipartBodyType : getRequestBodyType(raw.requestBody, config, generics);
 
-    // Get response type
     const responseType = getResponseType(raw.responses, config, generics, doc);
 
     return {

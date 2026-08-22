@@ -577,6 +577,18 @@
       "UnusedAlias": {
         "type": "string",
         "description": "An unreferenced top-level primitive-alias schema — regression coverage that an alias with no $ref anywhere is harmless (emits nothing, does not throw)."
+      },
+      "NumericShapes": {
+        "type": "object",
+        "description": "ASP.NET's quoted-number shape: type: [numeric, string], emitted for every numeric property when NumberHandling is AllowReadingFromString (the ASP.NET Core Web default). Not a union — collapsed to the numeric member.",
+        "required": ["grossArea", "count", "bigCount"],
+        "properties": {
+          "grossArea": {"type": ["number", "string"], "format": "double", "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"},
+          "count": {"type": ["integer", "string"], "format": "int32", "pattern": "^-?(?:0|[1-9]\\d*)$"},
+          "bigCount": {"type": ["integer", "string"], "format": "int64", "pattern": "^-?(?:0|[1-9]\\d*)$"},
+          "optionalArea": {"type": ["null", "number", "string"], "format": "double", "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"},
+          "optionalCount": {"type": ["null", "integer", "string"], "format": "int32", "pattern": "^-?(?:0|[1-9]\\d*)$"}
+        }
       }
     }
   }

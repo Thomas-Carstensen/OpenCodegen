@@ -12,12 +12,7 @@ export interface InlineEnum {
   varNames?: string[];
 }
 
-/**
- * Pair each value with its identifier key. When varNames is provided, names come
- * from the spec; otherwise we derive a key from the value via enumValueToKey.
- * null values get key 'Null' when paired with varNames (only used by callers that
- * filter null first — kept defensive here).
- */
+/** Pairs a value with its identifier key — from `varNames` when provided, else derived via `enumValueToKey`. */
 const keyFor = (value: string | number | null, index: number, varNames?: string[]): string => {
   if (varNames) return varNames[index]!;
   if (value === null) return 'Null';
@@ -43,11 +38,7 @@ const generateConstObjectEnum = (
   return `${constPart}\n\n${typePart}`;
 };
 
-/**
- * Generate enum as union type.
- * Note: union style emits only value literals — varNames have no representation here
- * and are intentionally ignored (the names cannot survive into a value-only union).
- */
+/** Generates enum as a union type — varNames are ignored, since a value-only union has no place for names. */
 const generateUnionEnum = (name: string, values: (string | number | null)[]): string => {
   const union = values.map((v) => (v === null ? 'null' : formatEnumValue(v))).join(' | ');
   return `export type ${name} = ${union};`;
@@ -71,12 +62,7 @@ const generateTsEnum = (
   return `export enum ${name} {\n${entries},\n}`;
 };
 
-/**
- * Generate enum code based on config.
- *
- * @param varNames Optional member identifiers from `x-enum-varnames`, positionally
- *   aligned with `values`. Used by `constObject` and `enum` styles; ignored by `union`.
- */
+/** Generates enum code per `config.enumType`. `varNames` (from `x-enum-varnames`) is used by `constObject`/`enum`, ignored by `union`. */
 export const generateEnum = (
   name: string,
   values: (string | number | null)[],
@@ -93,5 +79,4 @@ export const generateEnum = (
   }
 };
 
-// Re-export toPascalCase for use in other types/ modules that need it
 export {toPascalCase};

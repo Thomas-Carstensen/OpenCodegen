@@ -2,7 +2,6 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import {getSpecSummary, parseOpenApiSpec} from '../../src/parser/index.js';
 
-// Path to test fixtures
 const fixturesDir = join(import.meta.dir, '../fixtures');
 
 describe('parseOpenApiSpec', () => {

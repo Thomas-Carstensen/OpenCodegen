@@ -2,7 +2,6 @@ import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, resolveIfRef, resolveRef, extractRefName, isNullable, getNonNullTypes} from '../../src/parser/resolver.js';
 
-// Helper to create a minimal OpenAPI document
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject> = {}): OpenAPIV3.Document => ({
   openapi: '3.0.0',
   info: {title: 'Test', version: '1.0.0'},
@@ -147,7 +146,7 @@ describe('resolveIfRef', () => {
 
     const result = resolveIfRef(doc, schema);
 
-    expect(result).toBe(schema); // Same reference, not a copy
+    expect(result).toBe(schema);
   });
 });
 

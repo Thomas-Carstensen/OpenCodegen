@@ -12,22 +12,16 @@ export interface GenerateOptions {
   verbose?: boolean;
 }
 
-/**
- * Print an error message and exit.
- * Throws after exit to help TypeScript understand control flow.
- */
+/** Print an error message and exit. */
 const exitWithError = (message: string, hint?: string): never => {
   console.error(chalk.red(`Error: ${message}`));
   if (hint) {
     console.error(chalk.dim(hint));
   }
   process.exit(1);
-  throw new Error(message); // Never reached, but helps TypeScript
+  throw new Error(message); // unreachable; satisfies TS's control-flow analysis
 };
 
-/**
- * Extract error message from unknown error.
- */
 const getErrorMessage = (error: unknown): string => {
   return error instanceof Error ? error.message : String(error);
 };
@@ -36,7 +30,6 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
   const configPath = resolve(options.config ?? 'opencodegen.config.ts');
   const verbose = options.verbose ?? false;
 
-  // Check config file exists
   if (!existsSync(configPath)) {
     exitWithError(
       `Config file not found: ${configPath}`,
@@ -44,7 +37,6 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     );
   }
 
-  // Load config
   if (verbose) {
     console.log(chalk.dim(`Loading config from ${configPath}`));
   }
@@ -65,8 +57,7 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     console.log(`  Target: ${chalk.cyan(config.target)}`);
     console.log(`  Language: ${chalk.cyan(resolveLanguage(config))}`);
     if (config.language === 'csharp') {
-      // Defaults come from applyCSharpCodegenDefaults, never inlined here — a second
-      // copy of a default silently goes stale when the real one changes.
+      // Defaults come from applyCSharpCodegenDefaults, not inlined here, so they can't go stale.
       const csharp = applyCSharpCodegenDefaults(config.codegen);
       console.log(`  Namespace: ${chalk.cyan(csharp.namespace)}`);
       console.log(`  Object style: ${chalk.cyan(csharp.objectStyle)}`);
@@ -77,16 +68,13 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     console.log();
   }
 
-  // Determine source - URL or file path
   const isUrl = config.source.startsWith('http://') || config.source.startsWith('https://');
   const source = isUrl ? config.source : resolve(configPath, '..', config.source);
 
-  // Check file exists (only for local files)
   if (!isUrl && !existsSync(source)) {
     exitWithError(`OpenAPI spec not found: ${source}`);
   }
 
-  // Parse OpenAPI spec
   if (verbose) {
     console.log(chalk.dim(`Parsing OpenAPI spec from ${source}`));
   }
@@ -113,7 +101,6 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
   }
   console.log();
 
-  // Generate code
   if (verbose) {
     console.log(chalk.dim('Generating code...'));
   }
@@ -122,7 +109,6 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
   const files = generateCode(doc, config);
   generateSpinner?.succeed('Generated code');
 
-  // Write files
   const targetDir = resolve(configPath, '..', config.target);
 
   if (verbose) {
@@ -138,7 +124,6 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     throw exitWithError(`Failed to write generated files: ${getErrorMessage(error)}`);
   }
 
-  // Success message
   console.log(chalk.green(`Generated ${files.size} file(s) in ${config.target}`));
   for (const filename of files.keys()) {
     console.log(`  ${chalk.cyan(filename)}`);

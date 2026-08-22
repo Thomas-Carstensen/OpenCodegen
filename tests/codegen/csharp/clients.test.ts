@@ -122,9 +122,7 @@ describe('params: getQueryArrayJoin', () => {
   });
 
   test('an OAS 3.1 type-array-form schema ("type: [\'array\', \'null\']") is recognized as an array', () => {
-    // Regression coverage: a bare `schema.type === 'array'` comparison misses this
-    // form entirely, so `getQueryArrayJoin` used to fall through the "not an array"
-    // short-circuit and return null even for a non-default style like pipeDelimited.
+    // Regression: a bare `schema.type === 'array'` check missed this form.
     const param = {
       name: 'ids',
       in: 'query',
@@ -147,9 +145,7 @@ describe('method: resolveCsharpMethodName', () => {
   });
 
   test('a template-only path falls back to the method+slug template, sanitized', () => {
-    // lastPathSegment("/{id}") is null (the only segment is a template param), so this
-    // falls all the way through to templateFallbackName("get", "/{id}") = "get__id_",
-    // which sanitizeIdentifier PascalCases into "GetId".
+    // lastPathSegment("/{id}") is null, so this falls through to templateFallbackName("get", "/{id}") = "get__id_", PascalCased.
     const doc = createDoc({'/{id}': {get: {responses: {'200': {description: 'OK'}}}}});
     expect(resolveCsharpMethodName(soleOperation(doc))).toBe('GetIdAsync');
   });
@@ -187,7 +183,6 @@ describe('method: generateCsharpMethod', () => {
     const sigMatch = code.match(/UpdateWidgetAsync\(([^)]*)\)/);
     expect(sigMatch).not.toBeNull();
     const params = sigMatch![1]!.split(',').map((p) => p.trim());
-    // path, required header, required cookie, required query, body, optional query, optional header, cancellationToken
     expect(params[0]).toContain('id');
     expect(params[1]).toContain('h1');
     expect(params[2]).toContain('c1');
@@ -291,11 +286,7 @@ describe('method: generateCsharpMethod', () => {
   });
 
   test('a required-but-nullable query parameter guards its append with a null check instead of using "?." on a value type', () => {
-    // "required: true" only means the argument is always passed; "nullable: true" is
-    // an independent axis. A naive "required -> no null guard needed" rule would emit
-    // `AppendQueryParam(query, "count", count?.ToString())` where `count` is a plain
-    // (non-nullable) `int` parameter unless nullability is threaded through separately
-    // — `?.` on a non-nullable value type is a C# compile error.
+    // "required" and "nullable" are independent axes; naively treating required as never-null would emit `?.` on a non-nullable value type, a C# compile error.
     const doc = createDoc({
       '/pets': {
         get: {
@@ -307,18 +298,11 @@ describe('method: generateCsharpMethod', () => {
     });
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
     expect(code).toContain('int? count,');
-    expect(code).toContain('AppendQueryParam(query, "count", count?.ToString());');
+    expect(code).toContain('AppendQueryParam(query, "count", count?.ToString(CultureInfo.InvariantCulture));');
   });
 
   test('a required query parameter with an inline enum schema emits the enum and its JsonConverter exactly once', () => {
-    // Regression test: `paramType(p)` used to be called a second time inside
-    // `paramNullable` for every *required* parameter (the `!p.required` short-circuit
-    // only skipped it for optional ones), and each call re-resolved the schema via
-    // `schemaToCsharpType`, which pushes a fresh, undeduplicated entry onto
-    // `ctx.inlineEnums` for an inline enum. Two pushes -> the enum declaration and its
-    // JsonConverter class both got emitted twice into the same file, a C# CS0101/CS0111
-    // redefinition error. Presence alone ("toContain") would have passed while broken —
-    // only an occurrence count catches the duplication.
+    // Regression: required params used to resolve the schema twice, double-emitting the enum+converter (CS0101/CS0111). Needs an occurrence count, not just toContain.
     const doc = createDoc({
       '/pets': {
         get: {
@@ -358,9 +342,7 @@ describe('method: generateCsharpMethod', () => {
   });
 
   test('an optional parameter with an inline enum schema still emits exactly once (the pre-existing short-circuit path)', () => {
-    // The optional case never doubled up (`!p.required` short-circuits before the second
-    // `paramType(p)` call), but keep it under test so the resolve-once refactor can't
-    // silently break the path that was already correct.
+    // Kept under test so the resolve-once refactor can't regress the path that was already correct.
     const doc = createDoc({
       '/pets': {
         get: {
@@ -402,13 +384,7 @@ describe('method: generateCsharpMethod', () => {
   });
 
   describe('OAS 3.1 type-array-form ("type: [\'array\', \'null\']") parameters (bug fix regression coverage)', () => {
-    // A bare `schema.type === 'array'` comparison in params.ts's isArraySchema missed
-    // this form entirely, so it fell through to the scalar `.ToString()` path — which
-    // compiles (List<T> has a ToString()) but emits the CLR collection's own
-    // ToString() (e.g. "System.Collections.Generic.List`1[System.String]") into the
-    // wire value instead of a real serialized list. Silently wrong at runtime, not a
-    // compile error, so only asserting the exact emitted expression (not just
-    // "doesn't throw") would have caught it.
+    // A missed type-array-array check falls through to the scalar `.ToString()` path, which compiles but emits the CLR collection's own ToString() into the wire value instead of a serialized list — silently wrong at runtime, so exact-expression assertions matter here, not just "doesn't throw".
 
     test('a query parameter with the default style/explode appends each item, not .ToString()', () => {
       const doc = createDoc({
@@ -490,10 +466,7 @@ describe('method: generateCsharpMethod', () => {
     });
 
     test('a $ref-typed array query parameter schema is also recognized as an array, not just an inline one', () => {
-      // walkOperations resolves a $ref *parameter object*, but not a $ref living at
-      // param.schema — method.ts must resolveIfRef it before params.ts's isArraySchema
-      // check runs, or a named array schema reused across query params would silently
-      // fall back to the scalar .ToString() path.
+      // method.ts must resolveIfRef param.schema before the isArraySchema check, or a named array schema falls back to the scalar .ToString() path.
       const doc = createDoc(
         {
           '/pets': {
@@ -514,8 +487,7 @@ describe('method: generateCsharpMethod', () => {
 });
 
 describe('walkOperations: $ref parameters (bug fix regression coverage)', () => {
-  // Path-item-level $ref path parameter + operation-level $ref query parameter —
-  // the exact shape that used to vanish silently (see src/codegen/operations.ts).
+  // Path-item-level + operation-level $ref parameters used to vanish silently (see src/codegen/operations.ts).
   const docWithRefParams = (): OpenAPIV3.Document =>
     ({
       openapi: '3.1.0',
@@ -543,14 +515,14 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const doc = docWithRefParams();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('GetWidgetAsync(int widgetId');
-    expect(code).toContain('var path = $"/widgets/{widgetId}";'); // interpolated, not the literal template
+    expect(code).toContain('var path = $"/widgets/{widgetId}";');
   });
 
   test('an operation-level $ref query parameter is serialized', () => {
     const doc = docWithRefParams();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('bool? includeArchived');
-    expect(code).toContain('AppendQueryParam(query, "includeArchived", includeArchived?.ToString());');
+    expect(code).toContain('AppendQueryParam(query, "includeArchived", includeArchived?.ToString().ToLowerInvariant());');
   });
 
   test('an operation-level parameter overrides a path-item-level one with the same name and in', () => {
@@ -572,13 +544,11 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
 
     const ops = walkOperations(doc);
     expect(ops.length).toBe(1);
-    // Deduped to one entry, not both concatenated.
     expect(ops[0]!.parameters.length).toBe(1);
-    // The operation-level schema (integer) wins over the path-item-level one (string).
     expect(ops[0]!.parameters[0]!.schema).toEqual({type: 'integer'});
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('GetWidgetAsync(int id'); // integer, from the operation-level override — not string
+    expect(code).toContain('GetWidgetAsync(int id');
   });
 
   test('an unresolvable $ref parameter throws, naming the ref', () => {
@@ -861,12 +831,7 @@ describe('generateCsharpClients', () => {
   });
 
   test('a client file carrying a synthesized inline type imports System.Text.Json.Serialization', () => {
-    // A synthesized inline DTO emits [JsonPropertyName]/[JsonExtensionData] attributes
-    // (and a synthesized inline string enum would emit a JsonConverter<T>) — all of
-    // which live in System.Text.Json.Serialization. Types.cs already imports it for
-    // exactly the same reason; {Tag}Client.cs files didn't need it before they could
-    // carry a synthesized type, so this is a string-level regression guard for that gap
-    // (dotnet build is the real gate, via test:smoke:csharp, but that needs a local SDK).
+    // String-level guard for a gap dotnet build (test:smoke:csharp) would otherwise catch, but that needs a local SDK.
     const doc = createDoc({
       '/things': {
         post: {
@@ -926,6 +891,7 @@ describe('generateCsharpCode (end-to-end against the fixture spec)', () => {
 });
 
 describe('null response bodies', () => {
+  // Which reader is emitted decides whether a null body is a contract violation or a legitimate value — it must follow the schema, not a blanket `!`.
   const specDoc = (responseSchema: unknown) =>
     ({
       openapi: '3.1.0',
@@ -944,10 +910,6 @@ describe('null response bodies', () => {
       components: {schemas: {Widget: {type: 'object', properties: {id: {type: 'integer'}}}}},
     }) as unknown as OpenAPIV3.Document;
 
-  // JsonSerializer.Deserialize<T> genuinely returns null for an empty body or a literal
-  // JSON `null`. Which reader is emitted is what decides whether that null is a contract
-  // violation or a legitimate value — it must follow the schema, not a blanket `!`.
-
   test('a non-nullable response schema reads through ReadJsonAsync, which rejects a null body', () => {
     const doc = specDoc({$ref: '#/components/schemas/Widget'});
     const content = generateCsharpClients(doc, {namespace: 'Test.Api'}).get('WidgetsClient.cs')!;
@@ -959,5 +921,158 @@ describe('null response bodies', () => {
     const doc = specDoc({oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Widget'}]});
     const content = generateCsharpClients(doc, {namespace: 'Test.Api'}).get('WidgetsClient.cs')!;
     expect(content).toContain('await ReadJsonOrDefaultAsync<Widget>(response, cancellationToken)');
+  });
+});
+
+describe('wire serialization is culture-invariant', () => {
+  const doc = (schema: unknown, name = 'value') =>
+    ({
+      openapi: '3.0.3',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/x': {
+          get: {
+            tags: ['t'],
+            operationId: 'getX',
+            parameters: [{name, in: 'query', required: true, schema}],
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      components: {schemas: {}},
+    }) as unknown as OpenAPIV3.Document;
+
+  const clientFor = (schema: unknown, name?: string) =>
+    generateCsharpClients(doc(schema, name), {namespace: 'Test.Api'}).get('TClient.cs')!;
+
+  // A bare .ToString() uses CurrentCulture: on da-DK a double renders as "1,5" and a
+  // DateTimeOffset as "22-08-2026 12:00:00 +02:00", which the server rejects or misparses.
+
+  test('numbers use InvariantCulture', () => {
+    expect(clientFor({type: 'number', format: 'double'})).toContain('value.ToString(CultureInfo.InvariantCulture)');
+  });
+
+  test('date-time uses the ISO-8601 round-trip format', () => {
+    expect(clientFor({type: 'string', format: 'date-time'})).toContain('value.ToString("O", CultureInfo.InvariantCulture)');
+  });
+
+  test('date uses yyyy-MM-dd', () => {
+    expect(clientFor({type: 'string', format: 'date'})).toContain('value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)');
+  });
+
+  test('booleans lower-case to JSON true/false rather than .NET True/False', () => {
+    expect(clientFor({type: 'boolean'})).toContain('value.ToString().ToLowerInvariant()');
+  });
+
+  test('a client that serializes any value imports System.Globalization', () => {
+    expect(clientFor({type: 'number', format: 'double'})).toContain('using System.Globalization;');
+  });
+});
+
+describe('binary responses and BaseAddress prefixes', () => {
+  const binaryDoc = {
+    openapi: '3.0.3',
+    info: {title: 'Test', version: '1.0.0'},
+    paths: {
+      '/file': {
+        get: {
+          tags: ['t'],
+          operationId: 'download',
+          responses: {'200': {description: 'OK', content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}}},
+        },
+      },
+    },
+    components: {schemas: {}},
+  } as unknown as OpenAPIV3.Document;
+
+  test('a binary response disposes the HttpResponseMessage when EnsureSuccessAsync throws', () => {
+    // `response` is intentionally not `using` (FileResponse takes ownership), but ownership
+    // only transfers on success — without this the pooled connection leaks on every error.
+    const content = generateCsharpClients(binaryDoc, {namespace: 'Test.Api'}).get('TClient.cs')!;
+    expect(content).toContain('response.Dispose();');
+    expect(content).toContain('throw;');
+  });
+
+  test('requests resolve through BuildUri so a BaseAddress path prefix survives', () => {
+    const content = generateCsharpClients(binaryDoc, {namespace: 'Test.Api'}).get('TClient.cs')!;
+    expect(content).toContain('new HttpRequestMessage(HttpMethod.Get, BuildUri(path))');
+  });
+});
+
+describe('content-type classification', () => {
+  const withContent = (content: Record<string, unknown>) =>
+    ({
+      openapi: '3.0.3',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/x': {
+          post: {
+            tags: ['t'],
+            operationId: 'send',
+            requestBody: {required: true, content},
+            responses: {'200': {description: 'OK', content}},
+          },
+        },
+      },
+      components: {schemas: {Widget: {type: 'object', properties: {id: {type: 'integer'}}}}},
+    }) as unknown as OpenAPIV3.Document;
+
+  test('a media type carrying parameters is still classified as JSON', () => {
+    // `application/json; charset=utf-8` is legal; matching the raw key sent it to the binary
+    // catch-all, generating FileResponse for what is really a typed JSON body.
+    const content = generateCsharpClients(
+      withContent({'application/json; charset=utf-8': {schema: {$ref: '#/components/schemas/Widget'}}}),
+      {namespace: 'Test.Api'},
+    ).get('TClient.cs')!;
+
+    expect(content).toContain('Task<Widget>');
+    expect(content).not.toContain('FileResponse');
+  });
+
+  test('an unsupported entry alongside a supported one does not abort generation', () => {
+    // ASP.NET [FromForm] endpoints declare multipart/form-data AND x-www-form-urlencoded;
+    // rejecting before precedence aborted a request body that multipart can express.
+    // Request body only — multipart as a *response* is a separate, legitimate rejection.
+    const doc = {
+      openapi: '3.0.3',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/x': {
+          post: {
+            tags: ['t'],
+            operationId: 'send',
+            requestBody: {
+              required: true,
+              content: {
+                'multipart/form-data': {schema: {type: 'object', properties: {file: {type: 'string', format: 'binary'}}}},
+                'application/x-www-form-urlencoded': {schema: {type: 'object', properties: {file: {type: 'string'}}}},
+              },
+            },
+            responses: {'204': {description: 'No Content'}},
+          },
+        },
+      },
+      components: {schemas: {}},
+    } as unknown as OpenAPIV3.Document;
+
+    expect(() => generateCsharpClients(doc, {namespace: 'Test.Api'})).not.toThrow();
+  });
+
+  test('text/event-stream is still rejected rather than matching the text/* branch', () => {
+    const doc = withContent({'text/event-stream': {schema: {type: 'string'}}});
+    expect(() => generateCsharpClients(doc, {namespace: 'Test.Api'})).toThrow(/SSE|event-stream/);
+  });
+});
+
+describe('reserved output file names', () => {
+  test('a tag that would overwrite BaseClient.cs throws instead of silently replacing it', () => {
+    const doc = {
+      openapi: '3.0.3',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {'/x': {get: {tags: ['Base'], operationId: 'getX', responses: {'200': {description: 'OK'}}}}},
+      components: {schemas: {}},
+    } as unknown as OpenAPIV3.Document;
+
+    expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/BaseClient\.cs/);
   });
 });

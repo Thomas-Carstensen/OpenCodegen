@@ -259,7 +259,6 @@ describe('generateBase query array serialization (OAS form+explode=true default)
   test('generated request() uses append for array values (form+explode=true default)', () => {
     const result = generateBase(defaultConfig);
 
-    // The new array branch must use append, not set
     expect(result).toContain('url.searchParams.append(key, String(item))');
   });
 
@@ -288,7 +287,6 @@ describe('generateBase binary response handling', () => {
   test('JSON parse path still present after binary branch', () => {
     const result = generateBase(defaultConfig);
 
-    // JSON parsing must still be emitted after the octet-stream branch
     expect(result).toContain('JSON.parse(text, this.config.reviver)');
   });
 });
@@ -345,20 +343,16 @@ describe('generateBase multipart FormData support', () => {
 
     expect(result).toContain('options?.multipart && options.body !== undefined');
     expect(result).toContain('new FormData()');
-    // Content-Type must NOT be set in the multipart branch
     expect(result).toContain('Do NOT set Content-Type');
   });
 
   test('multipart branch does not call JSON.stringify for body', () => {
     const result = generateBase(defaultConfig);
 
-    // The JSON.stringify call must be inside the else-if (non-multipart) branch.
-    // Verify the multipart check appears before JSON.stringify.
     const multipartIdx = result.indexOf('options?.multipart');
     const jsonStringifyIdx = result.indexOf('JSON.stringify(options.body');
     expect(multipartIdx).toBeGreaterThan(-1);
     expect(jsonStringifyIdx).toBeGreaterThan(-1);
-    // JSON.stringify must appear after the multipart branch (else-if path)
     expect(jsonStringifyIdx).toBeGreaterThan(multipartIdx);
   });
 
@@ -366,5 +360,19 @@ describe('generateBase multipart FormData support', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain("headers['Content-Type'] = 'application/json'");
+  });
+});
+
+describe('baseUrl path prefixes', () => {
+  test('a baseUrl with a path prefix is preserved, not replaced by the leading-slash path', () => {
+    // `new URL('/pets', 'https://api.example.com/v1')` resolves to
+    // 'https://api.example.com/pets' — an absolute-path reference replaces the base's path.
+    const output = generateBase({
+      config: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'},
+      errorTypes: new Set(),
+    });
+
+    expect(output).not.toContain('new URL(path, this.config.baseUrl)');
+    expect(output).toContain('new URL(`${base}${path}`)');
   });
 });

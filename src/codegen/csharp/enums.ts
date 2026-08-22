@@ -2,10 +2,8 @@ import {enumValueToPascalIdentifier, formatCsharpStringLiteral, formatXmlDoc, sa
 
 /**
  * Collected enum (top-level or inline-synthesized) awaiting emission into Types.cs.
- * `isNumeric` comes from the OpenAPI schema's declared `type` (`integer`/`number`), not
- * from sniffing the JS typeof of `values` — the two normally agree, but trusting the
- * declared type keeps this robust against a spec that declares numeric-looking string
- * enum values.
+ * `isNumeric` comes from the schema's declared `type`, not the JS typeof of `values` —
+ * this stays correct even for a spec with numeric-looking string enum values.
  */
 export interface InlineEnum {
   name: string;
@@ -17,10 +15,7 @@ export interface InlineEnum {
 }
 
 
-/**
- * Pair each non-null enum value with its member identifier. varNames (when present)
- * take priority; otherwise the identifier is derived from the value itself.
- */
+/** Pair each non-null enum value with its member identifier; `varNames` takes priority when present. */
 const memberName = (value: string | number, index: number, varNames?: string[]): string => {
   if (varNames) return sanitizeIdentifier(varNames[index]!);
   return enumValueToPascalIdentifier(value);
@@ -28,16 +23,10 @@ const memberName = (value: string | number, index: number, varNames?: string[]):
 
 /**
  * Generate a real C# `enum` declaration (plus, for string-valued enums, a companion
- * `JsonConverter<T>` class wired via `[JsonConverter(typeof(...))]` on the enum itself).
- *
- * Integer enums get explicit member values (`Active = 1`) so the emitted enum matches
- * the spec's declared values regardless of declaration order. String enums get
- * implicit sequential values — the real wire value only ever flows through the
- * generated converter, never through the enum's underlying int.
- *
- * `null` in the `enum` array is skipped with a warning: a real C# `enum` cannot hold a
- * null member (nullability of the *property* is handled separately, at the property
- * level, via the standard nullable-schema rules).
+ * `JsonConverter<T>` wired via `[JsonConverter(typeof(...))]`). Integer enums get
+ * explicit member values so they match the spec regardless of declaration order; string
+ * enums route their wire value only through the converter, never the underlying int.
+ * `null` in the `enum` array is skipped with a warning — C# enums can't hold a null member.
  */
 export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
   const {name, values, isNumeric, varNames, description, deprecated} = enumInfo;
@@ -48,28 +37,33 @@ export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
       `Warning: enum '${name}' contains null, which is not representable as a C# enum member. The null value will be skipped; if the property itself is nullable, it is still typed as '${name}?'.`,
     );
   }
-  const nonNull = values.filter((v): v is string | number => v !== null);
+  // Carry each value's index in the ORIGINAL array: `x-enum-varnames` is validated against
+  // `values.length` (nulls included), so indexing by position in the filtered list shifts every
+  // name after a null onto the wrong member.
+  const nonNull = values
+    .map((v, originalIndex) => ({v, originalIndex}))
+    .filter((e): e is {v: string | number; originalIndex: number} => e.v !== null);
 
   const jsDoc = formatXmlDoc(description);
   const obsolete = deprecated ? '[Obsolete]\n' : '';
 
   if (isNumeric) {
     const members = nonNull
-      .map((v, i) => `    ${memberName(v, i, varNames)} = ${v},`)
+      .map(({v, originalIndex}) => `    ${memberName(v, originalIndex, varNames)} = ${v},`)
       .join('\n');
     return `${jsDoc}${obsolete}public enum ${sanitizeIdentifier(name)}\n{\n${members}\n}`;
   }
 
-  const memberNames = nonNull.map((v, i) => memberName(v, i, varNames));
+  const memberNames = nonNull.map(({v, originalIndex}) => memberName(v, originalIndex, varNames));
   const enumName = sanitizeIdentifier(name);
   const converterName = `${enumName}JsonConverter`;
 
   const enumMembers = memberNames.map((m) => `    ${m},`).join('\n');
   const readCases = nonNull
-    .map((v, i) => `            ${formatCsharpStringLiteral(String(v))} => ${enumName}.${memberNames[i]},`)
+    .map(({v}, i) => `            ${formatCsharpStringLiteral(String(v))} => ${enumName}.${memberNames[i]},`)
     .join('\n');
   const writeCases = nonNull
-    .map((v, i) => `            ${enumName}.${memberNames[i]} => ${formatCsharpStringLiteral(String(v))},`)
+    .map(({v}, i) => `            ${enumName}.${memberNames[i]} => ${formatCsharpStringLiteral(String(v))},`)
     .join('\n');
 
   const enumDecl = `${jsDoc}${obsolete}[JsonConverter(typeof(${converterName}))]\npublic enum ${enumName}\n{\n${enumMembers}\n}`;

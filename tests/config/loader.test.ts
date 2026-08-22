@@ -2,7 +2,6 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import {loadConfig} from '../../src/config/loader.js';
 
-// Path to test fixtures
 const fixturesDir = join(import.meta.dir, '../fixtures');
 
 describe('loadConfig', () => {

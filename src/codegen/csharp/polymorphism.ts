@@ -30,16 +30,12 @@ export interface PolymorphismClassification {
 }
 
 /**
- * Classify every schema with `oneOf`/`anyOf` + `discriminator.propertyName` (both
- * keywords get identical handling, mirroring the TS generator's
- * `collectDiscriminatorLiterals`) into abstract bases and their derived variants.
- *
- * Unlike the TS generator — which only rewrites the discriminator property's type to a
- * literal and needs no real inheritance — the C# side must establish actual class
- * inheritance so `[JsonDerivedType]`/pattern matching (`pet is Cat`) work. A schema
- * that would end up a discriminated variant of two different bases is a genuine C#
- * single-inheritance conflict and throws immediately, naming both bases, rather than
- * silently picking one.
+ * Classify every schema with `oneOf`/`anyOf` + `discriminator.propertyName` into
+ * abstract bases and their derived variants. Unlike the TS generator, which only
+ * rewrites the discriminator property's type to a literal, the C# side must establish
+ * real class inheritance for `[JsonDerivedType]`/pattern matching to work — a schema
+ * that would end up a variant of two different bases is a genuine single-inheritance
+ * conflict and throws, naming both.
  */
 export const classifyPolymorphism = (
   schemas: Record<string, OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject>,

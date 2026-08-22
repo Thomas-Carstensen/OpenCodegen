@@ -6,12 +6,7 @@ import {
   type TypeScriptConfig,
 } from '../../src/config/schema.js';
 
-// The config union's *type-level* guarantee (a C#-only option on a TypeScript
-// config is a compile error) can't be asserted here, and can't be checked in by
-// a fixture either — a file that must fail `tsc` would break `bun run typecheck`.
-// It is verified out-of-band against a scratch file. What these tests cover is
-// the runtime contract: which language a config resolves to, and the
-// spec-pinned C# defaults.
+// The type-level guarantee (a C#-only option on a TS config is a compile error) is verified out-of-band, not here — these tests cover only the runtime contract: language resolution and C# defaults.
 
 describe('resolveLanguage', () => {
   test('absent language means typescript, so pre-existing configs are unchanged', () => {

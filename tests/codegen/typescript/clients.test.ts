@@ -1,9 +1,8 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../src/config/schema.js';
+import type {CodegenConfig} from '../../../src/config/schema.js';
 import {generateClients, collectErrorTypes} from '../../../src/codegen/typescript/clients.js';
 
-// Helper to create a minimal OpenAPI document
 const createDoc = (
   paths: OpenAPIV3.PathsObject,
   schemas: Record<string, OpenAPIV3.SchemaObject> = {},
@@ -541,8 +540,7 @@ describe('collectErrorTypes', () => {
 
     const errorTypes = collectErrorTypes(doc, defaultConfig);
 
-    // This set is exactly what base.ts's ApiErrorBody union is built from — a $ref
-    // error response used to be skipped here, silently dropping NotFoundError from it.
+    // Regression: a $ref error response used to be skipped, silently dropping it from base.ts's ApiErrorBody union.
     expect(errorTypes.has('NotFoundError')).toBe(true);
   });
 
@@ -820,7 +818,6 @@ describe('OAS 3.1 nullable via type array in clients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    // The non-null type "string" is used for the path parameter
     expect(content).toContain('id: string');
   });
 
@@ -867,7 +864,6 @@ describe('OAS examples preference in method JSDoc', () => {
               required: true,
               schema: {type: 'string'},
               example: 'old-example',
-              // OAS 3.1 uses array form for examples on schemas/parameters
               examples: ['preferred-example'],
             } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
           ],
@@ -1093,9 +1089,7 @@ describe('query array style/explode serialization', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Default style: no pre-serialization, just pass params as-is
     expect(content).toContain('query: params');
-    // No explicit join emitted for default style
     expect(content).not.toContain('.join(');
   });
 
@@ -1178,8 +1172,7 @@ describe('query array style/explode serialization', () => {
   });
 
   test('an OAS 3.1 nullable array (type: [array, null]) still honors its declared style', () => {
-    // The bare `schema.type === 'array'` check missed the 3.1 type-array form, so the
-    // param fell through to the scalar path and the declared style was silently dropped.
+    // Regression: a bare `schema.type === 'array'` check missed this form and silently dropped the style.
     const doc = createDoc({
       '/items': {
         get: {
@@ -1296,9 +1289,7 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Path parameter uses template literal interpolation — arrays stringify to comma-separated
     expect(content).toContain('`/items/${ids}`');
-    // The type should be number[] (array of integer)
     expect(content).toContain('ids: number[]');
   });
 
@@ -1324,16 +1315,13 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Header array must be joined with comma (simple style)
     expect(content).toContain("'X-Ids':");
     expect(content).toContain(".map(String).join(',')");
   });
 });
 
 describe('walkOperations: $ref parameters (bug fix regression coverage)', () => {
-  // Path-item-level $ref path parameter + operation-level $ref query parameter — the
-  // exact shape that used to vanish silently (see src/codegen/operations.ts). Specs
-  // commonly declare shared parameters in components.parameters and reference them.
+  // Path-item-level + operation-level $ref parameters used to vanish silently (see src/codegen/operations.ts).
   const docWithRefParams = (): OpenAPIV3.Document =>
     ({
       openapi: '3.0.0',
@@ -1364,7 +1352,7 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const content = files.get('widgets-client.ts')!;
 
     expect(content).toContain('getWidget(widgetId: number');
-    expect(content).toContain('`/widgets/${widgetId}`'); // interpolated, not the literal template
+    expect(content).toContain('`/widgets/${widgetId}`');
   });
 
   test('an operation-level $ref query parameter is serialized', () => {
@@ -1397,7 +1385,6 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const files = generateClients(doc, defaultConfig);
     const content = files.get('widgets-client.ts')!;
 
-    // The operation-level schema (integer -> number) wins over the path-item-level one (string).
     expect(content).toContain('getWidget(id: number');
     expect(content).not.toContain('id: string');
   });
@@ -1570,9 +1557,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Required header appears as a positional arg (var name is camelCased to be a valid identifier)
     expect(content).toContain("'X-Tenant-Id': String(xTenantId)");
-    // Check arg is present in method signature with safe var name
     expect(content).toContain('xTenantId: string');
   });
 
@@ -1623,7 +1608,6 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Array header value serialized as joined string
     expect(content).toContain("'X-Ids': ");
     expect(content).toContain(".map(String).join(',')");
   });
@@ -1650,7 +1634,6 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Cookie goes into Cookie header
     expect(content).toContain("'Cookie':");
     expect(content).toContain('session=');
   });
@@ -1673,7 +1656,6 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Both cookies included and joined with '; '
     expect(content).toContain('csrfToken=');
     expect(content).toContain('locale=');
     expect(content).toContain(".join('; ')");
@@ -1703,7 +1685,6 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // JSDoc @param uses the safe var name (camelCased)
     expect(content).toContain('@param xTenantId - Tenant identifier');
   });
 
@@ -1764,7 +1745,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    // Spread order: spec headers first, then requestOptions.headers (so user overrides win)
+    // Spec headers must spread before requestOptions.headers, so user overrides win.
     const specHeaderIdx = content.indexOf("'X-Tenant-Id':");
     const requestOptionsIdx = content.indexOf('...requestOptions?.headers');
     expect(specHeaderIdx).toBeGreaterThan(-1);
@@ -1870,11 +1851,7 @@ describe('multipart/form-data request body', () => {
   });
 
   test('a $ref chain (body schema $ref + a property $ref) resolves through the shared resolver to the real types, not unknown (bug fix regression coverage)', () => {
-    // Previously getMultipartBodyType hand-rolled its own `doc.components.schemas[name]`
-    // lookup at each of these three positions instead of going through the shared
-    // resolver — this exercises the top-level multipart schema being a $ref and one of
-    // its properties also being a $ref, both of which now go through `resolveIfRef`
-    // rather than a duplicated, ad hoc lookup.
+    // Regression: getMultipartBodyType used to hand-roll its own schema lookup instead of going through the shared resolveIfRef.
     const doc = {
       openapi: '3.0.0',
       info: {title: 'Test', version: '1.0.0'},
@@ -2039,7 +2016,6 @@ describe('multipart/form-data request body', () => {
 
 describe('import collection edge cases', () => {
   test('does not import Record from generated types', () => {
-    // Triggered by responses shaped { type: object, additionalProperties: { $ref: '#/components/schemas/X' } }
     const doc = createDoc({
       '/data': {
         get: {
@@ -2193,7 +2169,6 @@ describe('operationId fallback to last path segment', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('root-client.ts')!;
 
-    // Falls back to method-prefixed slug since no usable segment
     expect(content).toMatch(/async get_/);
   });
 });
@@ -2480,8 +2455,7 @@ describe('allOf:[{$ref}] unwrap at use sites', () => {
   });
 
   test('allOf:[{$ref}] with shape-defining siblings does NOT unwrap', () => {
-    // When the schema also defines its own properties, this is a real intersection,
-    // not a redundant wrap — leave it for the existing schema path to handle.
+    // Own properties make this a real intersection, not a redundant wrap.
     const doc = createDoc(
       {
         '/foo': {
@@ -2513,8 +2487,53 @@ describe('allOf:[{$ref}] unwrap at use sites', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('foo-client.ts')!;
 
-    // With shape-defining siblings, type-resolution falls through to its inline-object
-    // path — not the unwrap. We assert it does NOT shortcut to plain "Promise<Foo>".
+    // Falls through to the inline-object path, not the unwrap — must not shortcut to plain Promise<Foo>.
     expect(content).not.toContain('Promise<Foo>');
+  });
+});
+
+describe('generated code must reference keys, not undeclared identifiers', () => {
+  const doc = () =>
+    createDoc({
+      '/x': {
+        get: {
+          tags: ['t'],
+          operationId: 'getX',
+          parameters: [
+            {name: 'Authorization', in: 'header', required: false, schema: {type: 'string'}},
+            {name: 'sessionId', in: 'cookie', required: false, schema: {type: 'string'}},
+            {name: 'page-size', in: 'query', required: false, schema: {type: 'integer'}},
+          ] as unknown as import('openapi-types').OpenAPIV3.ParameterObject[],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+  test('an identifier-shaped optional header/cookie name is quoted inside computed access', () => {
+    // Unquoted, `headerParams?.[Authorization]` is a reference to an undeclared variable —
+    // syntactically valid, so Prettier passes it and the consumer's tsc fails with TS2304.
+    const content = generateClients(doc(), defaultConfig).get('t-client.ts')!;
+
+    expect(content).toContain('headerParams?.["Authorization"]');
+    expect(content).toContain('cookieParams?.["sessionId"]');
+    expect(content).not.toMatch(/headerParams\?\.\[Authorization\]/);
+    expect(content).not.toMatch(/cookieParams\?\.\[sessionId\]/);
+  });
+
+  test('a hyphenated query param keeps its wire name as the key, under both propertyNameStyle modes', () => {
+    // The key is written into the query string verbatim by base.ts, so camelCasing it would
+    // silently send `?pageSize=` for a spec's `page-size`.
+    for (const propertyNameStyle of ['original', 'camelCase'] as const) {
+      const content = generateClients(doc(), {...defaultConfig, propertyNameStyle}).get('t-client.ts')!;
+      expect(content).toContain("'page-size'?: number");
+      expect(content).not.toContain('pageSize');
+    }
+  });
+
+  test('an operationId that is not a valid identifier is sanitized rather than emitted verbatim', () => {
+    const d = createDoc({
+      '/x': {get: {tags: ['t'], operationId: 'pets.list', responses: {'200': {description: 'OK'}}}},
+    });
+    expect(generateClients(d, defaultConfig).get('t-client.ts')!).toContain('async petsList(');
   });
 });

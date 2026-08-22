@@ -1,38 +1,20 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {resolveIfRef} from '../parser/resolver.js';
 
-/**
- * HTTP methods supported by OpenAPI.
- */
 export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
-/**
- * 2xx response codes an operation is checked for, in precedence order. Which codes
- * count as "the success response" is a property of OpenAPI, not of any target
- * language, so both generators read it from here.
- */
+/** 2xx response codes an operation is checked for, in precedence order. Shared by both generators since this is a property of OpenAPI, not of a target language. */
 export const SUCCESS_CODES = ['200', '201', '202', '203', '204'] as const;
 
-/**
- * True for the response codes an operation can fail on — 4xx, 5xx, or `default`. Which
- * codes count as an error is a property of OpenAPI, not of any target language, so both
- * generators read it from here (same reasoning as `SUCCESS_CODES` above).
- */
+/** True for 4xx, 5xx, or `default` — same "shared, language-neutral" reasoning as `SUCCESS_CODES`. */
 export const isErrorCode = (code: string): boolean =>
   code.startsWith('4') || code.startsWith('5') || code === 'default';
 
 /**
- * Raw, language-neutral per-operation data — everything a language-specific generator
- * needs to derive its own method signature, naming, and body, but nothing that has
- * already been resolved into a language's type strings.
- *
- * Deliberately does NOT resolve an `operationId` fallback (missing operationId ->
- * last path segment -> method+path template): the fallback's *casing* is
- * language-specific (TypeScript camelCases it, C# PascalCases it and adds an `Async`
- * suffix), so baking a cased fallback in here would make this module not-neutral.
- * `lastPathSegment` and `templateFallbackName` are exported so each language layer can
- * compose its own fallback chain on top of `operationId` staying `undefined`.
+ * Raw, language-neutral per-operation data for a language generator to derive its own method signature, naming, and body from.
+ * Deliberately does NOT resolve an `operationId` fallback name — the fallback's casing is language-specific (TS camelCases, C# PascalCases + `Async`),
+ * so baking a cased name in here would make this module not-neutral. `lastPathSegment`/`templateFallbackName` let each language compose its own.
  */
 export interface RawOperation {
   method: HttpMethod;
@@ -48,40 +30,24 @@ export interface RawOperation {
   deprecated?: boolean;
 }
 
-/**
- * Last non-template path segment (skips `{param}` segments), unmodified — no casing
- * applied. Returns null for "/" or a template-only/empty path. Each language layer
- * applies its own casing on top (TS: camelCase; C#: PascalCase via `sanitizeIdentifier`).
- */
+/** Last non-template path segment (skips `{param}` segments), uncased. Null for "/" or a template-only/empty path; each language applies its own casing. */
 export const lastPathSegment = (path: string): string | null => {
   const segments = path.split('/').filter((s) => s && !s.startsWith('{'));
   if (segments.length === 0) return null;
   return segments[segments.length - 1]!;
 };
 
-/**
- * Last-resort operationId fallback for template-only/empty paths where
- * `lastPathSegment` returns null. Not cased — callers use it as-is (TS) or sanitize it
- * (C#), matching each language's existing/decided fallback behavior.
- */
+/** Last-resort operationId fallback when `lastPathSegment` returns null. Uncased — callers use it as-is (TS) or sanitize it (C#). */
 export const templateFallbackName = (method: HttpMethod, path: string): string =>
   `${method}${path.replace(/[^a-zA-Z0-9]/g, '_')}`;
 
-/**
- * Key a resolved parameter by (name, in) for merge/dedup purposes, per OpenAPI's own
- * uniqueness rule for parameters within a single path item / operation.
- */
+/** Keys a resolved parameter by (name, in), per OpenAPI's own uniqueness rule. */
 const paramKey = (param: OpenAPIV3.ParameterObject): string => `${param.in}:${param.name}`;
 
 /**
- * Walk every operation in an OpenAPI document, merging path-level and operation-level
- * parameters. `$ref` parameters, `$ref` request bodies, and a whole-path-item `$ref`
- * (OAS 3.1's `paths['/x'] = {$ref: '#/components/pathItems/X'}`) are all resolved
- * (internal `#/components/...` refs only, matching this project's existing
- * internal-$ref-only support; an unresolvable ref throws via `resolveRef`). An
- * operation-level parameter overrides a path-item-level one when `name` AND `in` both
- * match, per OpenAPI's merge semantics. No type resolution happens here; that is each
- * language generator's job.
+ * Walks every operation, merging path-level and operation-level parameters (operation-level wins on a `name`+`in` match, per OpenAPI's merge semantics).
+ * Resolves `$ref` parameters, `$ref` request bodies, and whole-path-item `$ref`s (internal `#/components/...` only; throws via `resolveRef` otherwise).
+ * No type resolution happens here — that's each language generator's job.
  */
 export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
   const operations: RawOperation[] = [];
@@ -108,7 +74,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
       if (operation.parameters) {
         for (const param of operation.parameters) {
           const resolved = resolveIfRef<OpenAPIV3.ParameterObject>(doc, param);
-          mergedParams.set(paramKey(resolved), resolved); // operation-level wins on (name, in) match
+          mergedParams.set(paramKey(resolved), resolved);
         }
       }
       const opParams = [...mergedParams.values()];
@@ -135,11 +101,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
   return operations;
 };
 
-/**
- * Group operations by tag. Generic over the operation shape so both the TypeScript
- * `ParsedOperation` and the C# per-operation representation can share it without either
- * language's shape leaking into this module.
- */
+/** Groups operations by tag; generic over the operation shape so both languages' representations can share it. */
 export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]): Map<string, T[]> => {
   const groups = new Map<string, T[]>();
 

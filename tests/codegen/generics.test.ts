@@ -2,7 +2,6 @@ import {describe, expect, test, spyOn} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import {classifyGenerics} from '../../src/codegen/generics.js';
 
-// Helper to create a minimal OpenAPI document
 const createDoc = (schemas: Record<string, unknown>): OpenAPIV3.Document =>
   ({
     openapi: '3.1.0',
@@ -299,8 +298,7 @@ describe('classifyGenerics', () => {
     });
 
     test('binding wrapped in allOf:[{$ref}] is treated as a direct ref', () => {
-      // .NET schema processors emit this shape because their typed API splits
-      // $ref onto a dedicated reference class that won't accept a $dynamicAnchor sibling.
+      // .NET schema processors emit this because their typed $ref class won't accept a $dynamicAnchor sibling.
       const doc = createDoc({
         Result: {
           type: 'object',
@@ -371,9 +369,7 @@ describe('classifyGenerics', () => {
     });
 
     test('template with declared but unreferenced anchor → warning emitted', () => {
-      // Bug-1 pattern: schema processor declared $defs.T.$dynamicAnchor but emitted
-      // a hardcoded $ref instead of $dynamicRef in the body. Template compiles but
-      // every instantiation resolves to the hardcoded type, not T.
+      // A hardcoded $ref in place of $dynamicRef compiles fine, but every instantiation then resolves to that hardcoded type, not T.
       const doc = createDoc({
         Result: {
           type: 'object',

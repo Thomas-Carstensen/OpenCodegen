@@ -3,7 +3,7 @@ import {isRef, extractRefName, resolveIfRef} from '../../parser/resolver.js';
 import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
 import {resolveContentType} from './content-types.js';
-import {buildCookiePartLines, buildHeaderAppendLines, buildQueryAppendLines} from './params.js';
+import {buildCookiePartLines, buildHeaderAppendLines, buildQueryAppendLines, wireToStringCall} from './params.js';
 import {
   resolveCsharpNullability,
   resolveNullableType,
@@ -23,11 +23,10 @@ type ResponseShape =
   | {kind: 'binary'};
 
 /**
- * Resolve the PascalCase, `Async`-suffixed method name for an operation. Every path
- * (real `operationId` or fallback) is sanitized the same way — unlike the TS
- * generator, which only cases the fallback and passes a real `operationId` through
- * verbatim, C# always PascalCases (method names must be valid, conventionally-cased
- * C# identifiers regardless of the spec's own casing).
+ * Resolve the PascalCase, `Async`-suffixed method name for an operation. Unlike the TS
+ * generator (which passes a real `operationId` through verbatim), C# always
+ * PascalCases — both real and fallback names — since method names must be
+ * conventionally-cased C# identifiers regardless of the spec's own casing.
  */
 export const resolveCsharpMethodName = (raw: RawOperation): string => {
   const rawName = raw.operationId ?? lastPathSegment(raw.path) ?? templateFallbackName(raw.method, raw.path);
@@ -36,10 +35,8 @@ export const resolveCsharpMethodName = (raw: RawOperation): string => {
 
 /**
  * Resolve the success-response shape for an operation, scanning the same fixed
- * `200`..`204` code list as the TS generator (see `type-resolution.ts#getResponseType`).
- * A `204` with no `content` (or no responses at all, or no success code with a usable
- * content) resolves to `bodyless` — a plain `Task` return, never `Task<void>`. A `$ref`'d
- * success response is resolved before inspecting its content — never skipped.
+ * `200`..`204` code list as the TS generator. A `204` with no `content` (or no usable
+ * success content at all) resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
  */
 const resolveResponseShape = (
   responses: OpenAPIV3.ResponsesObject | undefined,
@@ -80,12 +77,9 @@ const resolveResponseShape = (
 
 /**
  * Resolve whether an operation's declared error responses (4xx/5xx/`default`) all
- * reference exactly one schema by `$ref` (same target, not structural equality) — the
- * case that gets a typed `ApiException<TError>`. Any error response with an inline
- * schema, a non-JSON content type, or a different `$ref` breaks uniformity and falls
- * back to a plain `ApiException`. A `$ref`'d error response is resolved first (internal
- * `#/components/...` only), then the same schema-ref uniformity check runs on the
- * resolved response — it is never treated as an automatic uniformity break.
+ * reference exactly one schema by `$ref` — the case that gets a typed
+ * `ApiException<TError>`. An inline schema, non-JSON content type, or differing `$ref`
+ * breaks uniformity and falls back to a plain `ApiException`.
  */
 const resolveErrorRefName = (
   responses: OpenAPIV3.ResponsesObject | undefined,
@@ -129,16 +123,14 @@ interface MultipartField {
   isFile: boolean;
   isArray: boolean;
   required: boolean;
+  /** Schema the wire value is rendered from (the item schema for an array field). */
+  valueSchema?: OpenAPIV3.SchemaObject;
   /** Whether the *emitted* C# type is nullable — set where `csType` is decided, never
    *  re-derived by sniffing `csType` for a trailing `?`. */
   nullable: boolean;
 }
 
-/**
- * Flatten a multipart/form-data schema's properties into individual fields — "no
- * grouped options objects" applies to multipart the same as query/header/cookie
- * params. Mirrors `typescript/clients/multipart.ts`'s nested-object rejection.
- */
+/** Flatten a multipart/form-data schema's properties into individual fields; nested objects are rejected. */
 const resolveMultipartFields = (
   schema: SchemaOrRef | undefined,
   ctx: CsharpGenerationContext,
@@ -174,6 +166,7 @@ const resolveMultipartFields = (
         isArray: true,
         required: isRequired,
         nullable: !isRequired,
+        valueSchema: itemSchema,
       });
       continue;
     }
@@ -195,17 +188,25 @@ const resolveMultipartFields = (
         isArray: false,
         required: isRequired,
         nullable: !isRequired,
+        valueSchema: propSchema,
       });
       continue;
     }
     const {type, nullable} = resolveRequiredNullableType(propSchemaRaw, ctx, isRequired, methodName, propName);
-    fields.push({wireName: propName, varName, csType: type, isFile: false, isArray: false, required: isRequired, nullable});
+    fields.push({
+      wireName: propName,
+      varName,
+      csType: type,
+      isFile: false,
+      isArray: false,
+      required: isRequired,
+      nullable,
+      valueSchema: propSchema,
+    });
   }
 
-  // Required fields first so the flattened parameter list stays valid C# (all
-  // non-defaulted parameters before any defaulted one) regardless of spec declaration
-  // order. Partitioned rather than sorted, matching how every other parameter group in
-  // `generateCsharpMethod` achieves the same required-first ordering.
+  // Required fields first so the flattened parameter list stays valid C# regardless of
+  // spec declaration order.
   return [...fields.filter((f) => f.required), ...fields.filter((f) => !f.required)];
 };
 
@@ -227,11 +228,8 @@ const HTTP_METHOD_PROPERTY: Record<string, string> = {
 };
 
 /**
- * Generate one C# client method from a raw operation. Consumes the shared
- * `walkOperations` result and this file's own C#-specific type/content-type/param
- * resolution — mirrors `typescript/clients/method.ts`'s role, but the parameter list
- * is flattened (no grouped options objects) and error/content-type handling is
- * considerably more involved per the design's decision table.
+ * Generate one C# client method from a raw operation. The parameter list is flattened
+ * (no grouped options objects, unlike the TS generator).
  */
 export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext): string => {
   const methodName = resolveCsharpMethodName(raw);
@@ -250,17 +248,9 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
 
   const paramVarName = (p: OpenAPIV3.ParameterObject) => toParamName(p.name);
 
-  // Resolve each parameter's type + nullability exactly once and cache it, keyed by
-  // parameter identity (`raw.parameters` entries are stable references, filtered — not
-  // copied — into the path/query/header/cookie arrays above). Resolving a schema is not
-  // idempotent when it contains an inline enum: `schemaToCsharpType` synthesizes a fresh
-  // `ctx.inlineEnums` entry (and its JsonConverter) on every call with no dedup, so
-  // calling it twice for the same required parameter — once for `argList`, again for
-  // `paramNullable`'s old `.endsWith('?')` re-derivation — emitted the enum and converter
-  // twice into the same `{Tag}Client.cs`, a C# CS0101 redefinition error. `paramNullable`
-  // now reads the real `nullable` boolean threaded out of `resolveCsharpNullability`
-  // (the same pattern `types.ts`'s `generatePropertyDeclaration` already uses) rather
-  // than sniffing an already-formatted type string.
+  // Cache each parameter's resolved type/nullability by identity: re-resolving a schema
+  // containing an inline enum re-synthesizes it, so calling this twice for the same
+  // parameter would emit a duplicate enum/converter (CS0101).
   const resolvedParams = new Map<OpenAPIV3.ParameterObject, {type: string; nullable: boolean}>();
   const resolveParam = (p: OpenAPIV3.ParameterObject): {type: string; nullable: boolean} => {
     const cached = resolvedParams.get(p);
@@ -274,18 +264,12 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
     return resolved;
   };
   const paramType = (p: OpenAPIV3.ParameterObject) => resolveParam(p).type;
-  // Whether the *emitted* parameter type is nullable — true for every optional
-  // parameter (forced by `formatParam`) and also for a required-but-schema-nullable
-  // one. This, not `param.required`, is what decides whether a `.ToString()`/append
-  // expression needs a null guard (see params.ts's docstring on `scalarStringExpr`).
+  // Whether the *emitted* type is nullable — decides whether params.ts needs a null
+  // guard, not `param.required` alone (a required param can still be schema-nullable).
   const paramNullable = (p: OpenAPIV3.ParameterObject) => resolveParam(p).nullable;
 
-  // params.ts's array-vs-scalar serialization check inspects `p.schema` directly and
-  // expects it to already be resolved — `walkOperations` resolves a `$ref` *parameter*
-  // itself, but a `$ref` living at `param.schema` (e.g. a named array schema reused
-  // across several query params) is untouched by that. Resolve it once here, at the
-  // params.ts call boundary, rather than threading `ctx.doc` into every params.ts
-  // function signature.
+  // params.ts expects `p.schema` already resolved; `walkOperations` resolves a `$ref`
+  // parameter but not a `$ref` living at `param.schema`, so resolve it here.
   const paramForSerialization = (p: OpenAPIV3.ParameterObject): OpenAPIV3.ParameterObject =>
     p.schema ? {...p, schema: resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, p.schema)} : p;
 
@@ -351,7 +335,7 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
     lines.push('path = BuildPath(path, query);');
   }
 
-  lines.push(`using var request = new HttpRequestMessage(HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, path);`);
+  lines.push(`using var request = new HttpRequestMessage(HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, BuildUri(path));`);
 
   for (const p of requiredHeaderParams) lines.push(...buildHeaderAppendLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
   for (const p of optionalHeaderParams) lines.push(...buildHeaderAppendLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
@@ -382,11 +366,18 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   const responseDecl = responseShape.kind === 'binary' ? 'var response' : 'using var response';
   lines.push(`${responseDecl} = await SendAsync(request, ${completionOption}, cancellationToken).ConfigureAwait(false);`);
 
-  lines.push(
-    errorRefName
-      ? `await EnsureSuccessAsync<${sanitizeIdentifier(errorRefName)}>(response, cancellationToken).ConfigureAwait(false);`
-      : 'await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);',
-  );
+  const ensureCall = errorRefName
+    ? `await EnsureSuccessAsync<${sanitizeIdentifier(errorRefName)}>(response, cancellationToken).ConfigureAwait(false);`
+    : 'await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);';
+
+  if (responseShape.kind === 'binary') {
+    // `response` is deliberately not `using` — FileResponse takes ownership. But ownership
+    // only transfers on success, and EnsureSuccessAsync throws for any non-2xx, so without
+    // this the response (read with ResponseHeadersRead, holding a pooled connection) leaks.
+    lines.push('try', '{', `    ${ensureCall}`, '}', 'catch', '{', '    response.Dispose();', '    throw;', '}');
+  } else {
+    lines.push(ensureCall);
+  }
 
   if (responseShape.kind === 'json') {
     // A nullable response schema permits an empty/null body; a non-nullable one treats it
@@ -422,26 +413,23 @@ const responseTypeString = (shape: ResponseShape): string => {
 };
 
 /**
- * Statement(s) adding one flattened multipart field to the `form` builder. The guard
- * is keyed on the field's *type* nullability (an optional field's `csType` is always
- * forced nullable by `formatParam`; a required-but-schema-nullable field's `csType`
- * independently ends in `?`) — not on `field.required` alone, for the same reason
- * `params.ts`'s helpers key on emitted-type nullability rather than requiredness.
+ * Statement(s) adding one flattened multipart field to the `form` builder. The guard is
+ * keyed on the field's emitted-type nullability, not `field.required` alone — same
+ * reasoning as `params.ts`'s helpers.
  */
 const buildMultipartFieldLines = (field: MultipartField): string[] => {
   const wireName = formatCsharpStringLiteral(field.wireName);
+  const call = wireToStringCall(field.valueSchema);
   const nullable = field.nullable;
   const addOne = field.isFile
     ? (v: string) => `form.Add(new StreamContent(${v}), ${wireName}, ${wireName});`
-    : (v: string) => `form.Add(new StringContent(${v}.ToString() ?? string.Empty), ${wireName});`;
+    : (v: string) => `form.Add(new StringContent(${v}${call} ?? string.Empty), ${wireName});`;
 
   if (field.isArray) {
-    // The item type resolved for `List<T>` (via `schemaToCsharpType`, not
-    // `resolveNullableType`) is never nullable-annotated, so `?.` here would be a
-    // compile error whenever T is a non-nullable value type (e.g. `List<int>`) — use
-    // a plain `.ToString()` instead.
+    // Item type is never nullable-annotated, so `?.` here would fail to compile for a
+    // non-nullable value type (e.g. `List<int>`) — use a plain `.ToString()` instead.
     const loop = `foreach (var item in ${field.varName}) form.Add(${
-      field.isFile ? 'new StreamContent(item)' : 'new StringContent(item.ToString() ?? string.Empty)'
+      field.isFile ? 'new StreamContent(item)' : `new StringContent(item${call} ?? string.Empty)`
     }, ${wireName}${field.isFile ? `, ${wireName}` : ''});`;
     return nullable ? [`if (${field.varName} is not null) ${loop}`] : [loop];
   }

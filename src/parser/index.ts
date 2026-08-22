@@ -6,25 +6,17 @@ import type {OpenAPIV3} from 'openapi-types';
 export type {OpenAPIV3} from 'openapi-types';
 export {resolveRef, resolveIfRef, isRef} from './resolver.js';
 
-/**
- * Check if a source is a URL.
- */
 const isUrl = (source: string): boolean => {
   return source.startsWith('http://') || source.startsWith('https://');
 };
 
-/**
- * Determine format from content-type header or URL/path extension.
- * Throws if format cannot be determined.
- */
+/** Determine format from content-type header or URL/path extension; throws if it can't. */
 const getFormat = (source: string, contentType?: string): 'json' | 'yaml' => {
-  // Check content-type header first
   if (contentType) {
     if (contentType.includes('json')) return 'json';
     if (contentType.includes('yaml') || contentType.includes('yml')) return 'yaml';
   }
 
-  // Fall back to extension
   const ext = extname(source).toLowerCase();
   if (ext === '.json') return 'json';
   if (ext === '.yaml' || ext === '.yml') return 'yaml';
@@ -34,9 +26,6 @@ const getFormat = (source: string, contentType?: string): 'json' | 'yaml' => {
   );
 };
 
-/**
- * Fetch content from a URL.
- */
 const fetchContent = async (url: string): Promise<{content: string; contentType?: string}> => {
   const response = await fetch(url);
 
@@ -52,9 +41,6 @@ const fetchContent = async (url: string): Promise<{content: string; contentType?
   return {content, contentType};
 };
 
-/**
- * Parse content as OpenAPI document.
- */
 const parseContent = (content: string, format: 'json' | 'yaml'): unknown => {
   if (format === 'json') {
     return JSON.parse(content);
@@ -62,13 +48,7 @@ const parseContent = (content: string, format: 'json' | 'yaml'): unknown => {
   return parseYaml(content);
 };
 
-/**
- * Parse an OpenAPI specification from a file path or URL.
- * Supports both JSON and YAML formats.
- *
- * @param source - Path to file or URL (http/https)
- * @returns The parsed OpenAPI document
- */
+/** Parse an OpenAPI spec from a file path or URL (JSON or YAML). */
 export const parseOpenApiSpec = async (source: string): Promise<OpenAPIV3.Document> => {
   let content: string;
   let contentType: string | undefined;
@@ -100,7 +80,7 @@ const validateOpenApiDoc = (doc: unknown): void => {
 
   const obj = doc as Record<string, unknown>;
 
-  // Detect Swagger 2.0 - common mistake, give specific guidance
+  // Swagger 2.0 is a common mistake - give a specific conversion hint
   if (typeof obj['swagger'] === 'string') {
     throw new Error(
       `Invalid OpenAPI document: this is a Swagger ${obj['swagger']} (OpenAPI 2.x) spec, ` +
@@ -136,7 +116,6 @@ export const getSpecSummary = (doc: OpenAPIV3.Document) => {
   const schemas = Object.keys(doc.components?.schemas ?? {});
   const tags = doc.tags?.map((t) => t.name) ?? [];
 
-  // Count operations
   let operationCount = 0;
   for (const pathItem of Object.values(doc.paths ?? {})) {
     if (!pathItem) continue;

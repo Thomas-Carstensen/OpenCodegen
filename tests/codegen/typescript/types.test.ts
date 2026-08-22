@@ -3,7 +3,6 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
 import {generateEnum, generateInterface, generateTypes, toCamelCase, toPascalCase} from '../../../src/codegen/typescript/types.js';
 
-// Helper to create a minimal OpenAPI document
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.Document => ({
   openapi: '3.0.0',
   info: {title: 'Test', version: '1.0.0'},
@@ -11,7 +10,6 @@ const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.D
   components: {schemas},
 });
 
-// Default config for tests
 const defaultConfig: CodegenConfig = {
   dateType: 'string',
   enumType: 'constObject',
@@ -213,7 +211,7 @@ describe('generateEnum', () => {
     expect(result).toContain('_200: 200');
     expect(result).toContain('_404: 404');
     expect(result).toContain('_500: 500');
-    expect(result).not.toContain("'200'"); // Should not be quoted
+    expect(result).not.toContain("'200'");
   });
 
   test('handles integer enum values (union)', () => {
@@ -309,7 +307,6 @@ describe('generateEnum', () => {
     });
 
     test('falls back to value-derived keys when varNames absent', () => {
-      // Sanity: confirms additive code path doesn't change existing behavior
       const config: CodegenConfig = {...defaultConfig, enumType: 'constObject'};
       const result = generateEnum('StatusCode', [200, 404], config);
       expect(result).toContain('_200: 200');
@@ -931,11 +928,8 @@ describe('discriminator', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    // Cat should have petType: 'cat' (literal)
     expect(result).toContain("petType: 'cat'");
-    // Dog should have petType: 'dog' (literal)
     expect(result).toContain("petType: 'dog'");
-    // Pet should be a union
     expect(result).toContain('export type Pet = Cat | Dog');
   });
 
@@ -960,7 +954,6 @@ describe('discriminator', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    // Should use lowercase schema name as default
     expect(result).toContain("type: 'cat'");
   });
 
@@ -983,16 +976,14 @@ describe('discriminator', () => {
           status: {type: 'string'},
           data: {type: 'string'},
         },
-        // Note: status is NOT in required array
+        // status is deliberately not in required array — must still be non-optional as the discriminator
       },
     });
 
     const result = generateTypes(doc, defaultConfig);
 
-    // status should NOT have ? (it's the discriminator)
     expect(result).toContain("status: 'ok'");
     expect(result).not.toContain("status?: 'ok'");
-    // data should still be optional
     expect(result).toContain('data?: string');
   });
 });
@@ -1147,7 +1138,6 @@ describe('generateTypes', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    // Inline enums should appear before schemas
     const enumIndex = result.indexOf('// Inline enums');
     const schemaIndex = result.indexOf('// Schemas');
     expect(enumIndex).toBeLessThan(schemaIndex);
@@ -1177,12 +1167,9 @@ describe('generateTypes', () => {
       },
     });
 
-    // Pass partial config - defaults should be applied
     const result = generateTypes(doc, {});
 
-    // Default dateType is 'string'
     expect(result).toContain('created_at?: string;');
-    // Default enumType is 'constObject'
     expect(result).toContain('export const UserStatus = {');
   });
 
@@ -1264,7 +1251,6 @@ describe('generateTypes', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    // Should not have JSDoc before interface (no description)
     expect(result).toContain('export interface User {');
     expect(result).not.toContain('/** */');
   });
@@ -1394,7 +1380,6 @@ describe('generics', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    // Falls back to allOf-extends (or intersection), is emitted as a real type
     expect(result).toContain('BadInstantiation');
   });
 });
@@ -1425,7 +1410,6 @@ describe('OAS 3.1 nullable via type array', () => {
   });
 
   test('OAS 3.1 type array ["string", "null"] respects nullableType: "undefined"', () => {
-    // Optional + nullable + nullableType: 'undefined' → omit redundant `| undefined`
     const schema = {
       type: 'object',
       properties: {
@@ -1520,7 +1504,6 @@ describe('OAS 3.1 null in enum values', () => {
     });
     warnSpy.mockRestore();
 
-    // null is not in the output as a member
     expect(result).toContain("A = 'a'");
     expect(result).toContain("B = 'b'");
     expect(result).not.toMatch(/null\s*=/);
@@ -1813,5 +1796,31 @@ describe('int64Type config', () => {
     expect(result).toContain('id?: string;');
     // plain integer (no format) stays as number
     expect(result).toContain('age?: number;');
+  });
+});
+
+describe('ASP.NET quoted-number shape stays a union in TypeScript', () => {
+  test('type: [number, string] emits number | string, deliberately not collapsed', () => {
+    // Unlike the C# target, JSON.parse does no string coercion, so `number | string` is the truthful type here — collapsing it would lie about the runtime value.
+    const doc = {
+      openapi: '3.1.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {},
+      components: {
+        schemas: {
+          Area: {
+            type: 'object',
+            required: ['grossArea'],
+            properties: {
+              grossArea: {type: ['number', 'string'], format: 'double', pattern: '^-?\d+$'},
+            },
+          },
+        },
+      },
+    } as unknown as import('openapi-types').OpenAPIV3.Document;
+
+    const output = generateTypes(doc, {});
+    expect(output).toMatch(/grossArea: number \| string/);
+    expect(output).not.toMatch(/grossArea: number;/);
   });
 });

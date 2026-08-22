@@ -1,7 +1,5 @@
 /**
- * Configuration for OpenCodegen.
- *
- * Create an `opencodegen.config.ts` file in your project root:
+ * Configuration for OpenCodegen. Create an `opencodegen.config.ts`:
  * ```ts
  * import { defineConfig } from 'opencodegen';
  *
@@ -15,8 +13,7 @@
  * });
  * ```
  *
- * The config is a discriminated union on `language`. Omitting `language` means
- * TypeScript, so configs written before the C# target existed are unchanged.
+ * Discriminated union on `language`; omitting it means TypeScript.
  */
 export type OpenCodegenConfig = TypeScriptConfig | CSharpConfig;
 
@@ -87,33 +84,20 @@ export interface CSharpConfig extends ConfigBase {
 export const resolveLanguage = (config: OpenCodegenConfig): TargetLanguage => config.language ?? 'typescript';
 
 /**
- * Code generation options for the C# target.
- *
- * Deliberately smaller than `CodegenConfig`: several TypeScript knobs have no C#
- * counterpart. `int64Type` dissolves (C# `long` is a true 64-bit integer),
- * `nullableType` dissolves (nullable reference types use `?`),
- * `propertyNameStyle` dissolves (properties are always PascalCase, with
- * `[JsonPropertyName]` when the wire name differs), `dateType` dissolves
- * (`format: date-time` maps to `DateTimeOffset`, `format: date` to `DateOnly`),
- * `enumType` dissolves (always a real C# `enum`), and `methodNameStyle`
- * dissolves (operationId with path-segment fallback is the only naming).
+ * Code generation options for the C# target. Smaller than `CodegenConfig` -
+ * `int64Type`, `nullableType`, `propertyNameStyle`, `dateType`, `enumType`,
+ * and `methodNameStyle` have no C# equivalent (see root CLAUDE.md).
  */
 export interface CSharpCodegenConfig {
   /**
-   * Namespace declared by every generated file. Required - there is no sensible
-   * default, and a wrong guess produces code that compiles but doesn't resolve
-   * from the consumer's own namespace.
+   * Namespace declared by every generated file. Required - no sensible default.
    *
    * @example 'Contoso.Api.Client'
    */
   namespace: string;
 
   /**
-   * Whether generated DTOs are classes or records.
-   *
-   * Records are emitted property-style (`{ get; init; }` bodies), never positional,
-   * so the two styles differ only in the declaration keyword and record's
-   * value-equality semantics.
+   * Whether generated DTOs are classes or records (always property-style, never positional).
    *
    * @default 'class'
    */
@@ -156,13 +140,9 @@ export interface CodegenConfig {
   /**
    * How to generate TypeScript types for OpenAPI enums.
    *
-   * - `'constObject'` - Const object with derived type (recommended):
-   *   ```ts
-   *   const Status = { Active: 'active', Inactive: 'inactive' } as const;
-   *   type Status = typeof Status[keyof typeof Status];
-   *   ```
-   * - `'union'` - String union type: `type Status = 'active' | 'inactive'`
-   * - `'enum'` - TypeScript enum: `enum Status { Active = 'active' }`
+   * - `'constObject'` - const object + derived type (recommended)
+   * - `'union'` - string union type
+   * - `'enum'` - TypeScript `enum`
    *
    * @default 'constObject'
    */
@@ -208,46 +188,24 @@ export interface CodegenConfig {
   clientSuffix?: 'Client' | 'Api';
 
   /**
-   * How to represent `integer` fields with `format: int64` in generated types.
+   * How to represent `integer` fields with `format: int64`. JS `number` loses
+   * precision above 2^53-1; use `'bigint'` or `'string'` for large IDs.
    *
-   * JavaScript's `number` type cannot safely represent all 64-bit integer values
-   * (precision is lost above 2^53 - 1). C# `long` fields (common for database IDs
-   * and large counters) are serialized as int64 and frequently exceed this limit.
-   *
-   * - `'number'` - Use `number` (default; backward-compatible, but may lose precision for large values)
-   * - `'bigint'` - Use `bigint` (safe for all int64 values; requires JSON parsing with a reviver)
-   * - `'string'` - Use `string` (safe, no parsing needed; common for APIs that serialize large IDs as strings)
+   * - `'number'` - default, may lose precision for large values
+   * - `'bigint'` - safe, requires JSON parsing with a reviver
+   * - `'string'` - safe, no parsing needed
    *
    * @default 'number'
    */
   int64Type?: 'number' | 'bigint' | 'string';
 }
 
-/**
- * Helper function to define configuration with type checking and autocomplete.
- *
- * @example
- * ```ts
- * import { defineConfig } from 'opencodegen';
- *
- * export default defineConfig({
- *   source: './openapi.yaml',
- *   target: './src/api',
- *   codegen: {
- *     dateType: 'string',
- *     enumType: 'union',
- *   },
- * });
- * ```
- */
+/** Identity helper that gives config literals type checking and autocomplete. */
 export const defineConfig = (config: OpenCodegenConfig): OpenCodegenConfig => {
   return config;
 };
 
-/**
- * Fill in defaults for any unset codegen options. Centralised so types.ts and
- * index.ts can't drift out of sync.
- */
+/** Single source of truth for `CodegenConfig` defaults. */
 export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<CodegenConfig> => ({
   dateType: config.dateType ?? 'string',
   enumType: config.enumType ?? 'constObject',
@@ -258,10 +216,7 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<C
   int64Type: config.int64Type ?? 'number',
 });
 
-/**
- * Fill in defaults for any unset C# codegen options. Same single-source-of-truth
- * role as `applyCodegenDefaults`, for the C# arm of the config union.
- */
+/** Same role as `applyCodegenDefaults`, for the C# arm of the config union. */
 export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): Required<CSharpCodegenConfig> => ({
   namespace: config.namespace,
   objectStyle: config.objectStyle ?? 'class',

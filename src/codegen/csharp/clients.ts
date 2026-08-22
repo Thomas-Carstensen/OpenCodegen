@@ -10,10 +10,8 @@ import {createCsharpContext, type CsharpGenerationContext} from './type-map.js';
 
 /**
  * Tracks how much of `ctx.inlineObjects`/`ctx.inlineEnums` has already been emitted, so
- * each `{Tag}Client.cs` file only gets the inline types *its own* operations discovered
- * (an operation-level inline request/response body — no home in Types.cs, since it's
- * found by walking operations, not `components.schemas`). `ctx` is one shared instance
- * across every tag in a `generateCsharpClients` call, so this cursor must be too.
+ * each `{Tag}Client.cs` only gets the inline types its own operations discovered. `ctx`
+ * is shared across every tag in a `generateCsharpClients` call, so this cursor must be too.
  */
 interface InlineTypeCursor {
   objects: number;
@@ -22,10 +20,8 @@ interface InlineTypeCursor {
 
 /**
  * Emit every inline object/enum registered on `ctx` since `cursor`, advancing it past
- * what was just emitted. Draining objects before enums (not interleaved) is safe because
- * only objects can discover further inline types (nested inline objects, or an inline
- * enum property) — enums never do — so a single pass over each queue, in that order,
- * fully drains everything discovered so far.
+ * what was just emitted. Objects drain before enums because only objects can discover
+ * further inline types; enums never do.
  */
 const drainNewInlineDeclarations = (
   ctx: CsharpGenerationContext,
@@ -43,26 +39,18 @@ const drainNewInlineDeclarations = (
   return declarations;
 };
 
-/** Baseline `using` directives every generated `{Tag}Client.cs` needs — see `method.ts`'s
- * generated bodies (`HttpClient`/`HttpContent` types, `System.Net.Http.Json`'s
- * `JsonContent`, LINQ `.Select`, `Stream` for binary/multipart bodies, `CancellationToken`)
- * plus `System.Text.Json.Serialization` for any synthesized inline type this file ends up
- * carrying (`[JsonPropertyName]`/`[JsonExtensionData]` on a synthesized DTO,
- * `JsonConverter<T>` on a synthesized string enum — see `drainNewInlineDeclarations`).
- * `Types.cs` needs the exact same four extra usings a DTO/enum declaration requires
- * (`System`, `System.Collections.Generic`, `System.Text.Json`,
- * `System.Text.Json.Serialization`) and this list already carries all four, so no other
- * namespace is missing here.
- *
- * Included unconditionally rather than only when a file actually carries a synthesized
- * inline type — an unused `using` is not a compiler warning under this project's fixture
- * settings (`TreatWarningsAsErrors` with default analyzers; verified via
- * `test:smoke:csharp`), and a conditional emit is one more branch that can silently drift
- * out of sync with what `drainNewInlineDeclarations` actually needs.
+/**
+ * Baseline `using` directives every generated `{Tag}Client.cs` needs, covering both
+ * `method.ts`'s method bodies and any inline DTO/enum a file ends up carrying (see
+ * `drainNewInlineDeclarations`). Included unconditionally rather than only when a file
+ * actually carries a synthesized inline type — an unused `using` is not a compiler
+ * warning under this project's fixture settings (verified via `test:smoke:csharp`), and
+ * a conditional emit risks drifting out of sync with what's actually needed.
  */
 const USINGS = [
   'using System;',
   'using System.Collections.Generic;',
+  'using System.Globalization;',
   'using System.IO;',
   'using System.Linq;',
   'using System.Net.Http;',
@@ -83,8 +71,7 @@ const generateClientFile = (
 ): string => {
   const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
   const methods = operations.map((op) => generateCsharpMethod(op, ctx));
-  // Drained *after* the methods above — an operation-level inline request/response body
-  // is only discovered while generating that operation's method.
+  // Must run after the methods above — inline bodies are discovered while generating them.
   const inlineDeclarations = drainNewInlineDeclarations(ctx, config, cursor);
 
   const lines: string[] = [
@@ -126,13 +113,10 @@ const generateClientFile = (
 };
 
 /**
- * Generate all `{Tag}Client.cs` files from an OpenAPI document. Returns a map of
- * filename to content, one entry per OpenAPI tag (mirrors the TS generator's
- * `<tag>-client.ts` naming, but PascalCase + `.cs`).
+ * Generate all `{Tag}Client.cs` files from an OpenAPI document, one entry per tag.
  *
- * @param classification - Pre-computed generics classification. Pass the result already
- *   computed by `generateCode`/`generateCsharpCode` so `classifyGenerics`'s warnings
- *   aren't printed twice.
+ * @param classification - Pre-computed generics classification; pass the result already
+ *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
  */
 export const generateCsharpClients = (
   doc: OpenAPIV3.Document,

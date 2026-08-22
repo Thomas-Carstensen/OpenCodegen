@@ -1,13 +1,11 @@
 import {getNonNullTypes} from '../../../parser/resolver.js';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase} from '../types.js';
+import {formatPropertyName} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
-/**
- * Generate parameter type for a method.
- */
+/** Generates the query-parameters object type for a method. */
 export const generateParamsType = (
   params: OpenAPIV3.ParameterObject[],
   config: CodegenConfig,
@@ -16,35 +14,31 @@ export const generateParamsType = (
   const queryParams = params.filter((p) => p.in === 'query');
   if (queryParams.length === 0) return null;
 
+  // The key IS the wire name: base.ts writes these keys into the query string verbatim, so
+  // casing it (propertyNameStyle governs *schema* properties, not wire names) would send
+  // `?pageSize=` for a spec's `page-size`. Quoted when it isn't a valid identifier.
   const props = queryParams.map((p) => {
     const type = p.schema ? getTypeFromSchema(p.schema, config, generics) : 'unknown';
-    const name = config.propertyNameStyle === 'camelCase' ? toCamelCase(p.name) : p.name;
     const optional = p.required ? '' : '?';
-    return `${name}${optional}: ${type}`;
+    return `${formatPropertyName(p.name)}${optional}: ${type}`;
   });
 
   return `{ ${props.join('; ')} }`;
 };
 
 /**
- * Determine the join separator for a non-default query array style.
- * Returns null when the param uses the OAS default (form + explode=true) — no pre-serialization needed.
+ * The join separator for a non-default query array style; null for the OAS default (form + explode=true, no pre-serialization needed).
  * Throws at codegen time for unsupported styles.
  */
 export const getQueryArrayJoin = (param: OpenAPIV3.ParameterObject): string | null => {
   const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
-  // `getNonNullTypes`, not `schema.type === 'array'`: OAS 3.1 writes a nullable array as
-  // `type: ['array', 'null']`, and the bare comparison missed it — the param fell through
-  // to the scalar path, silently dropping its declared `style` (and skipping the
-  // `deepObject` rejection) instead of pre-joining with the right separator.
+  // getNonNullTypes, not `schema.type === 'array'` — OAS 3.1 writes a nullable array as `type: ['array', 'null']`.
   if (!schema || !getNonNullTypes(schema).includes('array')) return null;
 
-  // OAS defaults: style=form, explode=true
   const style = (param as unknown as {style?: string}).style ?? 'form';
   const explode = (param as unknown as {explode?: boolean}).explode ?? true;
 
   if (style === 'form' && explode) {
-    // Default — runtime handles via append(); no pre-serialization needed
     return null;
   }
 

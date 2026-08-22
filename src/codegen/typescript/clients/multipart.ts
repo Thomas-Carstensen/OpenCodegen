@@ -7,15 +7,9 @@ import {getTypeFromSchema} from './type-resolution.js';
 const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
 
 /**
- * Parse a multipart/form-data schema into an inline TypeScript object type.
- * Throws a codegen-time error if any property resolves to a nested object.
- * Returns null if there is no multipart/form-data content.
- *
- * `requestBody` is always pre-resolved by the shared `walkOperations` (internal `$ref`
- * request bodies are resolved there) — this never sees a `ReferenceObject`. Every
- * *schema*-level `$ref` below (the body schema itself, a property, an array's items)
- * goes through `resolveIfRef`, so an unresolvable ref surfaces `resolveRef`'s own error
- * rather than silently degrading to `unknown`.
+ * Parses a multipart/form-data schema into an inline TypeScript object type; null if there's no multipart content.
+ * Throws a codegen-time error if any property resolves to a nested object (FormData can't represent it).
+ * Every schema-level $ref goes through `resolveIfRef`, so an unresolvable one surfaces `resolveRef`'s own error rather than degrading to `unknown`.
  */
 export const getMultipartBodyType = (
   requestBody: OpenAPIV3.RequestBodyObject | undefined,
@@ -48,7 +42,6 @@ export const getMultipartBodyType = (
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
     const resolvedPropSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, propSchema);
 
-    // Detect nested objects (non-binary, non-Date objects with properties)
     if (
       resolvedPropSchema.type === 'object' &&
       resolvedPropSchema.format !== 'binary' &&
@@ -60,7 +53,6 @@ export const getMultipartBodyType = (
       );
     }
 
-    // Map binary format to Blob
     let tsType: string;
     if (resolvedPropSchema.format === 'binary') {
       tsType = 'Blob';
@@ -68,7 +60,6 @@ export const getMultipartBodyType = (
       tsType = getTypeFromSchema(resolvedPropSchema, config, generics);
     }
 
-    // Handle array items — check each item for nested objects
     if (resolvedPropSchema.type === 'array' && resolvedPropSchema.items) {
       const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, resolvedPropSchema.items);
 

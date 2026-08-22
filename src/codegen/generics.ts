@@ -1,10 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {extractRefName} from '../parser/resolver.js';
 
-/**
- * Narrow interface for OAS 3.1 fields not present on OpenAPIV3.SchemaObject.
- * Used via local casts only — avoids migrating the whole codebase to OpenAPIV3_1 types.
- */
+/** OAS 3.1 fields not present on OpenAPIV3.SchemaObject; reached via local casts to avoid migrating to OpenAPIV3_1 types. */
 interface DynamicSchema {
   $defs?: Record<string, DynamicDefEntry>;
   $dynamicAnchor?: string;
@@ -12,41 +9,24 @@ interface DynamicSchema {
   allOf?: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[];
 }
 
-/**
- * A single entry in a schema's $defs map.
- * In a generic template, entries have $dynamicAnchor (and nothing else of substance).
- * In a concrete instantiation, entries have $dynamicAnchor PLUS either a $ref
- * to a named schema or an inline schema body (e.g. type: string, type: array).
- */
+/** A $defs entry: template anchors carry only $dynamicAnchor; instantiation bindings carry $dynamicAnchor plus a $ref or inline schema body. */
 interface DynamicDefEntry {
   $dynamicAnchor?: string;
   $ref?: string;
   [key: string]: unknown;
 }
 
-/**
- * A binding for one type parameter in an instantiation.
- * Either points to a named schema ($ref) or carries an inline schema fragment.
- */
+/** A binding for one type parameter: a named schema ($ref) or an inline schema fragment. */
 export type TypeParamBinding =
   | {kind: 'ref'; name: string}
   | {kind: 'inline'; schema: OpenAPIV3.SchemaObject};
 
-/**
- * A concrete instantiation of a generic template.
- * typeParams are bindings in declaration order (matching the template's anchors).
- * Resolution to TypeScript type strings happens lazily at emission sites.
- */
+/** A concrete instantiation of a generic template; typeParams are ordered to match the template's anchor declaration order. */
 export interface ConcreteInstantiation {
-  /** Name of the generic template schema (e.g. "PagedResult") */
   template: string;
-  /** Ordered list of bindings (matching template anchor declaration order) */
   typeParams: TypeParamBinding[];
 }
 
-/**
- * Result of classifying all schemas in an OpenAPI document.
- */
 export interface GenericsClassification {
   /** Names of schemas that are generic templates (emit as interface Foo<T>) */
   genericTemplates: Set<string>;
@@ -57,14 +37,8 @@ export interface GenericsClassification {
 }
 
 /**
- * Build a TypeParamBinding from a $defs entry. Returns null if the entry is
- * neither a $ref nor a usable inline schema (i.e. carries only $dynamicAnchor).
- *
- * Tolerates `allOf: [{$ref}]` wrapping around the binding. .NET (Microsoft.OpenApi)
- * schema processors emit refs that way because their typed model splits $ref onto
- * a dedicated reference class that won't accept a $dynamicAnchor sibling — so they
- * wrap in allOf to attach the anchor. Functionally equivalent to a bare $ref for
- * our purposes.
+ * Builds a TypeParamBinding from a $defs entry; null if it's neither a $ref nor a usable inline schema.
+ * Also accepts `allOf: [{$ref}]` — Microsoft.OpenApi's typed model can't attach $dynamicAnchor directly to a $ref, so it wraps one in allOf instead.
  */
 const buildBinding = (entry: DynamicDefEntry): TypeParamBinding | null => {
   if (entry.$ref) {
@@ -72,7 +46,6 @@ const buildBinding = (entry: DynamicDefEntry): TypeParamBinding | null => {
     return name ? {kind: 'ref', name} : null;
   }
 
-  // Recognise allOf: [{$ref}] as a direct ref binding when nothing else is present.
   const allOf = (entry as {allOf?: unknown}).allOf;
   if (Array.isArray(allOf) && allOf.length === 1) {
     const onlyEntry = allOf[0] as {$ref?: unknown};
@@ -85,17 +58,12 @@ const buildBinding = (entry: DynamicDefEntry): TypeParamBinding | null => {
     }
   }
 
-  // Inline shape — strip $dynamicAnchor; if anything else is present, treat as a schema fragment.
   const {$dynamicAnchor: _ignored, ...rest} = entry as Record<string, unknown>;
   if (Object.keys(rest).length === 0) return null;
   return {kind: 'inline', schema: rest as unknown as OpenAPIV3.SchemaObject};
 };
 
-/**
- * Try to interpret a schema as a concrete instantiation of a known template.
- * Used both for named schemas (in classifyGenerics) and for inline bindings at use sites
- * (via tryResolveInlineBinding below). Returns null if the schema isn't a binding.
- */
+/** Interprets a schema as a concrete instantiation of a known template, or returns null. Used for both named schemas and inline bindings at use sites. */
 export const tryParseInstantiation = (
   schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
   genericTemplates: Set<string>,
@@ -134,11 +102,7 @@ export const tryParseInstantiation = (
   return {template: templateName, typeParams};
 };
 
-/**
- * Walk a schema tree collecting every $dynamicRef target name (with the leading "#" stripped).
- * Used to detect template anchors that are declared but never referenced — a sign that the
- * upstream schema processor emitted hardcoded $refs instead of $dynamicRef.
- */
+/** Walks a schema tree collecting every $dynamicRef target name (leading "#" stripped). */
 const collectDynamicRefs = (node: unknown, out: Set<string>): void => {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
@@ -155,10 +119,7 @@ const collectDynamicRefs = (node: unknown, out: Set<string>): void => {
   }
 };
 
-/**
- * Return template anchors that are declared but never referenced via $dynamicRef
- * anywhere in the schema body. An empty array means all anchors are properly referenced.
- */
+/** Returns template anchors declared but never referenced via $dynamicRef in the schema body. */
 const findUnusedAnchors = (
   schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
   anchors: string[],
@@ -168,12 +129,7 @@ const findUnusedAnchors = (
   return anchors.filter((a) => !found.has(a));
 };
 
-/**
- * Classify schemas in an OpenAPI document into generic templates and concrete instantiations.
- * Returns sets/maps that drive code generation in types.ts and clients.ts.
- *
- * @param doc - The OpenAPI document
- */
+/** Classifies schemas into generic templates and concrete instantiations, driving codegen in types.ts and clients.ts. Has console.warn side effects — call once per run. */
 export const classifyGenerics = (doc: OpenAPIV3.Document): GenericsClassification => {
   const genericTemplates = new Set<string>();
   const concreteInstantiations = new Map<string, ConcreteInstantiation>();
@@ -185,8 +141,6 @@ export const classifyGenerics = (doc: OpenAPIV3.Document): GenericsClassificatio
   }
 
   // First pass: identify generic templates and capture their anchors in declaration order.
-  // A template anchor is an empty marker — only $dynamicAnchor, no other fields.
-  // Anchors that also carry $ref, type, items, etc. are bindings (instantiation), not declarations.
   const isTemplateAnchorEntry = (key: string, entry: DynamicDefEntry): boolean => {
     if (entry.$dynamicAnchor !== key) return false;
     const keys = Object.keys(entry);
@@ -205,9 +159,6 @@ export const classifyGenerics = (doc: OpenAPIV3.Document): GenericsClassificatio
       genericTemplates.add(name);
       templateAnchors.set(name, anchors);
 
-      // Detect anchors that are declared but never used — a sign the upstream processor
-      // emitted hardcoded $refs instead of $dynamicRef. Generated TS would compile but
-      // every instantiation would resolve to a fixed type, not the bound type parameter.
       const unused = findUnusedAnchors(schema, anchors);
       if (unused.length > 0) {
         console.warn(
@@ -232,7 +183,7 @@ export const classifyGenerics = (doc: OpenAPIV3.Document): GenericsClassificatio
       continue;
     }
 
-    // If it looks like an instantiation but doesn't parse cleanly, warn (mirrors prior behaviour).
+    // Looks like an instantiation but doesn't parse cleanly — warn instead of silently dropping it.
     const dyn = schema as unknown as DynamicSchema;
     if (dyn.allOf?.length === 1 && dyn.$defs && '$ref' in dyn.allOf[0]) {
       const refName = extractRefName((dyn.allOf[0] as OpenAPIV3.ReferenceObject).$ref);

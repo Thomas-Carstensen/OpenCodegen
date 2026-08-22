@@ -4,27 +4,16 @@ import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../../par
 import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import {SUCCESS_CODES} from '../../operations.js';
 
-/**
- * Primitives and TS built-in generics that are never imported from the generated
- * `types.ts`. Module-level: `extractImportedTypes` runs once per response/body/param
- * type per operation (and recursively per generic type parameter), so rebuilding this
- * set per call was pure waste.
- */
+/** Primitives and TS built-in generics never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
 const NEVER_IMPORTED_TYPES = new Set([
   'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob',
-  // Built-in TS utility types — never imported from generated types
   'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
 ]);
 
 const CONTENT_TYPE_JSON = 'application/json';
 const CONTENT_TYPE_OCTET_STREAM = 'application/octet-stream';
 
-/**
- * Resolve an instantiation (named or inline) to a TypeScript type string like
- * "Template<X, Y>". Each binding is recursively converted: refs go through
- * getTypeFromSchema (which handles named instantiations and primitive types),
- * inline shapes are recursed into directly.
- */
+/** Resolves an instantiation (named or inline) to a TypeScript type string like "Template<X, Y>", recursing each binding through `getTypeFromSchema`. */
 export const resolveInstantiation = (
   template: string,
   typeParams: import('../../generics.js').TypeParamBinding[],
@@ -40,13 +29,7 @@ export const resolveInstantiation = (
   return `${template}<${parts.join(', ')}>`;
 };
 
-/**
- * Get the TypeScript type for a schema, returning a type reference string.
- * Recognizes:
- *   - $refs to named schemas (resolved through concreteInstantiations if applicable)
- *   - inline allOf+$defs bindings (e.g. at operation response/parameter positions)
- *   - OAS 3.1 type arrays, primitives, arrays, objects with additionalProperties
- */
+/** The TypeScript type for a schema: $refs (incl. concrete instantiations), inline allOf+$defs bindings, OAS 3.1 type arrays, primitives, arrays, and additionalProperties objects. */
 export const getTypeFromSchema = (
   schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | undefined,
   config: CodegenConfig,
@@ -70,9 +53,7 @@ export const getTypeFromSchema = (
     return resolveInstantiation(inlineInst.template, inlineInst.typeParams, config, generics);
   }
 
-  // Tolerate `allOf: [{$ref}]` wrapping at use sites — same shape Microsoft.OpenApi
-  // emits inside $defs (see buildBinding in generics.ts). When the schema carries
-  // no other shape-defining fields, treat as a direct ref.
+  // Tolerate `allOf: [{$ref}]` wrapping at use sites (same shape Microsoft.OpenApi emits inside $defs, see buildBinding in generics.ts).
   const allOfWrap = (schema as {allOf?: unknown}).allOf;
   if (Array.isArray(allOfWrap) && allOfWrap.length === 1 && isRef(allOfWrap[0])) {
     const decorative = new Set([
@@ -89,7 +70,7 @@ export const getTypeFromSchema = (
 
   const schemaObj = schema as OpenAPIV3.SchemaObject;
 
-  // Handle OAS 3.1 type array (e.g. { type: ['string', 'null'] })
+  // OAS 3.1 type array (e.g. { type: ['string', 'null'] })
   if (Array.isArray((schemaObj as unknown as {type?: unknown}).type)) {
     const nonNullTypes = getNonNullTypes(schemaObj);
     if (nonNullTypes.length === 0) return 'null';
@@ -97,19 +78,16 @@ export const getTypeFromSchema = (
       const singleTypeSchema = {...schemaObj, type: nonNullTypes[0]} as unknown as OpenAPIV3.SchemaObject;
       return getTypeFromSchema(singleTypeSchema, config, generics);
     }
-    // Multi non-null types → union
     return nonNullTypes
       .map((t) => getTypeFromSchema({...schemaObj, type: t} as unknown as OpenAPIV3.SchemaObject, config, generics))
       .join(' | ');
   }
 
-  // Handle arrays
   if (schemaObj.type === 'array' && schemaObj.items) {
     const itemType = getTypeFromSchema(schemaObj.items, config, generics);
     return `${itemType}[]`;
   }
 
-  // Handle primitives
   switch (schemaObj.type) {
     case 'string':
       if (schemaObj.format === 'date' || schemaObj.format === 'date-time') {
@@ -135,7 +113,6 @@ export const getTypeFromSchema = (
             : getTypeFromSchema(additional, config, generics);
         return `Record<string, ${valueType}>`;
       }
-      // Inline object without ref or additionalProperties — fall back
       if (!schemaObj.properties) {
         return 'Record<string, unknown>';
       }
@@ -147,25 +124,21 @@ export const getTypeFromSchema = (
 };
 
 /**
- * Extract all named types that need to be imported from a type string.
- * Handles: plain names ("User"), array forms ("User[]"), and generic forms ("PagedResult<User>").
- * Ignores primitives and built-in types.
+ * Extracts all named types to import from a type string — plain names, array forms, generic forms — ignoring primitives and built-ins.
+ * This is the only place producing the generated file's import list; a new built-in generic used in signatures must be added to `NEVER_IMPORTED_TYPES` or it will be imported and fail to compile.
  */
 export const extractImportedTypes = (typeStr: string): string[] => {
   const found: string[] = [];
 
-  // Strip array suffixes
   const stripped = typeStr.replace(/\[\]/g, '');
 
-  // Match outer generic: Template<...> or plain name
   const genericMatch = stripped.match(/^([A-Za-z_$][A-Za-z0-9_$]*)<(.+)>$/);
   if (genericMatch) {
-    // Add the template name (e.g. "PagedResult")
     const outer = genericMatch[1];
     if (!NEVER_IMPORTED_TYPES.has(outer)) {
       found.push(outer);
     }
-    // Recursively extract type params — split on top-level commas only
+    // Split on top-level commas only, so nested generics' commas don't split params early.
     const params = splitTopLevelCommas(genericMatch[2]);
     for (const param of params) {
       found.push(...extractImportedTypes(param.trim()));
@@ -173,7 +146,6 @@ export const extractImportedTypes = (typeStr: string): string[] => {
     return found;
   }
 
-  // Plain name
   if (!NEVER_IMPORTED_TYPES.has(stripped) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(stripped)) {
     found.push(stripped);
   }
@@ -181,9 +153,7 @@ export const extractImportedTypes = (typeStr: string): string[] => {
   return found;
 };
 
-/**
- * Split a comma-separated string at the top level (not inside angle brackets).
- */
+/** Splits a comma-separated string at the top level (not inside angle brackets). */
 export const splitTopLevelCommas = (str: string): string[] => {
   const parts: string[] = [];
   let depth = 0;
@@ -208,11 +178,7 @@ export const splitTopLevelCommas = (str: string): string[] => {
   return parts;
 };
 
-/**
- * Get error response type from a response object. A `$ref`'d error response (internal
- * `#/components/...` only, per this project's ref-resolution contract) is resolved
- * before inspecting its content — never skipped.
- */
+/** The error response type from a response object; a `$ref`'d response is always resolved before inspecting its content. */
 export const getErrorResponseType = (
   response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
   config: CodegenConfig,
@@ -232,11 +198,7 @@ export const getErrorResponseType = (
   return null;
 };
 
-/**
- * Get the response type for an operation. A `$ref`'d success response is resolved
- * before inspecting its content — never skipped (a skipped response silently degrades
- * the method's return type to `void`).
- */
+/** The response type for an operation. A `$ref`'d success response is always resolved — skipping one would silently degrade the return type to `void`. */
 export const getResponseType = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   config: CodegenConfig,
@@ -245,7 +207,6 @@ export const getResponseType = (
 ): string => {
   if (!responses) return 'void';
 
-  // Look for success responses (2xx) — shared list, see codegen/operations.ts
   for (const code of SUCCESS_CODES) {
     const rawResponse = responses[code];
     if (!rawResponse) continue;
@@ -254,18 +215,15 @@ export const getResponseType = (
     const content = responseObj.content;
 
     if (!content) {
-      // No content (e.g., 204 No Content)
       if (code === '204') return 'void';
       continue;
     }
 
-    // Prefer application/json
     const jsonContent = content[CONTENT_TYPE_JSON];
     if (jsonContent?.schema) {
       return getTypeFromSchema(jsonContent.schema, config, generics);
     }
 
-    // Binary response
     if (content[CONTENT_TYPE_OCTET_STREAM] !== undefined) {
       return 'Blob';
     }
@@ -274,13 +232,7 @@ export const getResponseType = (
   return 'void';
 };
 
-/**
- * Get the request body type for an operation.
- * Returns null if there is no recognized request body.
- *
- * `requestBody` is always pre-resolved by the shared `walkOperations` (internal `$ref`
- * request bodies are resolved there) — this never sees a `ReferenceObject`.
- */
+/** The request body type for an operation, or null if none. `requestBody` is always pre-resolved by `walkOperations`, so this never sees a `ReferenceObject`. */
 export const getRequestBodyType = (
   requestBody: OpenAPIV3.RequestBodyObject | undefined,
   config: CodegenConfig,
@@ -293,7 +245,6 @@ export const getRequestBodyType = (
 
   if (!content) return null;
 
-  // Prefer application/json
   const jsonContent = content[CONTENT_TYPE_JSON];
   if (jsonContent?.schema) {
     return getTypeFromSchema(jsonContent.schema, config, generics);

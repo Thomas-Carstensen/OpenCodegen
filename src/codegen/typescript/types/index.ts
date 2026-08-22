@@ -4,7 +4,7 @@ import {isRef, extractRefName} from '../../../parser/resolver.js';
 import {classifyGenerics} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {formatJsDoc} from './identifiers.js';
-import {generateEnum, type InlineEnum} from './enums.js';
+import {generateEnum} from './enums.js';
 import {collectDiscriminatorLiterals} from './discriminator.js';
 import {
   schemaToTypeString,
@@ -22,16 +22,13 @@ import {
 export type {GenerationContext, PropertyOptions};
 export {schemaToTypeString, generateProperty, generateProperties, generatePropertiesInline};
 
-/**
- * Generate a generic interface with type parameters from a template schema.
- * Called when the schema is classified as a generic template (has $defs with $dynamicAnchor).
- */
+/** Generates a generic interface with type parameters, for a schema classified as a generic template. */
 const generateGenericTemplate = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: GenerationContext,
 ): string => {
-  // Collect anchor names in $defs declaration order (only anchor-only entries, no $ref)
+  // Anchor-only $defs entries (no $ref) are the template's type parameters, in declaration order.
   const dynSchema = schema as unknown as {$defs?: Record<string, {$dynamicAnchor?: string}>};
   const anchors = Object.entries(dynSchema.$defs ?? {})
     .filter(([key, entry]) => entry.$dynamicAnchor === key)
@@ -54,16 +51,12 @@ const generateGenericTemplate = (
   return lines.join('\n');
 };
 
-/**
- * Generate interface for allOf schema (inheritance pattern).
- * Uses "extends" for single $ref, intersection for multiple.
- */
+/** Generates an interface for an allOf schema — "extends" for a single $ref, intersection for multiple. */
 export const generateAllOfInterface = (
   name: string,
   allOf: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[],
   ctx: GenerationContext,
 ): string => {
-  // Separate refs from inline schemas
   const refs: string[] = [];
   const inlineSchemas: OpenAPIV3.SchemaObject[] = [];
 
@@ -76,16 +69,14 @@ export const generateAllOfInterface = (
     }
   }
 
-  // Single ref + inline properties = interface extends (common C# inheritance pattern)
+  // Single ref + inline properties: emit "interface extends" (a common .NET-backend inheritance shape).
   if (refs.length === 1 && inlineSchemas.length <= 1) {
     const baseType = refs[0];
     const inlineSchema = inlineSchemas[0];
 
-    // Merge properties from inline schema
     const properties = inlineSchema?.properties ?? {};
 
     if (Object.keys(properties).length === 0) {
-      // No additional properties, just extend
       return `export interface ${name} extends ${baseType} {}`;
     }
 
@@ -98,7 +89,6 @@ export const generateAllOfInterface = (
     return lines.join('\n');
   }
 
-  // Multiple refs or complex case - use intersection type
   if (refs.length > 1) {
     console.warn(`Warning: ${name} uses multiple $refs in allOf, using intersection type`);
   }
@@ -107,20 +97,16 @@ export const generateAllOfInterface = (
   return `export type ${name} = ${intersectionType};`;
 };
 
-/**
- * Generate a single interface from a schema.
- */
+/** Generates a single interface from a schema. */
 export const generateInterface = (
   name: string,
   schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
   ctx: GenerationContext,
 ): string => {
-  // Handle generic templates — emit as interface Foo<T, ...>
   if (ctx.genericTemplates.has(name) && !isRef(schema)) {
     return generateGenericTemplate(name, schema as OpenAPIV3.SchemaObject, ctx);
   }
 
-  // Handle $ref - just re-export the referenced type
   if (isRef(schema)) {
     const refType = schemaToTypeString(schema, ctx);
     return `export type ${name} = ${refType};`;
@@ -129,7 +115,6 @@ export const generateInterface = (
   const schemaObj = schema as OpenAPIV3.SchemaObject;
   const description = schemaObj.description;
 
-  // Handle enum at top level
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
     const jsDoc = formatJsDoc(description);
     const values = schemaObj.enum as (string | number | null)[];
@@ -137,13 +122,11 @@ export const generateInterface = (
     return `${jsDoc}${generateEnum(name, values, ctx.config, varNames)}`;
   }
 
-  // Handle allOf (inheritance)
   if (schemaObj.allOf) {
     const jsDoc = formatJsDoc(description);
     return `${jsDoc}${generateAllOfInterface(name, schemaObj.allOf, ctx)}`;
   }
 
-  // Handle oneOf/anyOf (union types)
   if (schemaObj.oneOf) {
     const jsDoc = formatJsDoc(description);
     const unionType = handleUnionType(schemaObj.oneOf, ctx);
@@ -155,7 +138,7 @@ export const generateInterface = (
     return `${jsDoc}export type ${name} = ${unionType};`;
   }
 
-  // Handle non-object types at top level
+  // Top-level primitive/array alias
   if (schemaObj.type !== 'object' && !schemaObj.properties) {
     const jsDoc = formatJsDoc(description);
     const typeStr = schemaToTypeString(schemaObj, ctx, name);
@@ -165,20 +148,18 @@ export const generateInterface = (
   const hasProperties = schemaObj.properties && Object.keys(schemaObj.properties).length > 0;
   const hasAdditionalProps = schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false;
 
-  // Pure dictionary - no fixed properties, just additionalProperties
+  // Pure dictionary — no fixed properties.
   if (!hasProperties && hasAdditionalProps) {
     const jsDoc = formatJsDoc(description);
     const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
     return `${jsDoc}export type ${name} = Record<string, ${valueType}>;`;
   }
 
-  // Empty object without properties
   if (!hasProperties) {
     const jsDoc = formatJsDoc(description);
     return `${jsDoc}export interface ${name} {}`;
   }
 
-  // Object with fixed properties
   const jsDoc = formatJsDoc(description);
   const props = generateProperties(schemaObj, ctx, name);
   const lines: string[] = [`${jsDoc}export interface ${name} {`];
@@ -187,14 +168,12 @@ export const generateInterface = (
     lines.push(`  ${prop};`);
   }
 
-  // Handle additionalProperties with fixed properties
   if (hasAdditionalProps) {
     const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
     if (valueType === 'unknown') {
-      // additionalProperties: true - add index signature
       lines.push(`  [key: string]: unknown;`);
     } else {
-      // Typed additionalProperties - can't use interface, fall back to type
+      // Typed additionalProperties can't be expressed as an interface — fall back to a type intersection.
       console.warn(`Warning: ${name} has mixed properties with typed additionalProperties, using intersection type`);
       const propsBlock = props.map((p) => `  ${p};`).join('\n');
       return `${jsDoc}export type ${name} = {\n${propsBlock}\n} & Record<string, ${valueType}>;`;
@@ -205,13 +184,7 @@ export const generateInterface = (
   return lines.join('\n');
 };
 
-/**
- * Generate all TypeScript types from an OpenAPI document.
- *
- * @param classification - Pre-computed generics classification. If omitted, classifyGenerics
- *   is called internally — pass the cached result when generateTypes is part of a larger
- *   pipeline that already classified the doc.
- */
+/** Generates all TypeScript types from an OpenAPI document. Pass a pre-computed `classification` when part of a larger pipeline that already ran `classifyGenerics` — it has console.warn side effects, so avoid calling it twice. */
 export const generateTypes = (
   doc: OpenAPIV3.Document,
   config: Partial<CodegenConfig>,
@@ -224,7 +197,6 @@ export const generateTypes = (
 
   const fullConfig = applyCodegenDefaults(config);
 
-  // Collect discriminator literals before generating interfaces
   const discriminatorLiterals = collectDiscriminatorLiterals(schemas);
 
   const {genericTemplates, concreteInstantiations, templateAnchors} = classification ?? classifyGenerics(doc);
@@ -240,11 +212,10 @@ export const generateTypes = (
     templateAnchors,
   };
 
-  // First pass: generate all interfaces (this collects inline enums)
+  // Generating interfaces here also collects inline enums as a side effect (consumed below).
   const interfaces: string[] = [];
   for (const [name, schema] of Object.entries(schemas)) {
-    // Concrete instantiations are not emitted as top-level types — they're substituted
-    // inline in client method signatures as generic forms (e.g. PagedResult<User>).
+    // Concrete instantiations aren't emitted as top-level types — they're substituted inline (e.g. PagedResult<User>).
     if (ctx.concreteInstantiations.has(name)) continue;
     interfaces.push(generateInterface(name, schema, ctx));
   }
@@ -255,13 +226,11 @@ export const generateTypes = (
   parts.push('// Generated by OpenCodegen - do not edit manually');
   parts.push('');
 
-  // Add dayjs import if used
   if (ctx.usesDayjs) {
     parts.push("import type { Dayjs } from 'dayjs';");
     parts.push('');
   }
 
-  // Add inline enums
   if (ctx.inlineEnums.length > 0) {
     parts.push('// Inline enums');
     for (const {name, values, varNames} of ctx.inlineEnums) {
@@ -270,7 +239,6 @@ export const generateTypes = (
     }
   }
 
-  // Add interfaces
   parts.push('// Schemas');
   for (const iface of interfaces) {
     parts.push(iface);
