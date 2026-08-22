@@ -3,6 +3,7 @@ import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {generateCode, writeGeneratedFiles} from '../../codegen/index.js';
 import {loadConfig} from '../../config/loader.js';
+import {applyCSharpCodegenDefaults, resolveLanguage} from '../../config/schema.js';
 import {getSpecSummary, parseOpenApiSpec} from '../../parser/index.js';
 import {startSpinner} from '../spinner.js';
 
@@ -62,8 +63,17 @@ export const generate = async (options: GenerateOptions): Promise<void> => {
     console.log(chalk.yellow('Configuration:'));
     console.log(`  Source: ${chalk.cyan(config.source)}`);
     console.log(`  Target: ${chalk.cyan(config.target)}`);
-    console.log(`  Date type: ${chalk.cyan(config.codegen.dateType)}`);
-    console.log(`  Enum type: ${chalk.cyan(config.codegen.enumType)}`);
+    console.log(`  Language: ${chalk.cyan(resolveLanguage(config))}`);
+    if (config.language === 'csharp') {
+      // Defaults come from applyCSharpCodegenDefaults, never inlined here — a second
+      // copy of a default silently goes stale when the real one changes.
+      const csharp = applyCSharpCodegenDefaults(config.codegen);
+      console.log(`  Namespace: ${chalk.cyan(csharp.namespace)}`);
+      console.log(`  Object style: ${chalk.cyan(csharp.objectStyle)}`);
+    } else {
+      console.log(`  Date type: ${chalk.cyan(config.codegen.dateType)}`);
+      console.log(`  Enum type: ${chalk.cyan(config.codegen.enumType)}`);
+    }
     console.log();
   }
 

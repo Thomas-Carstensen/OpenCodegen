@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName} from '../../parser/resolver.js';
+import {isRef, extractRefName} from '../../../parser/resolver.js';
 
 /**
  * Discriminator literal info - maps schema to its discriminator property and literal value.

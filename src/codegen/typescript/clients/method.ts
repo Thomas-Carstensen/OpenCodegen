@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../config/schema.js';
+import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, formatPropertyName} from '../types.js';
-import type {GenericsClassification} from '../generics.js';
+import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
 import {toSafeVarName, type ParsedOperation} from './operations.js';

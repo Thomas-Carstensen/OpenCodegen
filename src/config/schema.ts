@@ -14,8 +14,21 @@
  *   },
  * });
  * ```
+ *
+ * The config is a discriminated union on `language`. Omitting `language` means
+ * TypeScript, so configs written before the C# target existed are unchanged.
  */
-export interface OpenCodegenConfig {
+export type OpenCodegenConfig = TypeScriptConfig | CSharpConfig;
+
+/**
+ * Target language for generated output.
+ *
+ * - `'typescript'` - TypeScript client (`types.ts`, `base.ts`, `<tag>-client.ts`)
+ * - `'csharp'` - C# client (`Types.cs`, `BaseClient.cs`, `{Tag}Client.cs`)
+ */
+export type TargetLanguage = 'typescript' | 'csharp';
+
+interface ConfigBase {
   /**
    * Path to the OpenAPI specification file.
    * Supports JSON and YAML formats.
@@ -33,11 +46,98 @@ export interface OpenCodegenConfig {
    * @example './generated'
    */
   target: string;
+}
+
+/**
+ * Configuration for the TypeScript target (the default when `language` is omitted).
+ */
+export interface TypeScriptConfig extends ConfigBase {
+  /**
+   * Target language. Omit or set to `'typescript'` for TypeScript output.
+   *
+   * @default 'typescript'
+   */
+  language?: 'typescript';
 
   /**
    * Code generation options that affect the generated TypeScript output.
    */
   codegen: CodegenConfig;
+}
+
+/**
+ * Configuration for the C# target.
+ *
+ * Generated code targets net8.0 (C# 12) with nullable reference types enabled,
+ * uses `System.Text.Json`, and depends only on the BCL - no NuGet packages.
+ */
+export interface CSharpConfig extends ConfigBase {
+  /** Target language. */
+  language: 'csharp';
+
+  /**
+   * Code generation options that affect the generated C# output.
+   */
+  codegen: CSharpCodegenConfig;
+}
+
+/**
+ * Resolve the target language of a config. Absent `language` means TypeScript.
+ */
+export const resolveLanguage = (config: OpenCodegenConfig): TargetLanguage => config.language ?? 'typescript';
+
+/**
+ * Code generation options for the C# target.
+ *
+ * Deliberately smaller than `CodegenConfig`: several TypeScript knobs have no C#
+ * counterpart. `int64Type` dissolves (C# `long` is a true 64-bit integer),
+ * `nullableType` dissolves (nullable reference types use `?`),
+ * `propertyNameStyle` dissolves (properties are always PascalCase, with
+ * `[JsonPropertyName]` when the wire name differs), `dateType` dissolves
+ * (`format: date-time` maps to `DateTimeOffset`, `format: date` to `DateOnly`),
+ * `enumType` dissolves (always a real C# `enum`), and `methodNameStyle`
+ * dissolves (operationId with path-segment fallback is the only naming).
+ */
+export interface CSharpCodegenConfig {
+  /**
+   * Namespace declared by every generated file. Required - there is no sensible
+   * default, and a wrong guess produces code that compiles but doesn't resolve
+   * from the consumer's own namespace.
+   *
+   * @example 'Contoso.Api.Client'
+   */
+  namespace: string;
+
+  /**
+   * Whether generated DTOs are classes or records.
+   *
+   * Records are emitted property-style (`{ get; init; }` bodies), never positional,
+   * so the two styles differ only in the declaration keyword and record's
+   * value-equality semantics.
+   *
+   * @default 'class'
+   */
+  objectStyle?: 'class' | 'record';
+
+  /**
+   * Property setter style on generated DTOs.
+   *
+   * - `'init'` - `{ get; init; }` (immutable after construction)
+   * - `'set'` - `{ get; set; }` (mutable)
+   *
+   * @default 'init'
+   */
+  setterStyle?: 'init' | 'set';
+
+  /**
+   * Suffix for generated client class names.
+   *
+   * - `'Client'` - `PetsClient`, `StoreClient`
+   * - `'Api'` - `PetsApi`, `StoreApi`
+   *
+   * @default 'Client'
+   */
+  clientSuffix?: 'Client' | 'Api';
 }
 
 export interface CodegenConfig {
@@ -156,4 +256,15 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<C
   methodNameStyle: config.methodNameStyle ?? 'operationId',
   clientSuffix: config.clientSuffix ?? 'Client',
   int64Type: config.int64Type ?? 'number',
+});
+
+/**
+ * Fill in defaults for any unset C# codegen options. Same single-source-of-truth
+ * role as `applyCodegenDefaults`, for the C# arm of the config union.
+ */
+export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): Required<CSharpCodegenConfig> => ({
+  namespace: config.namespace,
+  objectStyle: config.objectStyle ?? 'class',
+  setterStyle: config.setterStyle ?? 'init',
+  clientSuffix: config.clientSuffix ?? 'Client',
 });

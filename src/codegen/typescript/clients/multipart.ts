@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../config/schema.js';
-import {isRef, extractRefName} from '../../parser/resolver.js';
-import type {GenericsClassification} from '../generics.js';
+import type {CodegenConfig} from '../../../config/schema.js';
+import {resolveIfRef} from '../../../parser/resolver.js';
+import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
 const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
@@ -10,18 +10,23 @@ const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
  * Parse a multipart/form-data schema into an inline TypeScript object type.
  * Throws a codegen-time error if any property resolves to a nested object.
  * Returns null if there is no multipart/form-data content.
+ *
+ * `requestBody` is always pre-resolved by the shared `walkOperations` (internal `$ref`
+ * request bodies are resolved there) — this never sees a `ReferenceObject`. Every
+ * *schema*-level `$ref` below (the body schema itself, a property, an array's items)
+ * goes through `resolveIfRef`, so an unresolvable ref surfaces `resolveRef`'s own error
+ * rather than silently degrading to `unknown`.
  */
 export const getMultipartBodyType = (
-  requestBody: OpenAPIV3.RequestBodyObject | OpenAPIV3.ReferenceObject | undefined,
+  requestBody: OpenAPIV3.RequestBodyObject | undefined,
   operationId: string,
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
 ): string | null => {
-  if (!requestBody || isRef(requestBody)) return null;
+  if (!requestBody) return null;
 
-  const bodyObj = requestBody as OpenAPIV3.RequestBodyObject;
-  const content = bodyObj.content;
+  const content = requestBody.content;
 
   if (!content) return null;
 
@@ -31,18 +36,7 @@ export const getMultipartBodyType = (
   const schema = multipartContent.schema;
   if (!schema) return '{ [key: string]: unknown }';
 
-  // Resolve $ref if needed
-  let resolvedSchema: OpenAPIV3.SchemaObject;
-  if (isRef(schema)) {
-    const refName = extractRefName((schema as OpenAPIV3.ReferenceObject).$ref);
-    const componentSchema = doc.components?.schemas?.[refName ?? ''];
-    if (!componentSchema || isRef(componentSchema)) {
-      return '{ [key: string]: unknown }';
-    }
-    resolvedSchema = componentSchema as OpenAPIV3.SchemaObject;
-  } else {
-    resolvedSchema = schema as OpenAPIV3.SchemaObject;
-  }
+  const resolvedSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, schema);
 
   if (!resolvedSchema.properties) {
     return '{ [key: string]: unknown }';
@@ -52,21 +46,7 @@ export const getMultipartBodyType = (
   const propParts: string[] = [];
 
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
-    // Resolve $ref for property
-    let resolvedPropSchema: OpenAPIV3.SchemaObject;
-    if (isRef(propSchema)) {
-      const refName = extractRefName((propSchema as OpenAPIV3.ReferenceObject).$ref);
-      const componentSchema = doc.components?.schemas?.[refName ?? ''];
-      if (!componentSchema || isRef(componentSchema)) {
-        // Unknown ref — treat as unknown
-        const opt = required.has(propName) ? '' : '?';
-        propParts.push(`${propName}${opt}: unknown`);
-        continue;
-      }
-      resolvedPropSchema = componentSchema as OpenAPIV3.SchemaObject;
-    } else {
-      resolvedPropSchema = propSchema as OpenAPIV3.SchemaObject;
-    }
+    const resolvedPropSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, propSchema);
 
     // Detect nested objects (non-binary, non-Date objects with properties)
     if (
@@ -90,19 +70,7 @@ export const getMultipartBodyType = (
 
     // Handle array items — check each item for nested objects
     if (resolvedPropSchema.type === 'array' && resolvedPropSchema.items) {
-      const items = resolvedPropSchema.items;
-      let resolvedItems: OpenAPIV3.SchemaObject;
-      if (isRef(items)) {
-        const refName = extractRefName((items as OpenAPIV3.ReferenceObject).$ref);
-        const componentSchema = doc.components?.schemas?.[refName ?? ''];
-        if (!componentSchema || isRef(componentSchema)) {
-          resolvedItems = {} as OpenAPIV3.SchemaObject;
-        } else {
-          resolvedItems = componentSchema as OpenAPIV3.SchemaObject;
-        }
-      } else {
-        resolvedItems = items as OpenAPIV3.SchemaObject;
-      }
+      const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, resolvedPropSchema.items);
 
       if (resolvedItems.type === 'object' && resolvedItems.format !== 'binary' && resolvedItems.properties) {
         throw new Error(

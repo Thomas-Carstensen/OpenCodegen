@@ -18,6 +18,14 @@ Thumbs.db
 .claude/
 CLAUDE.md
 
+# Local-only artifacts (never shared or git-tracked)
+.local/
+
 # Logs
 *.log
 npm-debug.log*
+
+# C# smoke test fixture (dotnet build artifacts + code generated at test time)
+tests/smoke/csharp-fixture/bin/
+tests/smoke/csharp-fixture/obj/
+tests/smoke/csharp-fixture/generated/

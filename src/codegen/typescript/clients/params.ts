@@ -1,7 +1,8 @@
+import {getNonNullTypes} from '../../../parser/resolver.js';
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../config/schema.js';
+import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase} from '../types.js';
-import type {GenericsClassification} from '../generics.js';
+import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
 /**
@@ -32,8 +33,11 @@ export const generateParamsType = (
  */
 export const getQueryArrayJoin = (param: OpenAPIV3.ParameterObject): string | null => {
   const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
-  const isArray = schema?.type === 'array';
-  if (!isArray) return null;
+  // `getNonNullTypes`, not `schema.type === 'array'`: OAS 3.1 writes a nullable array as
+  // `type: ['array', 'null']`, and the bare comparison missed it — the param fell through
+  // to the scalar path, silently dropping its declared `style` (and skipping the
+  // `deepObject` rejection) instead of pre-joining with the right separator.
+  if (!schema || !getNonNullTypes(schema).includes('array')) return null;
 
   // OAS defaults: style=form, explode=true
   const style = (param as unknown as {style?: string}).style ?? 'form';

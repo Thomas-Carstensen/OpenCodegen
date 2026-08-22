@@ -1,4 +1,4 @@
-import type {CodegenConfig} from '../config/schema.js';
+import type {CodegenConfig} from '../../config/schema.js';
 
 /**
  * Options for generating the base client file.

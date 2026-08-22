@@ -1,8 +1,10 @@
 # OpenCodegen
 
-Generate typed TypeScript API clients from OpenAPI 3.0 / 3.1 specifications.
+Generate typed API clients — TypeScript or C# — from OpenAPI 3.0 / 3.1 specifications.
 
-OpenCodegen is **opinionated**. The output is a single fixed shape — interface per schema, class per OpenAPI tag inheriting from a shared `BaseClient`, native `fetch`, no barrel `index.ts`, `constObject` enums by default. The config options listed below are the only knobs. If you need a different layout (Axios, hooks, alternate enum styles, split request/response types), this isn't the tool.
+OpenCodegen is **opinionated**. Each target language has a single fixed output shape and a small, closed set of config knobs — not a template engine. If you need a different layout (Axios, hooks, alternate enum styles, split request/response types, a `.csproj` emitted for you), this isn't the tool.
+
+This README covers the TypeScript target first (the original, larger feature set), then the [C# target](#c-target) as its own section.
 
 ## Install
 
@@ -243,6 +245,130 @@ These cases are detected and rejected with a descriptive error rather than silen
 These are deliberate scope cuts at this stage — file an issue if one is blocking real work.
 
 **`readOnly` / `writeOnly` are currently treated as informational only.** The same generated type is used for both request and response bodies, so server-generated fields like `id` or `createdAt` (commonly marked `readOnly`) appear on request types as well. Pass them as `undefined` on create requests, or use `Omit<T, 'id'>` at the call site.
+
+## C# target
+
+Set `language: 'csharp'` to generate a C# client instead of TypeScript. It's a separate, smaller output shape with its own config surface — everything above this section (method signatures, auth headers, `requestOptions`, `ApiConfig`) is TypeScript-only and doesn't apply here.
+
+### Quick start
+
+```ts
+import { defineConfig } from 'opencodegen';
+
+export default defineConfig({
+  source: 'https://api.example.com/openapi.json',
+  target: './Generated',
+  language: 'csharp',
+  codegen: {
+    namespace: 'Contoso.Api.Client',
+  },
+});
+```
+
+```bash
+npx opencodegen
+```
+
+### The net8.0 / System.Text.Json / BCL-only contract
+
+Generated code targets **net8.0 (C# 12)** with nullable reference types enabled, serializes with **`System.Text.Json`**, and depends on **nothing beyond the BCL** — no NuGet package is required to compile or run it. OpenCodegen does not emit a `.csproj`; drop the generated files into your own project (any project that targets net8.0 or later will do).
+
+### Generated output
+
+```
+Generated/
+├── Types.cs          # every DTO, enum, enum JSON converter, and generic template
+├── BaseClient.cs      # BaseClient, ApiException / ApiException<TError>, FileResponse
+├── PetsClient.cs       # PetsClient : BaseClient
+└── StoreClient.cs       # StoreClient : BaseClient
+```
+
+### Using the generated client
+
+There is no `baseUrl` constructor parameter. The generated `BaseClient` takes an `HttpClient` you own — set `HttpClient.BaseAddress` yourself, per the standard .NET typed-client pattern:
+
+```csharp
+using var http = new HttpClient { BaseAddress = new Uri("https://api.example.com") };
+var pets = new PetsClient(http);
+
+try
+{
+    var pet = await pets.GetPetAsync(123);
+}
+catch (ApiException<ApiError> ex)
+{
+    // ex.Body is typed when every declared 4xx/5xx/default response shares one schema
+    Console.WriteLine($"{ex.StatusCode}: {ex.Body?.Message}");
+}
+catch (ApiException ex)
+{
+    // mixed error schemas land here instead — ex.ReadBodyAs<T>() for a best-effort parse
+    Console.WriteLine($"{ex.StatusCode}: {ex.ResponseBody}");
+}
+```
+
+#### With `IHttpClientFactory` (recommended for real apps)
+
+Register each generated client as a typed client in `Program.cs` — this is what the constructor shape (`HttpClient` in, no `baseUrl`) is designed for:
+
+```csharp
+builder.Services.AddHttpClient<PetsClient>(client =>
+{
+    client.BaseAddress = new Uri("https://api.example.com");
+});
+
+builder.Services.AddHttpClient<StoreClient>(client =>
+{
+    client.BaseAddress = new Uri("https://api.example.com");
+});
+```
+
+Then inject `PetsClient`/`StoreClient` directly wherever you need them. Auth, retries, and header injection are `DelegatingHandler`s wired onto the same typed-client registration (`.AddHttpMessageHandler<...>()`) — the generated client deliberately doesn't reinvent that seam.
+
+#### Binary responses
+
+An operation with a binary response (`image/*`, `application/pdf`, `application/octet-stream`, ...) returns `FileResponse` — dispose it once you're done reading `Stream`:
+
+```csharp
+using var photo = await pets.DownloadPetPhotoAsync(123);
+await using var file = File.Create("photo.jpg");
+await photo.Stream.CopyToAsync(file);
+```
+
+### Config options
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `source` | `string` | required | Path or URL to OpenAPI spec (JSON or YAML) |
+| `target` | `string` | required | Output directory |
+| `language` | `'csharp'` | — | Selects the C# target (required — omitting it means TypeScript) |
+| `codegen.namespace` | `string` | required | Namespace declared by every generated file |
+| `codegen.objectStyle` | `'class' \| 'record'` | `'class'` | DTOs as classes or records (always property-style — never positional) |
+| `codegen.setterStyle` | `'init' \| 'set'` | `'init'` | Property accessor: immutable (`init`) or mutable (`set`) |
+| `codegen.clientSuffix` | `'Client' \| 'Api'` | `'Client'` | Suffix on generated class names |
+
+Several TypeScript knobs don't exist here because C# already has one exact answer: `int64Type` (C# `long` is a true 64-bit integer), `nullableType` (nullable reference types are the only representation), `propertyNameStyle` (always PascalCase, with `[JsonPropertyName]` when the wire name differs), `dateType` (`date-time` → `DateTimeOffset`, `date` → `DateOnly`), and `enumType` (always a real C# `enum`).
+
+### Features
+
+- `oneOf`/`anyOf` + `discriminator` → native System.Text.Json polymorphism (`[JsonPolymorphic]`/`[JsonDerivedType]`) — pattern-match with `pet is Cat`
+- The ASP.NET nullable-wrapper shape (`oneOf: [{type: "null"}, {$ref: X}]`) unwraps to `X?`, not a union
+- `$dynamicRef`/`$dynamicAnchor` generics → real C# generic types (`PagedResult<T>`)
+- Integer enums honor `x-enum-varnames`; string enums get a generated `JsonConverter` so non-identifier wire values (`"in-progress"`, `"n/a"`) still round-trip
+- Binary requests/responses (`Stream` / `FileResponse`), multipart uploads (nested objects rejected — same reasoning as the TS `FormData` limitation)
+- `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas
+- Inline object schemas with no name in `components.schemas` are synthesized into their own type (`Asset.data` → `AssetData`) rather than rejected
+
+### C# limitations
+
+Rejected with a named error, not silently dropped or under-typed — **stricter than the TypeScript target's handling of the same shapes today**, which is a known, intentional asymmetry (fixing the TS side is a separate, unscheduled item):
+
+- **Undiscriminated `oneOf`/`anyOf`** (no `discriminator`, more than one branch) — C# has no union type and OpenCodegen doesn't generate a union-wrapper. Add a `discriminator` or restructure the schema.
+- **`deepObject` query style**, **nested objects inside a multipart field**, **`application/x-www-form-urlencoded` bodies**, **`text/event-stream` responses** — same cuts as the TS target makes (or a new C#-only guard for the same shape).
+- **A top-level schema with no object/enum/`allOf`/discriminated shape** (a bare primitive/array alias, or a bare `$ref`, directly in `components.schemas`) — C# has no type-alias equivalent. Give it a home as a property of a named object instead.
+- A synthesized inline-type name that collides with an existing schema or another synthesized name.
+
+Also inherited from the base parser: external file `$ref` / URL `$ref` are unsupported, and Swagger 2.0 is rejected with a conversion hint — same as the TypeScript target.
 
 ## License
 

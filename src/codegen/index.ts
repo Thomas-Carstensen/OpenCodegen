@@ -2,15 +2,17 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCodegenDefaults, type OpenCodegenConfig} from '../config/schema.js';
-import {generateBase} from './base.js';
-import {generateClients, collectErrorTypes} from './clients.js';
-import {generateTypes} from './types.js';
+import {applyCodegenDefaults, type OpenCodegenConfig, type TypeScriptConfig} from '../config/schema.js';
+import {generateBase} from './typescript/base.js';
+import {generateClients, collectErrorTypes} from './typescript/clients.js';
+import {generateTypes} from './typescript/types.js';
 import {classifyGenerics} from './generics.js';
+import {generateCsharpCode} from './csharp/index.js';
 
-export {generateTypes} from './types.js';
-export {generateBase} from './base.js';
-export {generateClients} from './clients.js';
+export {generateTypes} from './typescript/types.js';
+export {generateBase} from './typescript/base.js';
+export {generateClients} from './typescript/clients.js';
+export {generateCsharpCode} from './csharp/index.js';
 
 /**
  * Map of filename to generated content.
@@ -20,8 +22,22 @@ export type GeneratedFiles = Map<string, string>;
 /**
  * Generate all code files from an OpenAPI document.
  * Returns a map of filename to content.
+ *
+ * This is the single language-dispatch point - nothing upstream of here knows
+ * about target languages, and nothing downstream handles more than one.
  */
 export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles => {
+  if (config.language === 'csharp') {
+    return generateCsharpCode(doc, config.codegen);
+  }
+
+  return generateTypeScriptCode(doc, config);
+};
+
+/**
+ * Generate the TypeScript client files (types.ts, base.ts, one <tag>-client.ts per tag).
+ */
+const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfig): GeneratedFiles => {
   const files: GeneratedFiles = new Map();
   const fullConfig = applyCodegenDefaults(config.codegen);
 
@@ -30,7 +46,7 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
 
   const errorTypes = collectErrorTypes(doc, fullConfig, classification);
 
-  const typesContent = generateTypes(doc, config.codegen, classification);
+  const typesContent = generateTypes(doc, fullConfig, classification);
   files.set('types.ts', typesContent);
 
   const baseContent = generateBase({config: fullConfig, errorTypes});
@@ -71,16 +87,23 @@ const formatWithPrettier = async (filePath: string, content: string): Promise<st
 /**
  * Write generated files to the target directory.
  * Creates the directory if it doesn't exist.
- * Each file is formatted with Prettier before being written.
+ *
+ * TypeScript output is formatted with Prettier before being written. C# output
+ * is written verbatim - Prettier has no C# parser, so the C# emitters are
+ * responsible for producing already-formatted source.
  */
 export const writeGeneratedFiles = async (files: GeneratedFiles, targetDir: string): Promise<void> => {
   // Ensure target directory exists
   await mkdir(targetDir, {recursive: true});
 
-  // Write each file
-  for (const [filename, content] of files) {
-    const filePath = join(targetDir, filename);
-    const formatted = await formatWithPrettier(filePath, content);
-    await writeFile(filePath, formatted, 'utf-8');
-  }
+  // Files are independent (distinct filenames, no shared state), so format+write runs
+  // concurrently rather than serially — a spec with many tags emits one client file per
+  // tag, and each .ts file pays a Prettier config resolution plus a disk write.
+  await Promise.all(
+    Array.from(files, async ([filename, content]) => {
+      const filePath = join(targetDir, filename);
+      const output = filename.endsWith('.cs') ? content : await formatWithPrettier(filePath, content);
+      await writeFile(filePath, output, 'utf-8');
+    }),
+  );
 };

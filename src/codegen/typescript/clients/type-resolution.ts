@@ -1,7 +1,20 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../config/schema.js';
-import {isRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
-import {tryParseInstantiation, type GenericsClassification} from '../generics.js';
+import type {CodegenConfig} from '../../../config/schema.js';
+import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
+import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
+import {SUCCESS_CODES} from '../../operations.js';
+
+/**
+ * Primitives and TS built-in generics that are never imported from the generated
+ * `types.ts`. Module-level: `extractImportedTypes` runs once per response/body/param
+ * type per operation (and recursively per generic type parameter), so rebuilding this
+ * set per call was pure waste.
+ */
+const NEVER_IMPORTED_TYPES = new Set([
+  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob',
+  // Built-in TS utility types — never imported from generated types
+  'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
+]);
 
 const CONTENT_TYPE_JSON = 'application/json';
 const CONTENT_TYPE_OCTET_STREAM = 'application/octet-stream';
@@ -14,7 +27,7 @@ const CONTENT_TYPE_OCTET_STREAM = 'application/octet-stream';
  */
 export const resolveInstantiation = (
   template: string,
-  typeParams: import('../generics.js').TypeParamBinding[],
+  typeParams: import('../../generics.js').TypeParamBinding[],
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string => {
@@ -139,11 +152,6 @@ export const getTypeFromSchema = (
  * Ignores primitives and built-in types.
  */
 export const extractImportedTypes = (typeStr: string): string[] => {
-  const primitives = new Set([
-    'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob',
-    // Built-in TS utility types — never imported from generated types
-    'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
-  ]);
   const found: string[] = [];
 
   // Strip array suffixes
@@ -154,7 +162,7 @@ export const extractImportedTypes = (typeStr: string): string[] => {
   if (genericMatch) {
     // Add the template name (e.g. "PagedResult")
     const outer = genericMatch[1];
-    if (!primitives.has(outer)) {
+    if (!NEVER_IMPORTED_TYPES.has(outer)) {
       found.push(outer);
     }
     // Recursively extract type params — split on top-level commas only
@@ -166,7 +174,7 @@ export const extractImportedTypes = (typeStr: string): string[] => {
   }
 
   // Plain name
-  if (!primitives.has(stripped) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(stripped)) {
+  if (!NEVER_IMPORTED_TYPES.has(stripped) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(stripped)) {
     found.push(stripped);
   }
 
@@ -201,23 +209,17 @@ export const splitTopLevelCommas = (str: string): string[] => {
 };
 
 /**
- * Check if a status code is an error code (4xx or 5xx).
- */
-export const isErrorCode = (code: string): boolean => {
-  return code.startsWith('4') || code.startsWith('5') || code === 'default';
-};
-
-/**
- * Get error response type from a response object.
+ * Get error response type from a response object. A `$ref`'d error response (internal
+ * `#/components/...` only, per this project's ref-resolution contract) is resolved
+ * before inspecting its content — never skipped.
  */
 export const getErrorResponseType = (
   response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
   config: CodegenConfig,
   generics: GenericsClassification,
+  doc: OpenAPIV3.Document,
 ): string | null => {
-  if (isRef(response)) return null;
-
-  const responseObj = response as OpenAPIV3.ResponseObject;
+  const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, response);
   const content = responseObj.content;
 
   if (!content) return null;
@@ -231,25 +233,24 @@ export const getErrorResponseType = (
 };
 
 /**
- * Get the response type for an operation.
+ * Get the response type for an operation. A `$ref`'d success response is resolved
+ * before inspecting its content — never skipped (a skipped response silently degrades
+ * the method's return type to `void`).
  */
 export const getResponseType = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   config: CodegenConfig,
   generics: GenericsClassification,
+  doc: OpenAPIV3.Document,
 ): string => {
   if (!responses) return 'void';
 
-  // Look for success responses (2xx)
-  const successCodes = ['200', '201', '202', '203', '204'];
-  for (const code of successCodes) {
-    const response = responses[code];
-    if (!response) continue;
+  // Look for success responses (2xx) — shared list, see codegen/operations.ts
+  for (const code of SUCCESS_CODES) {
+    const rawResponse = responses[code];
+    if (!rawResponse) continue;
 
-    // Handle $ref to response
-    if (isRef(response)) continue; // Skip ref responses for now
-
-    const responseObj = response as OpenAPIV3.ResponseObject;
+    const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse);
     const content = responseObj.content;
 
     if (!content) {
@@ -276,18 +277,18 @@ export const getResponseType = (
 /**
  * Get the request body type for an operation.
  * Returns null if there is no recognized request body.
+ *
+ * `requestBody` is always pre-resolved by the shared `walkOperations` (internal `$ref`
+ * request bodies are resolved there) — this never sees a `ReferenceObject`.
  */
 export const getRequestBodyType = (
-  requestBody: OpenAPIV3.RequestBodyObject | OpenAPIV3.ReferenceObject | undefined,
+  requestBody: OpenAPIV3.RequestBodyObject | undefined,
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
   if (!requestBody) return null;
 
-  // Skip ref request bodies for now
-  if (isRef(requestBody)) return 'unknown';
-
-  const bodyObj = requestBody as OpenAPIV3.RequestBodyObject;
+  const bodyObj = requestBody;
   const content = bodyObj.content;
 
   if (!content) return null;

@@ -1,9 +1,10 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../config/schema.js';
-import {classifyGenerics, type GenericsClassification} from '../generics.js';
+import type {CodegenConfig} from '../../../config/schema.js';
+import {classifyGenerics, type GenericsClassification} from '../../generics.js';
 import {toPascalCase} from '../types.js';
-import {parseOperations, groupOperationsByTag, HTTP_METHODS, type ParsedOperation} from './operations.js';
-import {getTypeFromSchema, extractImportedTypes, getErrorResponseType, isErrorCode} from './type-resolution.js';
+import {isErrorCode, walkOperations} from '../../operations.js';
+import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
+import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
 import {generateMethod} from './method.js';
 
 /**
@@ -19,20 +20,16 @@ export const collectErrorTypes = (
   const resolvedGenerics = generics ?? classifyGenerics(doc);
   const errorTypes = new Set<string>();
 
-  for (const pathItem of Object.values(doc.paths ?? {})) {
-    if (!pathItem) continue;
+  // Walks via the shared ../../operations.ts, same as parseOperations below — a second
+  // hand-rolled paths/methods loop here would have to re-apply every future fix to
+  // operation walking (path-item $ref resolution, param merge order) by hand.
+  for (const raw of walkOperations(doc)) {
+    for (const [code, response] of Object.entries(raw.responses ?? {})) {
+      if (!isErrorCode(code)) continue;
 
-    for (const method of HTTP_METHODS) {
-      const operation = pathItem[method] as OpenAPIV3.OperationObject | undefined;
-      if (!operation?.responses) continue;
-
-      for (const [code, response] of Object.entries(operation.responses)) {
-        if (!isErrorCode(code)) continue;
-
-        const errorType = getErrorResponseType(response, config, resolvedGenerics);
-        if (errorType && errorType !== 'unknown') {
-          errorTypes.add(errorType);
-        }
+      const errorType = getErrorResponseType(response, config, resolvedGenerics, doc);
+      if (errorType && errorType !== 'unknown') {
+        errorTypes.add(errorType);
       }
     }
   }

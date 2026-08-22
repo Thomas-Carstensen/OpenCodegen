@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Fixture project for `test:smoke:csharp` (see tests/smoke/csharp.test.ts).
+
+    The test generates C# into ./generated/ (gitignored, created fresh per run) before
+    invoking `dotnet build`. The SDK's default item globs (**/*.cs, excluding bin/ and
+    obj/) pick that directory up automatically - no explicit <Compile> items needed.
+
+    No PackageReference anywhere: the generated client depends only on the BCL, and this
+    project exists to prove that contract, not to test it against a package.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

@@ -1,8 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCodegenDefaults} from '../../config/schema.js';
-import {isRef, extractRefName} from '../../parser/resolver.js';
-import {classifyGenerics} from '../generics.js';
-import type {CodegenConfig} from '../../config/schema.js';
+import {applyCodegenDefaults} from '../../../config/schema.js';
+import {isRef, extractRefName} from '../../../parser/resolver.js';
+import {classifyGenerics} from '../../generics.js';
+import type {CodegenConfig} from '../../../config/schema.js';
 import {formatJsDoc} from './identifiers.js';
 import {generateEnum, type InlineEnum} from './enums.js';
 import {collectDiscriminatorLiterals} from './discriminator.js';
@@ -215,7 +215,7 @@ export const generateInterface = (
 export const generateTypes = (
   doc: OpenAPIV3.Document,
   config: Partial<CodegenConfig>,
-  classification?: import('../generics.js').GenericsClassification,
+  classification?: import('../../generics.js').GenericsClassification,
 ): string => {
   const schemas = doc.components?.schemas;
   if (!schemas || Object.keys(schemas).length === 0) {

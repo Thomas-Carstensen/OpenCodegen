@@ -1,7 +1,7 @@
 import {describe, expect, test, spyOn} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateEnum, generateInterface, generateTypes, toCamelCase, toPascalCase} from '../../src/codegen/types.js';
+import {generateEnum, generateInterface, generateTypes, toCamelCase, toPascalCase} from '../../../src/codegen/typescript/types.js';
 
 // Helper to create a minimal OpenAPI document
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.Document => ({
@@ -1407,7 +1407,7 @@ describe('OAS 3.1 nullable via type array', () => {
     discriminatorLiterals: new Map<string, {property: string; value: string}>(),
     usesDayjs: false,
     genericTemplates: new Set<string>(),
-    concreteInstantiations: new Map<string, import('../../src/codegen/generics.js').ConcreteInstantiation>(),
+    concreteInstantiations: new Map<string, import('../../../src/codegen/generics.js').ConcreteInstantiation>(),
   });
 
   test('OAS 3.1 type array ["string", "null"] produces nullable string property', () => {
@@ -1535,7 +1535,7 @@ describe('OAS 3.1 const keyword', () => {
     discriminatorLiterals: new Map<string, {property: string; value: string}>(),
     usesDayjs: false,
     genericTemplates: new Set<string>(),
-    concreteInstantiations: new Map<string, import('../../src/codegen/generics.js').ConcreteInstantiation>(),
+    concreteInstantiations: new Map<string, import('../../../src/codegen/generics.js').ConcreteInstantiation>(),
   });
 
   test('const string property becomes literal type', () => {
@@ -1598,7 +1598,7 @@ describe('OAS 3.1 prefixItems tuples', () => {
     discriminatorLiterals: new Map<string, {property: string; value: string}>(),
     usesDayjs: false,
     genericTemplates: new Set<string>(),
-    concreteInstantiations: new Map<string, import('../../src/codegen/generics.js').ConcreteInstantiation>(),
+    concreteInstantiations: new Map<string, import('../../../src/codegen/generics.js').ConcreteInstantiation>(),
   });
 
   test('closed tuple: prefixItems with items: false', () => {
@@ -1663,7 +1663,7 @@ describe('OAS examples preference in JSDoc', () => {
     discriminatorLiterals: new Map<string, {property: string; value: string}>(),
     usesDayjs: false,
     genericTemplates: new Set<string>(),
-    concreteInstantiations: new Map<string, import('../../src/codegen/generics.js').ConcreteInstantiation>(),
+    concreteInstantiations: new Map<string, import('../../../src/codegen/generics.js').ConcreteInstantiation>(),
   });
 
   test('examples[0] is preferred over example when both present on a property', () => {
@@ -1726,7 +1726,7 @@ describe('deprecated flag on properties', () => {
     discriminatorLiterals: new Map<string, {property: string; value: string}>(),
     usesDayjs: false,
     genericTemplates: new Set<string>(),
-    concreteInstantiations: new Map<string, import('../../src/codegen/generics.js').ConcreteInstantiation>(),
+    concreteInstantiations: new Map<string, import('../../../src/codegen/generics.js').ConcreteInstantiation>(),
   });
 
   test('deprecated: true alone emits /** @deprecated */', () => {

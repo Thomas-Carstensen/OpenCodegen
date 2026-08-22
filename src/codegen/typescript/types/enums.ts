@@ -1,4 +1,4 @@
-import type {CodegenConfig} from '../../config/schema.js';
+import type {CodegenConfig} from '../../../config/schema.js';
 import {enumValueToKey, formatEnumValue, toPascalCase} from './identifiers.js';
 
 /**

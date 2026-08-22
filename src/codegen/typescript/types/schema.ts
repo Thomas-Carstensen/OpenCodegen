@@ -1,7 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName} from '../../parser/resolver.js';
-import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../generics.js';
-import type {CodegenConfig} from '../../config/schema.js';
+import {readEnumVarNames} from '../../schema-extensions.js';
+import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName} from '../../../parser/resolver.js';
+import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../../generics.js';
+import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue} from './identifiers.js';
 import type {InlineEnum} from './enums.js';
 import type {DiscriminatorLiteral} from './discriminator.js';
@@ -34,31 +35,6 @@ export interface GenerationContext {
   templateAnchors?: Map<string, string[]>;
 }
 
-/**
- * Read and validate `x-enum-varnames` from an enum schema.
- * Returns the names array if present and well-formed, undefined otherwise.
- * Throws on length mismatch — a contract violation worth surfacing rather than silently
- * truncating or padding.
- */
-export const readEnumVarNames = (
-  schemaObj: OpenAPIV3.SchemaObject,
-  enumName: string,
-  enumLength: number,
-): string[] | undefined => {
-  const raw = (schemaObj as unknown as {'x-enum-varnames'?: unknown})['x-enum-varnames'];
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || !raw.every((v): v is string => typeof v === 'string')) {
-    throw new Error(
-      `Schema '${enumName}': 'x-enum-varnames' must be an array of strings, got ${JSON.stringify(raw)}`,
-    );
-  }
-  if (raw.length !== enumLength) {
-    throw new Error(
-      `Schema '${enumName}': 'x-enum-varnames' length (${raw.length}) does not match 'enum' length (${enumLength}). The arrays must be positionally aligned.`,
-    );
-  }
-  return raw;
-};
 
 /**
  * Resolve a generic instantiation (named via concreteInstantiations or inline)
@@ -66,7 +42,7 @@ export const readEnumVarNames = (
  */
 const resolveInstantiation = (
   template: string,
-  typeParams: import('../generics.js').TypeParamBinding[],
+  typeParams: import('../../generics.js').TypeParamBinding[],
   ctx: GenerationContext,
 ): string => {
   const parts = typeParams.map((binding) => {
@@ -466,3 +442,7 @@ export const generatePropertiesInline = (
 ): string => {
   return generateProperties(schema, ctx, parentName).join('; ');
 };
+
+// Re-exported from the shared, language-neutral reader so both generators validate
+// `x-enum-varnames` identically — this is a backend contract, see schema-extensions.ts.
+export {readEnumVarNames};

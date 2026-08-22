@@ -26,6 +26,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "test:smoke": "bun run build && bun test tests/smoke",
+    "test:smoke:csharp": "OPENCODEGEN_CSHARP_SMOKE=1 bun test tests/smoke/csharp.test.ts",
     "prepublishOnly": "bun run build"
   },
   "keywords": [

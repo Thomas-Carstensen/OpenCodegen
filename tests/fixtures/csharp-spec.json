@@ -1,0 +1,583 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "C# Target Fixture",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/widgets": {
+      "get": {
+        "operationId": "listWidgets",
+        "tags": ["Widgets"],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PagedResultOfWidget"}}}
+          }
+        }
+      },
+      "post": {
+        "operationId": "createWidget",
+        "tags": ["Widgets"],
+        "description": "Exercises a JSON request body and mixed error schemas (-> plain ApiException).",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ValidationError"}}}
+          },
+          "404": {
+            "description": "Not found",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}": {
+      "get": {
+        "operationId": "getWidget",
+        "tags": ["Widgets"],
+        "description": "Exercises required+optional path/query/header/cookie params, a non-default query array style, and a uniform error schema (-> ApiException<ApiError>).",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {
+            "name": "codes",
+            "in": "query",
+            "required": true,
+            "style": "pipeDelimited",
+            "schema": {"type": "array", "items": {"type": "string"}}
+          },
+          {"name": "verbose", "in": "query", "required": false, "schema": {"type": "boolean"}},
+          {"name": "X-Tenant-Id", "in": "header", "required": true, "schema": {"type": "string"}},
+          {"name": "X-Debug", "in": "header", "required": false, "schema": {"type": "string"}},
+          {"name": "session", "in": "cookie", "required": true, "schema": {"type": "string"}},
+          {"name": "theme", "in": "cookie", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+          },
+          "404": {
+            "description": "Not found",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          },
+          "500": {
+            "description": "Server error",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/avatar": {
+      "post": {
+        "operationId": "uploadWidgetAvatar",
+        "tags": ["Widgets"],
+        "description": "Exercises a binary (application/octet-stream) request body and a 204 bodyless response.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+        },
+        "responses": {
+          "204": {"description": "No Content"}
+        }
+      }
+    },
+    "/widgets/{id}/photo": {
+      "get": {
+        "operationId": "downloadWidgetPhoto",
+        "tags": ["Widgets"],
+        "description": "Exercises a binary response (-> FileResponse).",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/readme": {
+      "get": {
+        "operationId": "getWidgetReadme",
+        "tags": ["Widgets"],
+        "description": "Exercises a text/plain response (-> string).",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"text/plain": {"schema": {"type": "string"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/files": {
+      "post": {
+        "operationId": "uploadWidgetFile",
+        "tags": ["Widgets"],
+        "description": "Exercises a multipart/form-data request with a required file part and an optional scalar part.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                  "file": {"type": "string", "format": "binary"},
+                  "caption": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+          }
+        }
+      }
+    },
+    "/api/Dalux/GetMeters": {
+      "get": {
+        "tags": ["Meters"],
+        "description": "Exercises the missing-operationId fallback (-> GetMetersAsync).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/NamedEntity"}}}
+            }
+          }
+        }
+      }
+    },
+    "/widgets/{id}/labels": {
+      "post": {
+        "operationId": "addWidgetLabel",
+        "tags": ["Widgets"],
+        "description": "Exercises an inline (unnamed) request body object, synthesized as AddWidgetLabelAsyncBody and emitted alongside WidgetsClient.cs.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                  "text": {"type": "string"},
+                  "color": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {"description": "No Content"}
+        }
+      }
+    },
+    "/widgets/{id}/filter": {
+      "get": {
+        "operationId": "filterWidgets",
+        "tags": ["Widgets"],
+        "description": "Exercises a required query parameter and a required header parameter that are each an inline (non-$ref) enum, synthesized as FilterWidgetsAsyncStatus and FilterWidgetsAsyncXPriority. Regression coverage for a bug where a required inline-enum parameter's schema was resolved twice, emitting the enum and its JsonConverter twice into the same file.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {"name": "status", "in": "query", "required": true, "schema": {"type": "string", "enum": ["active", "inactive"]}},
+          {"name": "X-Priority", "in": "header", "required": true, "schema": {"type": "string", "enum": ["low", "high"]}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/summary": {
+      "get": {
+        "operationId": "getWidgetSummary",
+        "tags": ["Widgets"],
+        "description": "Exercises an inline (unnamed) response body object, synthesized as GetWidgetSummaryAsyncResponse and emitted alongside WidgetsClient.cs.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["total"],
+                  "properties": {
+                    "total": {"type": "integer"},
+                    "note": {"type": "string"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/widgets/{id}/archived-labels": {
+      "parameters": [{"$ref": "#/components/parameters/id_parameter"}],
+      "get": {
+        "operationId": "getWidgetArchivedLabels",
+        "tags": ["Widgets"],
+        "description": "Exercises a path-item-level $ref path parameter plus an operation-level $ref query parameter — regression coverage for a bug where $ref parameters were silently dropped, leaving the path template ({id}) uninterpolated.",
+        "parameters": [{"$ref": "#/components/parameters/includeArchived_parameter"}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"type": "array", "items": {"type": "string"}}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/notes": {
+      "post": {
+        "operationId": "addWidgetNote",
+        "tags": ["Widgets"],
+        "description": "Exercises a $ref request body (components.requestBodies) — regression coverage for a bug where $ref request bodies were silently dropped, leaving the method with no body parameter and no request Content.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {"$ref": "#/components/requestBodies/WidgetNoteBody"},
+        "responses": {
+          "204": {"description": "No Content"}
+        }
+      }
+    },
+    "/widgets/{id}/stock": {
+      "get": {
+        "operationId": "getWidgetStock",
+        "tags": ["Widgets"],
+        "description": "Exercises a $ref success response (components.responses) — regression coverage for a bug where $ref success responses were silently skipped, degrading the method to a bodyless Task instead of Task<WidgetStock>.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {"$ref": "#/components/responses/WidgetStockResponse"}
+        }
+      }
+    },
+    "/widget-tags": {"$ref": "#/components/pathItems/WidgetTagsPathItem"},
+    "/widgets/{id}/export": {
+      "get": {
+        "operationId": "exportWidget",
+        "tags": ["Widgets"],
+        "description": "Exercises OAS 3.1 type-array-form ('type: [\"array\", \"null\"]') query and header parameters — regression coverage for a bug where that form was serialized via a plain .ToString() instead of proper array serialization. The query param also exercises the non-default form+explode:false join path.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {
+            "name": "formats",
+            "in": "query",
+            "required": false,
+            "style": "form",
+            "explode": false,
+            "schema": {"type": ["array", "null"], "items": {"type": "string"}}
+          },
+          {
+            "name": "X-Formats",
+            "in": "header",
+            "required": false,
+            "schema": {"type": ["array", "null"], "items": {"type": "string"}}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+          }
+        }
+      }
+    },
+    "/widgets/{id}/attachment": {
+      "get": {
+        "operationId": "getWidgetAttachment",
+        "tags": ["Widgets"],
+        "description": "Exercises a $ref to a top-level primitive-alias schema (FilePart) — regression coverage for a bug where a bare-primitive top-level schema (e.g. Dalux FM's real-world FilePart shape) aborted C# generation entirely.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileAttachment"}}}
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "requestBodies": {
+      "WidgetNoteBody": {
+        "required": true,
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WidgetNote"}}}
+      }
+    },
+    "responses": {
+      "WidgetStockResponse": {
+        "description": "OK",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WidgetStock"}}}
+      }
+    },
+    "pathItems": {
+      "WidgetTagsPathItem": {
+        "get": {
+          "operationId": "listWidgetTags",
+          "tags": ["Widgets"],
+          "description": "Exercises a whole-path-item $ref (OAS 3.1 components.pathItems) — regression coverage for a bug where a $ref path item silently contributed zero operations.",
+          "responses": {
+            "200": {
+              "description": "OK",
+              "content": {"application/json": {"schema": {"type": "array", "items": {"type": "string"}}}}
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "id_parameter": {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+      "includeArchived_parameter": {"name": "includeArchived", "in": "query", "required": false, "schema": {"type": "boolean"}}
+    },
+    "schemas": {
+      "Address": {
+        "type": "object",
+        "required": ["street", "city"],
+        "properties": {
+          "street": {"type": "string"},
+          "city": {"type": "string"}
+        }
+      },
+      "Widget": {
+        "type": "object",
+        "description": "Exercises the required/nullable cross-product, an inline enum, and a dictionary property.",
+        "required": ["id", "description", "status", "owner"],
+        "properties": {
+          "id": {"type": "integer", "description": "Required, non-nullable."},
+          "description": {"type": "string", "nullable": true, "description": "Required, nullable."},
+          "nickname": {"type": "string", "description": "Optional, non-nullable (collapses to nullable)."},
+          "altName": {"type": "string", "nullable": true, "description": "Optional, nullable."},
+          "status": {
+            "type": "string",
+            "enum": ["active", "inactive"],
+            "description": "Inline enum, synthesized as WidgetStatus."
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {"type": "string"}
+          },
+          "owner": {
+            "description": "ASP.NET nullable-wrapper shape: nullability via oneOf, not a union.",
+            "oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Address"}]
+          }
+        }
+      },
+      "Priority": {
+        "type": "integer",
+        "enum": [0, 1, 2],
+        "x-enum-varnames": ["Low", "Medium", "High"],
+        "description": "Integer enum honoring x-enum-varnames."
+      },
+      "Status": {
+        "type": "string",
+        "enum": ["in-progress", "on hold", "n/a"],
+        "description": "String enum with non-identifier wire values."
+      },
+      "NamedEntity": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"}
+        }
+      },
+      "WidgetNote": {
+        "type": "object",
+        "description": "Body schema for the $ref'd WidgetNoteBody request body (components.requestBodies).",
+        "required": ["text"],
+        "properties": {
+          "text": {"type": "string"}
+        }
+      },
+      "WidgetStock": {
+        "type": "object",
+        "description": "Body schema for the $ref'd WidgetStockResponse response (components.responses).",
+        "required": ["quantity"],
+        "properties": {
+          "quantity": {"type": "integer"}
+        }
+      },
+      "TaggedEntity": {
+        "allOf": [{"$ref": "#/components/schemas/NamedEntity"}],
+        "required": ["tag"],
+        "properties": {
+          "tag": {"type": "string"}
+        }
+      },
+      "Pet": {
+        "description": "Discriminated polymorphic base.",
+        "oneOf": [{"$ref": "#/components/schemas/Cat"}, {"$ref": "#/components/schemas/Dog"}],
+        "discriminator": {
+          "propertyName": "petType",
+          "mapping": {
+            "cat": "#/components/schemas/Cat",
+            "dog": "#/components/schemas/Dog"
+          }
+        }
+      },
+      "Cat": {
+        "type": "object",
+        "required": ["petType", "name"],
+        "properties": {
+          "petType": {"type": "string"},
+          "name": {"type": "string"},
+          "livesLeft": {"type": "integer"}
+        }
+      },
+      "Dog": {
+        "type": "object",
+        "required": ["petType", "name"],
+        "properties": {
+          "petType": {"type": "string"},
+          "name": {"type": "string"},
+          "breed": {"type": "string"}
+        }
+      },
+      "PagedResult": {
+        "type": "object",
+        "description": "Generic template.",
+        "$defs": {
+          "T": {"$dynamicAnchor": "T"}
+        },
+        "required": ["items", "total"],
+        "properties": {
+          "items": {"type": "array", "items": {"$dynamicRef": "#T"}},
+          "total": {"type": "integer"}
+        }
+      },
+      "PagedResultOfWidget": {
+        "allOf": [{"$ref": "#/components/schemas/PagedResult"}],
+        "$defs": {
+          "T": {"$dynamicAnchor": "T", "$ref": "#/components/schemas/Widget"}
+        }
+      },
+      "Tags": {
+        "type": "object",
+        "description": "Top-level pure dictionary.",
+        "additionalProperties": {"type": "string"}
+      },
+      "ApiError": {
+        "type": "object",
+        "description": "Uniform error schema — used alone on an operation to test ApiException<TError>.",
+        "required": ["message"],
+        "properties": {
+          "message": {"type": "string"},
+          "code": {"type": "integer"}
+        }
+      },
+      "ValidationError": {
+        "type": "object",
+        "description": "A second, distinct error schema — paired with ApiError on one operation to test the mixed-schema fallback to plain ApiException.",
+        "required": ["field", "reason"],
+        "properties": {
+          "field": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      },
+      "Shape": {
+        "description": "Discriminated polymorphic base using the canonical allOf-to-self idiom (the OpenAPI spec's own Petstore example): each variant's allOf references the very base it's a oneOf branch of.",
+        "oneOf": [{"$ref": "#/components/schemas/Circle"}, {"$ref": "#/components/schemas/Square"}],
+        "discriminator": {
+          "propertyName": "shapeType",
+          "mapping": {
+            "circle": "#/components/schemas/Circle",
+            "square": "#/components/schemas/Square"
+          }
+        }
+      },
+      "Circle": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Shape"},
+          {"type": "object", "required": ["radius"], "properties": {"radius": {"type": "number"}}}
+        ]
+      },
+      "Square": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Shape"},
+          {"type": "object", "required": ["side"], "properties": {"side": {"type": "number"}}}
+        ]
+      },
+      "AssetLabel": {
+        "type": "object",
+        "description": "Exercises inline object schema synthesis: 'data' has no name in components.schemas, 'data.meta' is doubly-nested, and 'tags' is an array of inline objects.",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Synthesized as AssetLabelData.",
+            "required": ["name"],
+            "properties": {
+              "name": {"type": "string"},
+              "meta": {
+                "type": "object",
+                "description": "Doubly-nested: synthesized as AssetLabelDataMeta.",
+                "properties": {
+                  "createdBy": {"type": "string"}
+                }
+              }
+            }
+          },
+          "tags": {
+            "type": "array",
+            "description": "Array of inline objects: item type synthesized as AssetLabelTags.",
+            "items": {
+              "type": "object",
+              "required": ["key"],
+              "properties": {
+                "key": {"type": "string"},
+                "value": {"type": "string"}
+              }
+            }
+          }
+        }
+      },
+      "FilePart": {
+        "type": "string",
+        "format": "binary",
+        "nullable": true,
+        "description": "Top-level bare-primitive-alias schema (Dalux FM's real-world shape). C# has no type-alias construct, so nothing is emitted for this schema itself — every $ref to it resolves through to string? at the reference site instead."
+      },
+      "FileAttachment": {
+        "type": "object",
+        "description": "Exercises a $ref to the primitive-alias schema FilePart at both a required and an optional property, to verify the resolve-through nullability matches what an inline declaration would produce.",
+        "required": ["content"],
+        "properties": {
+          "content": {"$ref": "#/components/schemas/FilePart"},
+          "thumbnail": {"$ref": "#/components/schemas/FilePart"}
+        }
+      },
+      "UnusedAlias": {
+        "type": "string",
+        "description": "An unreferenced top-level primitive-alias schema — regression coverage that an alias with no $ref anywhere is harmless (emits nothing, does not throw)."
+      }
+    }
+  }
+}

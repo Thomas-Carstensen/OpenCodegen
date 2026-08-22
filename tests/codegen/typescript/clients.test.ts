@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateClients, collectErrorTypes} from '../../src/codegen/clients.js';
+import {generateClients, collectErrorTypes} from '../../../src/codegen/typescript/clients.js';
 
 // Helper to create a minimal OpenAPI document
 const createDoc = (
@@ -510,6 +510,40 @@ describe('collectErrorTypes', () => {
     const errorTypes = collectErrorTypes(doc, defaultConfig);
 
     expect(errorTypes.size).toBe(0);
+  });
+
+  test('resolves a $ref error response before extracting its schema, instead of skipping it (bug fix regression coverage)', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/pets': {
+          get: {
+            tags: ['pets'],
+            operationId: 'listPets',
+            responses: {
+              '200': {description: 'OK'},
+              '404': {$ref: '#/components/responses/NotFoundResponse'},
+            },
+          },
+        },
+      },
+      components: {
+        schemas: {NotFoundError: {type: 'object', properties: {message: {type: 'string'}}}},
+        responses: {
+          NotFoundResponse: {
+            description: 'Not found',
+            content: {'application/json': {schema: {$ref: '#/components/schemas/NotFoundError'}}},
+          },
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const errorTypes = collectErrorTypes(doc, defaultConfig);
+
+    // This set is exactly what base.ts's ApiErrorBody union is built from — a $ref
+    // error response used to be skipped here, silently dropping NotFoundError from it.
+    expect(errorTypes.has('NotFoundError')).toBe(true);
   });
 
   test('deduplicates error types across operations', () => {
@@ -1143,6 +1177,55 @@ describe('query array style/explode serialization', () => {
     expect(content).toContain('.join("|")');
   });
 
+  test('an OAS 3.1 nullable array (type: [array, null]) still honors its declared style', () => {
+    // The bare `schema.type === 'array'` check missed the 3.1 type-array form, so the
+    // param fell through to the scalar path and the declared style was silently dropped.
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'ids',
+              in: 'query',
+              style: 'pipeDelimited',
+              explode: false,
+              schema: {type: ['array', 'null'], items: {type: 'integer'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    const files = generateClients(doc, defaultConfig);
+    expect(files.get('items-client.ts')!).toContain('.join("|")');
+  });
+
+  test('an OAS 3.1 nullable array with deepObject style still throws, rather than silently defaulting', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [
+            {
+              name: 'filter',
+              in: 'query',
+              style: 'deepObject',
+              explode: true,
+              schema: {type: ['array', 'null'], items: {type: 'string'}},
+            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
+          ],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow('deepObject');
+  });
+
   test('deepObject style throws with descriptive error at codegen time', () => {
     const doc = createDoc({
       '/items': {
@@ -1244,6 +1327,223 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     // Header array must be joined with comma (simple style)
     expect(content).toContain("'X-Ids':");
     expect(content).toContain(".map(String).join(',')");
+  });
+});
+
+describe('walkOperations: $ref parameters (bug fix regression coverage)', () => {
+  // Path-item-level $ref path parameter + operation-level $ref query parameter — the
+  // exact shape that used to vanish silently (see src/codegen/operations.ts). Specs
+  // commonly declare shared parameters in components.parameters and reference them.
+  const docWithRefParams = (): OpenAPIV3.Document =>
+    ({
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets/{widgetId}': {
+          parameters: [{$ref: '#/components/parameters/widgetId'}],
+          get: {
+            tags: ['widgets'],
+            operationId: 'getWidget',
+            parameters: [{$ref: '#/components/parameters/includeArchived'}],
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      components: {
+        schemas: {},
+        parameters: {
+          widgetId: {name: 'widgetId', in: 'path', required: true, schema: {type: 'integer'}},
+          includeArchived: {name: 'includeArchived', in: 'query', required: false, schema: {type: 'boolean'}},
+        },
+      },
+    }) as unknown as OpenAPIV3.Document;
+
+  test('a path-item-level $ref path parameter appears in the method signature and is interpolated into the path', () => {
+    const doc = docWithRefParams();
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('getWidget(widgetId: number');
+    expect(content).toContain('`/widgets/${widgetId}`'); // interpolated, not the literal template
+  });
+
+  test('an operation-level $ref query parameter is serialized', () => {
+    const doc = docWithRefParams();
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('params?: { includeArchived?: boolean }');
+    expect(content).toContain('query: params');
+  });
+
+  test('an operation-level parameter overrides a path-item-level one with the same name and in', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets/{id}': {
+          parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}],
+          get: {
+            tags: ['widgets'],
+            operationId: 'getWidget',
+            parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}],
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      components: {schemas: {}},
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    // The operation-level schema (integer -> number) wins over the path-item-level one (string).
+    expect(content).toContain('getWidget(id: number');
+    expect(content).not.toContain('id: string');
+  });
+});
+
+describe('walkOperations: $ref request bodies (bug fix regression coverage)', () => {
+  test('a $ref JSON request body produces a body parameter of the right type and is sent', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets': {
+          post: {
+            tags: ['widgets'],
+            operationId: 'createWidget',
+            requestBody: {$ref: '#/components/requestBodies/WidgetBody'},
+            responses: {'201': {description: 'Created'}},
+          },
+        },
+      },
+      components: {
+        schemas: {Widget: {type: 'object', properties: {name: {type: 'string'}}}},
+        requestBodies: {
+          WidgetBody: {required: true, content: {'application/json': {schema: {$ref: '#/components/schemas/Widget'}}}},
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('async createWidget(body: Widget, requestOptions?:');
+    expect(content).toContain('body, headers: requestOptions?.headers');
+  });
+
+  test('a $ref multipart request body produces the typed inline body object and is sent with multipart: true', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets/{id}/files': {
+          post: {
+            tags: ['widgets'],
+            operationId: 'uploadWidgetFile',
+            parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}],
+            requestBody: {$ref: '#/components/requestBodies/UploadBody'},
+            responses: {'201': {description: 'Created'}},
+          },
+        },
+      },
+      components: {
+        schemas: {},
+        requestBodies: {
+          UploadBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {type: 'object', required: ['file'], properties: {file: {type: 'string', format: 'binary'}}},
+              },
+            },
+          },
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('body: { file: Blob }');
+    expect(content).toContain('multipart: true');
+  });
+
+  test('an unresolvable $ref request body throws', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets': {
+          post: {
+            tags: ['widgets'],
+            operationId: 'createWidget',
+            requestBody: {$ref: '#/components/requestBodies/DoesNotExist'},
+            responses: {'201': {description: 'Created'}},
+          },
+        },
+      },
+      components: {schemas: {}},
+    } as unknown as OpenAPIV3.Document;
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(/DoesNotExist/);
+  });
+});
+
+describe('walkOperations: $ref responses and $ref path items (bug fix regression coverage)', () => {
+  test('a $ref success response resolves to the typed Promise<T>, not Promise<void>', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets/{id}': {
+          get: {
+            tags: ['widgets'],
+            operationId: 'getWidget',
+            parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}],
+            responses: {'200': {$ref: '#/components/responses/WidgetResponse'}},
+          },
+        },
+      },
+      components: {
+        schemas: {Widget: {type: 'object', properties: {name: {type: 'string'}}}},
+        responses: {
+          WidgetResponse: {
+            description: 'OK',
+            content: {'application/json': {schema: {$ref: '#/components/schemas/Widget'}}},
+          },
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('Promise<Widget>');
+  });
+
+  test('a $ref path item contributes its operations', () => {
+    const doc = {
+      openapi: '3.1.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/widgets': {$ref: '#/components/pathItems/WidgetsPathItem'},
+      },
+      components: {
+        schemas: {},
+        pathItems: {
+          WidgetsPathItem: {
+            get: {tags: ['widgets'], operationId: 'listWidgets', responses: {'200': {description: 'OK'}}},
+          },
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('widgets-client.ts')!;
+
+    expect(content).toContain('listWidgets(');
   });
 });
 
@@ -1567,6 +1867,83 @@ describe('multipart/form-data request body', () => {
     expect(() => generateClients(doc, defaultConfig)).toThrow(
       "Multipart upload endpoint uploadFile has nested object property 'metadata'",
     );
+  });
+
+  test('a $ref chain (body schema $ref + a property $ref) resolves through the shared resolver to the real types, not unknown (bug fix regression coverage)', () => {
+    // Previously getMultipartBodyType hand-rolled its own `doc.components.schemas[name]`
+    // lookup at each of these three positions instead of going through the shared
+    // resolver — this exercises the top-level multipart schema being a $ref and one of
+    // its properties also being a $ref, both of which now go through `resolveIfRef`
+    // rather than a duplicated, ad hoc lookup.
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/upload': {
+          post: {
+            tags: ['files'],
+            operationId: 'uploadFile',
+            requestBody: {
+              required: true,
+              content: {
+                'multipart/form-data': {schema: {$ref: '#/components/schemas/UploadForm'}},
+              },
+            },
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      components: {
+        schemas: {
+          UploadForm: {
+            type: 'object',
+            required: ['file', 'tags'],
+            properties: {
+              file: {type: 'string', format: 'binary'},
+              tags: {$ref: '#/components/schemas/TagList'},
+            },
+          },
+          TagList: {type: 'array', items: {type: 'string'}},
+        },
+      },
+    } as unknown as OpenAPIV3.Document;
+
+    const files = generateClients(doc, defaultConfig);
+    const content = files.get('files-client.ts')!;
+
+    expect(content).toContain('body: { file: Blob; tags: string[] }');
+    expect(content).not.toContain('unknown');
+  });
+
+  test('an unresolvable $ref inside a multipart schema throws, naming the ref, instead of silently becoming unknown', () => {
+    const doc = {
+      openapi: '3.0.0',
+      info: {title: 'Test', version: '1.0.0'},
+      paths: {
+        '/upload': {
+          post: {
+            tags: ['files'],
+            operationId: 'uploadFile',
+            requestBody: {
+              required: true,
+              content: {
+                'multipart/form-data': {
+                  schema: {
+                    type: 'object',
+                    required: ['owner'],
+                    properties: {owner: {$ref: '#/components/schemas/DoesNotExist'}},
+                  },
+                },
+              },
+            },
+            responses: {'200': {description: 'OK'}},
+          },
+        },
+      },
+      components: {schemas: {}},
+    } as unknown as OpenAPIV3.Document;
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(/DoesNotExist/);
   });
 
   test('Blob is not in types import for multipart operations', () => {
