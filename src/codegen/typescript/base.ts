@@ -1,4 +1,5 @@
 import type {CodegenConfig} from '../../config/schema.js';
+import {extractImportedTypes} from './clients/type-resolution.js';
 
 /**
  * Options for generating the base client file.
@@ -55,8 +56,11 @@ const importLines = (dateObject: DateObjectType, hasDateLayouts: boolean, errorT
   if (dateObject && hasDateLayouts) {
     lines.push("import { dateLayouts } from './dates.js';", '');
   }
-  if (errorTypeList.length > 0) {
-    lines.push(`import type { ${errorTypeList.join(', ')} } from './types.js';`, '');
+  // `ApiErrorBody` keeps the full strings (`Foo[]`, `PagedResult<X>`); only the names inside them are imported.
+  // `Dayjs` comes from the dayjs package, which the dayjs flavour already imports above.
+  const importedNames = [...new Set(errorTypeList.flatMap(extractImportedTypes))].filter((name) => name !== 'Dayjs').sort();
+  if (importedNames.length > 0) {
+    lines.push(`import type { ${importedNames.join(', ')} } from './types.js';`, '');
   }
   return lines;
 };
@@ -104,6 +108,8 @@ const dateLayoutTypeLines = (): string[] => [
   "  kind: 'object';",
   '  properties?: Record<string, DateLayout>;',
   '  additional?: DateLayout;',
+  '  /** Every declared property name, present only with `additional`, so a declared key that holds no date is not mistaken for an extra one. */',
+  '  declared?: string[];',
   '}',
   '',
   'export interface ArrayDateLayout {',
@@ -223,7 +229,7 @@ const dateWalkerLines = (): string[] => [
   '      if (!isJsonObject(value)) return value;',
   '      const result: Record<string, unknown> = { ...value };',
   '      for (const key of Object.keys(result)) {',
-  '        const itemLayout = ownEntry(layout.properties, key) ?? layout.additional;',
+  '        const itemLayout = ownEntry(layout.properties, key) ?? (layout.declared?.includes(key) ? undefined : layout.additional);',
   '        if (itemLayout) result[key] = convertDates(itemLayout, result[key], args, direction);',
   '      }',
   '      return result;',

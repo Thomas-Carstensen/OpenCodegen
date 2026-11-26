@@ -97,7 +97,31 @@ describe('analyzeDateLayouts', () => {
       });
 
       expect(layouts.get('Pure')).toEqual({kind: 'object', additional: {kind: 'ref', name: 'Event'}});
-      expect(layouts.get('Mixed')).toEqual({kind: 'object', properties: {createdAt: 'date-time'}, additional: 'date'});
+      expect(layouts.get('Mixed')).toEqual({
+        kind: 'object',
+        properties: {createdAt: 'date-time'},
+        additional: 'date',
+        declared: ['createdAt'],
+      });
+    });
+
+    test('lists a declared property that holds no date, so it is not read as an extra key', () => {
+      const layouts = layoutsOf({
+        Mixed: {type: 'object', properties: {label: {type: 'string'}, createdAt: dateTime}, additionalProperties: date},
+      });
+
+      expect(layouts.get('Mixed')).toEqual({
+        kind: 'object',
+        properties: {createdAt: 'date-time'},
+        additional: 'date',
+        declared: ['label', 'createdAt'],
+      });
+    });
+
+    test('has no declared list without additionalProperties', () => {
+      const layouts = layoutsOf({Plain: {type: 'object', properties: {label: {type: 'string'}, createdAt: dateTime}}});
+
+      expect(layouts.get('Plain')).not.toHaveProperty('declared');
     });
   });
 

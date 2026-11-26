@@ -2278,7 +2278,7 @@ describe('date parameter formatting', () => {
   });
 
   test('formats optional params inside the grouped header and cookie objects', () => {
-    expect(content).toContain(`headerParams?.["X-Until"] !== undefined ? formatDateParam(headerParams["X-Until"], 'date') : undefined`);
+    expect(content).toContain(`...(headerParams?.["X-Until"] !== undefined ? { 'X-Until': formatDateParam(headerParams["X-Until"], 'date') } : {})`);
     expect(content).toContain(`encodeURIComponent(formatDateParam(cookieParams["last"], 'date-time'))`);
   });
 
@@ -2306,6 +2306,104 @@ describe('client file names', () => {
 
   test('normalizes separators and spaces', () => {
     expect(fileNameFor('energy_budgets v2')).toEqual(['energy-budgets-v2-client.ts']);
+  });
+
+  test.each([
+    ['pets', 'Pets'],
+    ['user-profile', 'user_profile'],
+  ])('throws, naming both tags, when %p and %p map to one file', (first, second) => {
+    const doc = createDoc({
+      '/a': {get: {tags: [first], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: [second], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(`'${first}' and '${second}'`);
+  });
+
+  test('an explicit empty tags list is untagged, like an absent one', () => {
+    const doc = createDoc({'/x': {get: {tags: [], operationId: 'x', responses: {'204': {description: 'OK'}}}}});
+
+    expect([...generateClients(doc, defaultConfig).keys()]).toEqual(['default-client.ts']);
+  });
+});
+
+describe('type resolution at operation call sites', () => {
+  test('a dictionary with only additionalProperties is a Record, not unknown', () => {
+    const doc = createDoc({
+      '/x': {
+        get: {
+          tags: ['x'],
+          operationId: 'getX',
+          responses: {
+            '200': {
+              description: 'OK',
+              content: {'application/json': {schema: {additionalProperties: {type: 'integer'}} as OpenAPIV3.SchemaObject}},
+            },
+          },
+        },
+      },
+    });
+
+    expect(generateClients(doc, defaultConfig).get('x-client.ts')!).toContain('Promise<Record<string, number>>');
+  });
+
+  test('multipart fields import the named types and Dayjs they use', () => {
+    const doc = createDoc(
+      {
+        '/upload': {
+          post: {
+            tags: ['files'],
+            operationId: 'upload',
+            requestBody: {
+              content: {
+                'multipart/form-data': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      meta: {allOf: [{$ref: '#/components/schemas/Meta'}]},
+                      stamp: {type: 'string', format: 'date-time'},
+                      file: {type: 'string', format: 'binary'},
+                    },
+                  },
+                },
+              },
+            },
+            responses: {'204': {description: 'OK'}},
+          },
+        },
+      },
+      {Meta: {type: 'string', enum: ['a']}},
+    );
+    const content = generateClients(doc, {...defaultConfig, dateType: 'dayjs'}).get('files-client.ts')!;
+
+    expect(content).toContain("import { Meta } from './types.js';");
+    expect(content).toContain("import type { Dayjs } from 'dayjs';");
+  });
+});
+
+describe('optional header and cookie params', () => {
+  const doc = createDoc({
+    '/x': {
+      get: {
+        tags: ['x'],
+        operationId: 'getX',
+        parameters: [
+          {name: 'X-Opt', in: 'header', schema: {type: 'string'}},
+          {name: 'opt', in: 'cookie', schema: {type: 'string'}},
+        ],
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+  });
+  const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
+
+  test('an absent optional header adds no key, so no value is typed string | undefined', () => {
+    expect(content).toContain(`...(headerParams?.["X-Opt"] !== undefined ? { 'X-Opt': String(headerParams["X-Opt"]) } : {})`);
+  });
+
+  test('an empty cookie list adds no Cookie key', () => {
+    expect(content).toContain(`...(cookieHeader ? { 'Cookie': cookieHeader } : {})`);
+    expect(content).not.toContain('|| undefined');
   });
 });
 

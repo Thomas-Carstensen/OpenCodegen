@@ -18,6 +18,22 @@ describe('generateBase', () => {
     expect(result).toContain('protected async request<T>(');
   });
 
+  test('imports only the names inside non-identifier error types, keeping the full strings in ApiErrorBody', () => {
+    const errorTypes = new Set(['Foo[]', 'string', 'Record<string, Bar>', 'PagedResult<Baz>']);
+    const result = generateBase({config: defaultConfig, errorTypes});
+
+    expect(result).toContain("import type { Bar, Baz, Foo, PagedResult } from './types.js';");
+    expect(result).toContain('export type ApiErrorBody = ');
+    expect(result).toContain('PagedResult<Baz>');
+  });
+
+  test('omits the types import when every error type is a built-in', () => {
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['string'])});
+
+    expect(result).not.toContain("from './types.js'");
+    expect(result).toContain('export type ApiErrorBody = string;');
+  });
+
   test('generates BaseApi class when clientSuffix is Api', () => {
     const config: CodegenConfig = {...defaultConfig, clientSuffix: 'Api'};
     const result = generateBase(config);

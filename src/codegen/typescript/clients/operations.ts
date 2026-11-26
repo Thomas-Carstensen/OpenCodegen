@@ -37,6 +37,8 @@ export interface ParsedOperation {
   isMultipart?: boolean;
   /** Pre-resolved request body type string (used when isMultipart=true) */
   resolvedBodyType?: string;
+  /** Each multipart field's type string; the imports come from these, as `resolvedBodyType` is an inline object type. */
+  multipartFieldTypes?: string[];
   /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
   dates?: OperationDates;
 }
@@ -101,7 +103,7 @@ export const parseOperations = (
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = isMultipart ? multipartBodyType : getRequestBodyType(raw.requestBody, config, generics);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(raw.requestBody, config, generics);
 
     const responseType = getResponseType(raw.responses, config, generics, doc);
 
@@ -119,6 +121,7 @@ export const parseOperations = (
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
+      multipartFieldTypes: multipartBodyType?.fieldTypes,
       dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc),
     };
   });

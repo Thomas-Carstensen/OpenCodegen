@@ -1914,3 +1914,16 @@ describe('ASP.NET quoted-number shape stays a union in TypeScript', () => {
     expect(output).not.toMatch(/grossArea: number;/);
   });
 });
+
+describe('a dictionary declared with only additionalProperties', () => {
+  test('is a Record, not unknown, as a property type', () => {
+    const doc = createDoc({
+      Holder: {
+        type: 'object',
+        properties: {counts: {additionalProperties: {type: 'integer'}} as OpenAPIV3.SchemaObject},
+      },
+    });
+
+    expect(generateTypes(doc, defaultConfig)).toContain('counts?: Record<string, number>');
+  });
+});

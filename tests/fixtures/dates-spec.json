@@ -51,6 +51,20 @@
         }
       }
     },
+    "/events/mixed": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getMixed",
+        "parameters": [
+          {"name": "X-Trace", "in": "header", "schema": {"type": "string"}},
+          {"name": "X-Until", "in": "header", "schema": {"type": "string", "format": "date"}},
+          {"name": "session", "in": "cookie", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MixedDictionary"}}}}
+        }
+      }
+    },
     "/events/plain": {
       "get": {
         "tags": ["Events"],
@@ -175,6 +189,7 @@
       "MixedDictionary": {
         "type": "object",
         "properties": {
+          "label": {"type": "string"},
           "createdAt": {"type": "string", "format": "date-time"}
         },
         "additionalProperties": {"type": "string", "format": "date"}

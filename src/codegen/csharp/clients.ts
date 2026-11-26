@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../generics.js';
-import {assertUniqueMethodNames, groupOperationsByTag, walkOperations, type RawOperation} from '../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, resolveClientFileNames, walkOperations, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
 import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
@@ -135,8 +135,9 @@ export const generateCsharpClients = (
 
   const cursor: InlineTypeCursor = {objects: 0, enums: 0};
   const files = new Map<string, string>();
+  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${sanitizeIdentifier(tag)}${fullConfig.clientSuffix}.cs`);
   for (const [tag, ops] of grouped) {
-    const fileName = `${sanitizeIdentifier(tag)}${fullConfig.clientSuffix}.cs`;
+    const fileName = fileNames.get(tag)!;
     files.set(fileName, generateClientFile(tag, ops, ctx, fullConfig, cursor));
   }
 

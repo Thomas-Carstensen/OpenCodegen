@@ -90,7 +90,14 @@ export const getTypeFromSchema = (
     return `${itemType}[]`;
   }
 
-  switch (schemaObj.type) {
+  // A dictionary declared with only `additionalProperties` has no `type: 'object'` to switch on.
+  const isBareDictionary =
+    schemaObj.type === undefined &&
+    !schemaObj.properties &&
+    schemaObj.additionalProperties !== undefined &&
+    schemaObj.additionalProperties !== false;
+
+  switch (isBareDictionary ? 'object' : schemaObj.type) {
     case 'string':
       if (schemaObj.format === 'date' || schemaObj.format === 'date-time') {
         // `dayjs` is the package name, not a type; the type it exports is `Dayjs`.

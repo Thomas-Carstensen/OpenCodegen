@@ -3,7 +3,7 @@ import type {CodegenConfig} from '../../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../../generics.js';
 import {resolveDictionaryKeys} from '../../dictionary-keys.js';
 import {toKebabCase, toPascalCase} from '../types.js';
-import {assertUniqueMethodNames, isErrorCode, walkOperations} from '../../operations.js';
+import {assertUniqueMethodNames, isErrorCode, resolveClientFileNames, walkOperations} from '../../operations.js';
 import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
 import {generateMethod} from './method.js';
@@ -63,6 +63,11 @@ const generateClientClass = (
         typesUsed.add(typeName);
       }
     }
+    for (const fieldType of op.multipartFieldTypes ?? []) {
+      for (const typeName of extractImportedTypes(fieldType)) {
+        typesUsed.add(typeName);
+      }
+    }
 
     // Params (query/path/header/cookie) may also reference named schemas.
     for (const param of op.parameters) {
@@ -107,6 +112,7 @@ export const generateClients = (
   const operations = parseOperations(doc, config, resolvedGenerics, resolvedDates);
   const grouped = groupOperationsByTag(operations);
 
+  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${toKebabCase(tag)}-client.ts`);
   for (const [tag, ops] of grouped) {
     const typesUsed = new Set<string>();
     const clientCode = generateClientClass(tag, ops, config, typesUsed, resolvedGenerics);
@@ -132,7 +138,7 @@ export const generateClients = (
 
     imports.push('');
 
-    const fileName = `${toKebabCase(tag)}-client.ts`;
+    const fileName = fileNames.get(tag)!;
     const content = [...imports, clientCode, ''].join('\n');
     files.set(fileName, content);
   }

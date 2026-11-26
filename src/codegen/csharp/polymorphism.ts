@@ -1,5 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName} from '../../parser/resolver.js';
+import {readDiscriminatedUnion} from '../typescript/types/discriminator.js';
 import {formatCsharpStringLiteral, sanitizeIdentifier} from './identifiers.js';
 
 /** One branch of a discriminated oneOf/anyOf: a $ref variant plus its wire discriminator value. */
@@ -46,16 +47,16 @@ export const classifyPolymorphism = (
   for (const [name, schema] of Object.entries(schemas)) {
     if (isRef(schema)) continue;
 
+    // The same reader the TypeScript side uses, so both languages agree on every wire value.
+    const union = readDiscriminatedUnion(schema);
     const variantsArr = schema.oneOf ?? schema.anyOf;
-    const discriminator = schema.discriminator;
-    if (!variantsArr || !discriminator?.propertyName) continue;
+    if (!union || !variantsArr) continue;
 
-    const propertyName = discriminator.propertyName;
-    const mapping = discriminator.mapping ?? {};
+    const propertyName = union.property;
+    // A variant several mapping keys alias keeps the last one, as on the TypeScript side.
     const reverseMapping = new Map<string, string>();
-    for (const [value, ref] of Object.entries(mapping)) {
-      const refName = extractRefName(ref);
-      if (refName) reverseMapping.set(refName, value);
+    for (const [value, name] of union.branches) {
+      if (union.referencedVariants.has(name)) reverseMapping.set(name, value);
     }
 
     const variants: PolymorphicVariant[] = [];
@@ -64,7 +65,7 @@ export const classifyPolymorphism = (
       const schemaName = extractRefName(variant.$ref);
       if (!schemaName) continue;
 
-      const discriminatorValue = reverseMapping.get(schemaName) ?? schemaName.toLowerCase();
+      const discriminatorValue = reverseMapping.get(schemaName) ?? schemaName;
       variants.push({schemaName, discriminatorValue});
 
       const existing = variantOf.get(schemaName);

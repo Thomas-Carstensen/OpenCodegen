@@ -190,6 +190,11 @@ export const schemaToTypeString = (
         return `{ ${props} }`;
       }
 
+      // A dictionary declared with only `additionalProperties`, no `type: 'object'`.
+      if (schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false) {
+        return handleObjectType(schemaObj, ctx, parentName, propertyName);
+      }
+
       return 'unknown';
   }
 };

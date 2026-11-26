@@ -177,6 +177,10 @@ const resolveInstantiation = (
   return `${sanitizeIdentifier(template)}<${parts.join(', ')}>`;
 };
 
+/** Whether an enum's values are numbers: `integer`/`number`, including OAS 3.1's `['integer', 'null']`. */
+export const isNumericSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
+  getNonNullTypes(schema).some((t) => t === 'integer' || t === 'number');
+
 /** What kind of anonymous schema a synthesized name was derived from. */
 type SynthesizedKind = 'enum' | 'object';
 
@@ -388,7 +392,7 @@ export const schemaToCsharpType = (
     }
 
     const varNames = readEnumVarNames(schemaObj, enumName, values.length);
-    const isNumeric = schemaObj.type === 'integer' || schemaObj.type === 'number';
+    const isNumeric = isNumericSchema(schemaObj);
     ctx.inlineEnums.push({name: enumName, values, isNumeric, varNames, description: schemaObj.description});
     ctx.inlineEnumsBySanitized.set(sanitizedEnumName, location);
     return sanitizedEnumName;
@@ -604,7 +608,7 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
 };
 
 const enumWire = (schema: OpenAPIV3.SchemaObject, sanitizedEnumName: string): WireValue =>
-  schema.type === 'integer' || schema.type === 'number'
+  isNumericSchema(schema)
     ? {kind: 'int-enum'}
     : {kind: 'string-enum', converter: enumConverterName(sanitizedEnumName)};
 

@@ -11,6 +11,8 @@ export interface ObjectLayout {
   kind: 'object';
   properties?: Record<string, DateLayout>;
   additional?: DateLayout;
+  /** Every declared property name, present only with `additional`, so the walker can tell a declared key that holds no date from an extra one. */
+  declared?: string[];
 }
 
 export interface ArrayLayout {
@@ -277,7 +279,11 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
 
     const layout: ObjectLayout = {kind: 'object'};
     if (Object.keys(properties).length > 0) layout.properties = properties;
-    if (additional) layout.additional = additional.layout;
+    if (additional) {
+      layout.additional = additional.layout;
+      const declared = Object.keys(schema.properties ?? {});
+      if (declared.length > 0) layout.declared = declared;
+    }
     return analysed(layout, mergeReach(reached));
   };
 

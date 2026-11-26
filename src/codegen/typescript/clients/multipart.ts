@@ -6,6 +6,14 @@ import {getTypeFromSchema} from './type-resolution.js';
 
 const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
 
+/** A multipart body as an inline object type, with each field's own type string so imports are collected from data, not from parsing `type`. */
+export interface MultipartBodyType {
+  type: string;
+  fieldTypes: string[];
+}
+
+const UNSTRUCTURED_BODY: MultipartBodyType = {type: '{ [key: string]: unknown }', fieldTypes: []};
+
 /**
  * Parses a multipart/form-data schema into an inline TypeScript object type; null if there's no multipart content.
  * Throws a codegen-time error if any property resolves to a nested object (FormData can't represent it).
@@ -17,7 +25,7 @@ export const getMultipartBodyType = (
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
-): string | null => {
+): MultipartBodyType | null => {
   if (!requestBody) return null;
 
   const content = requestBody.content;
@@ -28,16 +36,17 @@ export const getMultipartBodyType = (
   if (!multipartContent) return null;
 
   const schema = multipartContent.schema;
-  if (!schema) return '{ [key: string]: unknown }';
+  if (!schema) return UNSTRUCTURED_BODY;
 
   const resolvedSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, schema);
 
   if (!resolvedSchema.properties) {
-    return '{ [key: string]: unknown }';
+    return UNSTRUCTURED_BODY;
   }
 
   const required = new Set<string>(resolvedSchema.required ?? []);
   const propParts: string[] = [];
+  const fieldTypes: string[] = [];
 
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
     const resolvedPropSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, propSchema);
@@ -76,11 +85,12 @@ export const getMultipartBodyType = (
 
     const opt = required.has(propName) ? '' : '?';
     propParts.push(`${propName}${opt}: ${tsType}`);
+    fieldTypes.push(tsType);
   }
 
   if (propParts.length === 0) {
-    return '{ [key: string]: unknown }';
+    return UNSTRUCTURED_BODY;
   }
 
-  return `{ ${propParts.join('; ')} }`;
+  return {type: `{ ${propParts.join('; ')} }`, fieldTypes};
 };

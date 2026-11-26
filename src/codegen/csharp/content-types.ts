@@ -23,7 +23,8 @@ const EVENT_STREAM = 'text/event-stream';
 /** Bare media type, lower-cased, with any parameters stripped (`application/json; charset=utf-8`). */
 const bare = (contentType: string): string => contentType.split(';')[0]!.trim().toLowerCase();
 
-const isJson = (contentType: string): boolean => bare(contentType) === 'application/json' || bare(contentType).endsWith('+json');
+/** JSON family: `application/json` or any `+json` suffix, whatever its case or parameters. */
+export const isJson = (contentType: string): boolean => bare(contentType) === 'application/json' || bare(contentType).endsWith('+json');
 const isText = (contentType: string): boolean => bare(contentType).startsWith('text/');
 
 /** `application/x-www-form-urlencoded` and `text/event-stream` are rejected in both directions, unconditionally. */

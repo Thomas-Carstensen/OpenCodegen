@@ -1,5 +1,6 @@
 import {describe, test, expect, beforeAll, afterAll, afterEach} from 'bun:test';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {OpenAPIV3} from 'openapi-types';
@@ -134,6 +135,16 @@ describe('generated client date conversion (dateType Date)', () => {
       expect(shapes[3]!.drawnOn).toBe('2026-11-26');
     });
 
+    test('a declared non-date property beside date additionalProperties is not read as an extra key', async () => {
+      stubFetch({label: '2026-11-26', createdAt: '2026-11-26T10:30:00Z', other: '2026-11-27'});
+
+      const mixed = (await client('EventsClient').getMixed()) as Record<string, unknown>;
+
+      expect(mixed.label).toBe('2026-11-26');
+      expect(mixed.createdAt).toBeInstanceOf(Date);
+      expect(mixed.other).toEqual(new Date(2026, 10, 27));
+    });
+
     test('the user reviver sees wire strings, and the dates are converted after it', async () => {
       stubFetch({at: '2026-11-26T10:30:00Z', day: '2026-11-26', note: 'x'});
       const seen: unknown[] = [];
@@ -194,6 +205,23 @@ describe('generated client date conversion (dateType Date)', () => {
       expect(form.get('at')).toBe('2026-11-26T10:30:00.000Z');
     });
 
+    test('absent optional header and cookie params add no key, and present ones are sent', async () => {
+      stubFetch({});
+
+      await client('EventsClient').getMixed();
+      const bare = lastSent().init.headers as Record<string, string>;
+
+      await client('EventsClient').getMixed({'X-Trace': 'abc', 'X-Until': new Date(2026, 10, 26)}, {session: 's 1'});
+      const full = lastSent().init.headers as Record<string, string>;
+
+      expect(Object.keys(bare)).not.toContain('X-Trace');
+      expect(Object.keys(bare)).not.toContain('X-Until');
+      expect(Object.keys(bare)).not.toContain('Cookie');
+      expect(full['X-Trace']).toBe('abc');
+      expect(full['X-Until']).toBe('2026-11-26');
+      expect(full.Cookie).toBe('session=s%201');
+    });
+
     test('date parameters reach the path, query and headers as ISO strings', async () => {
       stubFetch([]);
 
@@ -211,4 +239,33 @@ describe('generated client date conversion (dateType Date)', () => {
       expect((init.headers as Record<string, string>)['X-Since']).toBe('2026-11-25T08:00:00.000Z');
     });
   });
+});
+
+describe('generated clients compile under tsc --strict', () => {
+  const tsc = join(import.meta.dir, '..', '..', 'node_modules', 'typescript', 'bin', 'tsc');
+
+  test.each(['string', 'Date'] as const)('dateType %p', async (dateType) => {
+    const dir = mkdtempSync(join(tmpdir(), `opencodegen-strict-${dateType}-`));
+    try {
+      const doc = JSON.parse(readFileSync(FIXTURE_SPEC, 'utf-8')) as OpenAPIV3.Document;
+      const files = generateCode(doc, {
+        source: FIXTURE_SPEC,
+        target: dir,
+        codegen: {dateType, enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'},
+      });
+      await writeGeneratedFiles(files, dir);
+      const tsconfig = {
+        compilerOptions: {target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', lib: ['ES2022', 'DOM'], strict: true, noEmit: true, skipLibCheck: true, types: []},
+        include: ['*.ts'],
+      };
+      writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
+
+      const result = spawnSync(process.execPath, [tsc, '-p', join(dir, 'tsconfig.json')], {encoding: 'utf-8'});
+
+      expect(result.stdout).toBe('');
+      expect(result.status).toBe(0);
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  }, 120_000);
 });

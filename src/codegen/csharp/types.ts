@@ -9,6 +9,7 @@ import {classifyPolymorphism, generatePolymorphicAttributes, type PolymorphismCl
 import {
   createCsharpContext,
   dictionaryType,
+  isNumericSchema,
   isResolvedThroughRef,
   resolveRequiredNullableType,
   type CsharpGenerationContext,
@@ -42,6 +43,7 @@ const mergeAllOfProperties = (
  */
 const generatePropertyDeclaration = (
   propName: string,
+  csName: string,
   propSchema: SchemaOrRef,
   isRequired: boolean,
   ctx: CsharpGenerationContext,
@@ -53,7 +55,6 @@ const generatePropertyDeclaration = (
   // is stated in exactly one place.
   const {type: fullType} = resolveRequiredNullableType(propSchema, ctx, isRequired, parentName, propName);
 
-  const csName = sanitizeIdentifier(propName);
   const requiredModifier = isRequired ? 'required ' : '';
   const accessor = config.setterStyle === 'set' ? 'get; set;' : 'get; init;';
 
@@ -82,12 +83,37 @@ const generateProperties = (
 ): string[] => {
   if (!schema.properties) return [];
   const required = new Set(schema.required ?? []);
-  const lines: string[] = [];
-  for (const [propName, propSchema] of Object.entries(schema.properties)) {
-    if (excludeProps?.has(propName)) continue;
-    lines.push(generatePropertyDeclaration(propName, propSchema, required.has(propName), ctx, parentName, config));
+  const entries = Object.entries(schema.properties).filter(([propName]) => !excludeProps?.has(propName));
+  const csNames = resolveMemberNames(
+    entries.map(([propName]) => propName),
+    parentName,
+  );
+  return entries.map(([propName, propSchema], i) =>
+    generatePropertyDeclaration(propName, csNames[i]!, propSchema, required.has(propName), ctx, parentName, config),
+  );
+};
+
+/**
+ * The C# member name of each property, in order. A member may not share its enclosing type's
+ * name (CS0542), so such a property becomes `{Type}Value`; its `[JsonPropertyName]` keeps the
+ * wire name. Throws when `{Type}Value` is itself a member of the type.
+ */
+const resolveMemberNames = (propNames: string[], typeName: string): string[] => {
+  const typeCsName = sanitizeIdentifier(typeName);
+  const csNames = propNames.map(sanitizeIdentifier);
+  const clashing = csNames.indexOf(typeCsName);
+  if (clashing === -1) return csNames;
+
+  const renamed = `${typeCsName}Value`;
+  const taken = csNames.indexOf(renamed);
+  if (taken !== -1) {
+    throw new Error(
+      `Type '${typeCsName}' has a property '${propNames[clashing]}' that would be a member named like its own type (CS0542), ` +
+        `so it is renamed '${renamed}', but property '${propNames[taken]}' already claims that name. Rename one of them in the spec.`,
+    );
   }
-  return lines;
+  csNames[clashing] = renamed;
+  return csNames;
 };
 
 /** The STJ extension-data member added when an object has both fixed properties and additionalProperties. */
@@ -299,7 +325,7 @@ export const generateInlineObjectType = (
 const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject): string => {
   const values = schema.enum as (string | number | null)[];
   const varNames = readEnumVarNames(schema, name, values.length);
-  const isNumeric = schema.type === 'integer' || schema.type === 'number';
+  const isNumeric = isNumericSchema(schema);
   return generateCsharpEnum({
     name,
     values,

@@ -29,6 +29,9 @@ const RESERVED_KEYWORDS = new Set([
  */
 export const escapeReservedKeyword = (name: string): string => (RESERVED_KEYWORDS.has(name) ? `@${name}` : name);
 
+/** Whether a raw name is a C# reserved keyword, which cannot be used unescaped as an identifier. */
+export const isReservedKeyword = (name: string): boolean => RESERVED_KEYWORDS.has(name);
+
 /**
  * Convert an arbitrary OpenAPI wire name (snake_case, kebab-case, space-separated,
  * `@`-prefixed, leading digits, ...) into a valid PascalCase C# identifier. Splits on

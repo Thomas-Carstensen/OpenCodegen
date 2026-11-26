@@ -59,6 +59,25 @@ describe('normalizeInlinedUnionVariants', () => {
     expect(pet(normalizeInlinedUnionVariants(docWith(union))).anyOf).toEqual(union.anyOf!);
   });
 
+  test('rewrites a union that sits in a components section other than schemas', () => {
+    const base = docWith(microsoftUnion({cat: 'Cat', dog: 'Dog'}));
+    const doc: OpenAPIV3.Document = {
+      ...base,
+      components: {
+        ...base.components,
+        responses: {PetResponse: {description: 'OK', content: {'application/json': {schema: microsoftUnion({cat: 'Cat', dog: 'Dog'})}}}},
+      },
+    };
+
+    const result = normalizeInlinedUnionVariants(doc);
+    const response = result.components!.responses!.PetResponse as OpenAPIV3.ResponseObject;
+
+    expect((response.content!['application/json']!.schema as OpenAPIV3.SchemaObject).oneOf).toEqual([
+      {$ref: '#/components/schemas/Cat'},
+      {$ref: '#/components/schemas/Dog'},
+    ]);
+  });
+
   test('throws when the mapping and the members describe different variant counts', () => {
     const doc = docWith(microsoftUnion({Cat: '#/components/schemas/Cat'}));
 

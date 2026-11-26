@@ -12,7 +12,7 @@ import type {ParamDateFormat} from './operation-dates.js';
 export const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
 
 /** Argument names every generated method declares itself, after the spec's positional params. */
-const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions']);
+const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions', 'cookieHeader']);
 
 /**
  * Hands out positional argument names in signature order. A name that matches one of the
@@ -160,26 +160,25 @@ export const generateMethod = (
   const presentDateValueExpr = (accessor: string, key: string, date: ParamDateFormat): string =>
     date.array ? `${accessor}[${key}].map(${wireMapper(date)}).join(',')` : wireValue(`${accessor}[${key}]`, date);
 
-  // Serializes an optional param accessed via an object property; evaluates to a string when present, `undefined` when absent.
+  // Serializes an optional param accessed via an object property, for use where the caller has checked it is present.
+  // Quoted keys: this is computed access, where a bare identifier would reference an undeclared variable.
   const optionalParamValueExpr = (param: OpenAPIV3.ParameterObject, accessor: string): string => {
-    // Quoted: this is computed access, where a bare identifier would reference an undeclared variable.
     const key = quotedKey(param.name);
     const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
     const date = paramDates.get(param);
-    const present = `${accessor}?.[${key}] !== undefined`;
-    if (date) {
-      return `${present} ? ${presentDateValueExpr(accessor, key, date)} : undefined`;
-    }
-    if (schema?.type === 'array') {
-      return `${present} ? (${accessor}[${key}] as unknown[]).map(String).join(',') : undefined`;
-    }
-    return `${present} ? String(${accessor}[${key}]) : undefined`;
+    if (date) return presentDateValueExpr(accessor, key, date);
+    if (schema?.type === 'array') return `(${accessor}[${key}] as unknown[]).map(String).join(',')`;
+    return `String(${accessor}[${key}])`;
   };
+
+  // An absent optional header adds no key, so the object stays a Record<string, string> under `strict`.
+  const optionalHeaderEntry = (param: OpenAPIV3.ParameterObject): string =>
+    `...(headerParams?.[${quotedKey(param.name)}] !== undefined ? { '${param.name}': ${optionalParamValueExpr(param, 'headerParams')} } : {})`;
 
   // Spec-declared headers come before per-request headers, so per-request overrides win.
   const specHeaderLines: string[] = [
     ...requiredHeaderParams.map((p) => `'${p.name}': ${requiredParamValueExpr(p)}`),
-    ...optionalHeaderParams.map((p) => `'${p.name}': ${optionalParamValueExpr(p, 'headerParams')}`),
+    ...optionalHeaderParams.map(optionalHeaderEntry),
   ];
 
   // Cookie values are percent-encoded (an array's joined string as one value), matching the C# generator's `Uri.EscapeDataString`.
@@ -235,15 +234,16 @@ export const generateMethod = (
   if (op.dates?.error) requestOpts.push(`errorLayout: ${JSON.stringify(op.dates.error)}`);
 
   // Merges spec headers + cookie header + per-request headers, in that precedence order.
+  let cookieStatement: string | null = null;
   if (specHeaderLines.length > 0 || cookieLines.length > 0) {
     const specHeadersObjEntries = specHeaderLines.join(', ');
     const specHeadersObj = specHeaderLines.length > 0 ? `{ ${specHeadersObjEntries} }` : '{}';
 
     let cookieHeaderExpr = '';
     if (cookieLines.length > 0) {
-      // filter(Boolean) drops empty strings from optional cookies that are absent.
-      const cookieJoinExpr = `[${cookieLines.join(', ')}].filter(Boolean).join('; ')`;
-      cookieHeaderExpr = `, 'Cookie': ${cookieJoinExpr} || undefined`;
+      // filter(Boolean) drops empty strings from optional cookies that are absent; an empty list adds no header.
+      cookieStatement = `    const cookieHeader = [${cookieLines.join(', ')}].filter(Boolean).join('; ');`;
+      cookieHeaderExpr = ", ...(cookieHeader ? { 'Cookie': cookieHeader } : {})";
     }
 
     requestOpts.push(`headers: { ...${specHeadersObj}${cookieHeaderExpr}, ...requestOptions?.headers }`);
@@ -314,6 +314,7 @@ export const generateMethod = (
   const lines: string[] = [
     ...jsDocLines,
     `  async ${methodName}(${args.join(', ')}): Promise<${op.responseType}> {`,
+    ...(cookieStatement ? [cookieStatement] : []),
     `    return this.request<${op.responseType}>('${op.method.toUpperCase()}', ${pathString}${optsArg});`,
     '  }',
   ];

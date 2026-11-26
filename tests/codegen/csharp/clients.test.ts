@@ -1240,3 +1240,66 @@ describe('generated BaseClient runtime behaviour (text assertions on the emitted
     expect(base).not.toContain('ReadAsStream()');
   });
 });
+
+describe('client file names', () => {
+  test.each([
+    ['pets', 'Pets'],
+    ['user-profile', 'user_profile'],
+  ])('throws, naming both tags, when %p and %p map to one file', (first, second) => {
+    const doc = createDoc({
+      '/a': {get: {tags: [first], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: [second], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(`'${first}' and '${second}'`);
+  });
+
+  test('an explicit empty tags list is untagged, like an absent one', () => {
+    const doc = createDoc({'/x': {get: {tags: [], operationId: 'x', responses: {'204': {description: 'OK'}}}}});
+
+    expect([...generateCsharpClients(doc, defaultConfig).keys()]).toEqual(['DefaultClient.cs']);
+  });
+});
+
+describe('error content types and 3.1 nullable multipart fields', () => {
+  test.each(['application/json; charset=utf-8', 'Application/JSON', 'application/problem+json'])(
+    'error content type %p still yields the typed ApiException<TError>',
+    (contentType) => {
+      const doc = createDoc(
+        {
+          '/pets': {
+            get: {
+              operationId: 'listPets',
+              responses: {
+                '200': {description: 'OK', content: {'application/json': {schema: {type: 'string'}}}},
+                '404': {description: 'Nope', content: {[contentType]: {schema: {$ref: '#/components/schemas/Err'}}}},
+              },
+            },
+          },
+        },
+        {Err: {type: 'object', properties: {message: {type: 'string'}}}},
+      );
+
+      expect(generateCsharpMethod(soleOperation(doc), createCsharpContext(doc))).toContain('EnsureSuccessAsync<Err>(');
+    },
+  );
+
+  test('a type: [array, null] multipart field is a list, and an array of nested objects is rejected', () => {
+    const multipart = (properties: Record<string, unknown>) =>
+      createDoc({
+        '/up': {
+          post: {
+            operationId: 'upload',
+            requestBody: {content: {'multipart/form-data': {schema: {type: 'object', properties}}}},
+            responses: {'204': {description: 'OK'}},
+          },
+        },
+      });
+
+    const ok = multipart({tags: {type: ['array', 'null'], items: {type: 'string'}}});
+    expect(generateCsharpMethod(soleOperation(ok), createCsharpContext(ok))).toContain('List<string>? tags = null');
+
+    const nested = multipart({rows: {type: ['array', 'null'], items: {type: 'object', properties: {a: {type: 'string'}}}}});
+    expect(() => generateCsharpMethod(soleOperation(nested), createCsharpContext(nested))).toThrow('array of nested objects');
+  });
+});

@@ -87,7 +87,8 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
         method,
         path,
         operationId: operation.operationId,
-        tags: operation.tags ?? ['default'],
+        // An explicit empty list means untagged, same as an absent one.
+        tags: operation.tags?.length ? operation.tags : ['default'],
         parameters: opParams,
         requestBody,
         responses: operation.responses,
@@ -114,6 +115,29 @@ export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]
   }
 
   return groups;
+};
+
+/**
+ * Throws when two tags map to the same generated client file, which would otherwise make the later
+ * one silently overwrite the earlier (`pets` and `Pets`, `user-profile` and `user_profile`).
+ * Returns each tag's file name so the caller does not derive it a second time.
+ */
+export const resolveClientFileNames = (tags: Iterable<string>, fileNameOf: (tag: string) => string): Map<string, string> => {
+  const tagByFile = new Map<string, string>();
+  const fileByTag = new Map<string, string>();
+  for (const tag of tags) {
+    const fileName = fileNameOf(tag);
+    const first = tagByFile.get(fileName);
+    if (first !== undefined) {
+      throw new Error(
+        `Tags '${first}' and '${tag}' both map to the generated client file '${fileName}', so one would overwrite the other. ` +
+          `Rename one of the tags in the OpenAPI spec.`,
+      );
+    }
+    tagByFile.set(fileName, tag);
+    fileByTag.set(tag, fileName);
+  }
+  return fileByTag;
 };
 
 /** One operation's resolved method name, with what identifies it in an error message. */

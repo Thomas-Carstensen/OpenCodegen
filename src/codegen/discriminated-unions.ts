@@ -99,8 +99,12 @@ const walk = (node: unknown, schemas: Record<string, unknown>, location: string)
 export const normalizeInlinedUnionVariants = (doc: OpenAPIV3.Document): OpenAPIV3.Document => {
   const copy = structuredClone(doc);
   const schemas = (copy.components?.schemas ?? {}) as Record<string, unknown>;
-  for (const [name, schema] of Object.entries(schemas)) {
-    walk(schema, schemas, name);
+  // Every components section (responses, requestBodies, parameters, headers, ...) can hold an inline union.
+  for (const [section, entries] of Object.entries(copy.components ?? {})) {
+    if (!isPlainObject(entries)) continue;
+    for (const [name, entry] of Object.entries(entries)) {
+      walk(entry, schemas, section === 'schemas' ? name : `components.${section}.${name}`);
+    }
   }
   walk(copy.paths, schemas, 'paths');
   return copy;

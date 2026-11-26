@@ -652,3 +652,60 @@ describe('partial declarations', () => {
     expect(output).toContain('public sealed partial record Cat : Pet');
   });
 });
+
+describe('discriminator values match the TypeScript side', () => {
+  test('an unmapped variant is selected by its exact schema name, a bare-name mapping value is honoured', () => {
+    const schemas = {
+      Shape: {
+        oneOf: [{$ref: '#/components/schemas/Circle'}, {$ref: '#/components/schemas/SquareShape'}, {$ref: '#/components/schemas/Line'}],
+        discriminator: {propertyName: 'kind', mapping: {sq: 'SquareShape'}},
+      },
+      Circle: {type: 'object'},
+      SquareShape: {type: 'object'},
+      Line: {type: 'object'},
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>;
+
+    const base = classifyPolymorphism(schemas).bases.get('Shape')!;
+
+    expect(base.variants.map((v) => v.discriminatorValue)).toEqual(['Circle', 'sq', 'Line']);
+  });
+});
+
+describe('a property named like its own type (CS0542)', () => {
+  const generate = (schemas: Record<string, unknown>) => generateCsharpTypes(createDoc(schemas), {namespace: 'Test.Api'});
+
+  test('is renamed {Type}Value and keeps its wire name', () => {
+    const code = generate({Address: {type: 'object', properties: {address: {type: 'string'}, city: {type: 'string'}}}});
+
+    expect(code).toContain('[JsonPropertyName("address")]\n    public string? AddressValue { get; init; }');
+    expect(code).not.toMatch(/ Address \{ get;/);
+  });
+
+  test('also applies when the wire name is already the type name, and to generic templates', () => {
+    const code = generate({
+      Box: {type: 'object', properties: {Box: {type: 'string'}}},
+      Page: {type: 'object', $defs: {T: {$dynamicAnchor: 'T'}}, properties: {page: {$dynamicRef: '#T'}}},
+    });
+
+    expect(code).toContain('[JsonPropertyName("Box")]\n    public string? BoxValue');
+    expect(code).toContain('[JsonPropertyName("page")]\n    public T? PageValue');
+  });
+
+  test('throws naming the type and both properties when {Type}Value is taken', () => {
+    expect(() =>
+      generate({Address: {type: 'object', properties: {address: {type: 'string'}, addressValue: {type: 'string'}}}}),
+    ).toThrow(/Address.*'address'.*AddressValue.*'addressValue'/s);
+  });
+});
+
+describe('numeric enums declared as OAS 3.1 type arrays', () => {
+  test('type: [integer, null] still emits a numeric enum', () => {
+    const code = generateCsharpTypes(
+      createDoc({Level: {type: ['integer', 'null'], enum: [1, 2, null], 'x-enum-varnames': ['Low', 'High', 'None']}}),
+      {namespace: 'Test.Api'},
+    );
+
+    expect(code).toContain('Low = 1');
+    expect(code).not.toContain('JsonConverter<Level>');
+  });
+});
