@@ -3,16 +3,66 @@ import {isRef, extractRefName, resolveIfRef} from '../../parser/resolver.js';
 import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
 import {resolveContentType} from './content-types.js';
-import {buildCookiePartLines, buildHeaderAppendLines, buildQueryAppendLines, wireToStringCall} from './params.js';
+import {
+  buildCookiePartLines,
+  buildHeaderAppendLines,
+  buildQueryAppendLines,
+  paramWireExpr,
+  wireExprNonNull,
+  wireExprNullable,
+} from './params.js';
 import {
   resolveCsharpNullability,
   resolveNullableType,
+  resolveParamWire,
   resolveRequiredNullableType,
   schemaToCsharpType,
   type CsharpGenerationContext,
+  type ParamWire,
   type SchemaOrRef,
 } from './type-map.js';
 
+/** A C# type string together with whether it is nullable — the decision travels with the string. */
+interface EmittedType {
+  type: string;
+  nullable: boolean;
+}
+
+/**
+ * Every identifier a generated method body declares itself (locals, lambda/loop variables)
+ * plus the two parameters it always owns (`body`, `cancellationToken`). A spec parameter
+ * whose name matches one is renamed by `createParamNamer`, since a clash is a compile error
+ * (CS0136/CS0100). Add to this set whenever the emitted body below declares a new name —
+ * `tests/codegen/csharp/clients.test.ts` fails if a declared local is missing from it.
+ */
+export const RESERVED_METHOD_NAMES: ReadonlySet<string> = new Set([
+  'path',
+  'query',
+  'request',
+  'response',
+  'form',
+  'cookieParts',
+  'body',
+  'cancellationToken',
+  'item',
+  'x',
+]);
+
+/**
+ * Allocate a unique C# parameter name per spec name: the usual camelCase name when free, and
+ * `{name}Param` (then `{name}Param2`, ...) when it would collide with a generated identifier
+ * or an earlier parameter (e.g. query `id` and path `id`, or two headers that camelCase alike).
+ */
+const createParamNamer = (): ((wireName: string) => string) => {
+  const taken = new Set(RESERVED_METHOD_NAMES);
+  return (wireName) => {
+    const base = toParamName(wireName);
+    let candidate = base;
+    for (let n = 1; taken.has(candidate); n++) candidate = n === 1 ? `${base}Param` : `${base}Param${n}`;
+    taken.add(candidate);
+    return candidate;
+  };
+};
 
 
 /** The C# shape of an operation's success response. */
@@ -76,12 +126,14 @@ const resolveResponseShape = (
 };
 
 /**
- * Resolve whether an operation's declared error responses (4xx/5xx/`default`) all
- * reference exactly one schema by `$ref` — the case that gets a typed
+ * Resolve the C# type of an operation's declared error responses (4xx/5xx/`default`) when
+ * they all reference exactly one schema by `$ref` — the case that gets a typed
  * `ApiException<TError>`. An inline schema, non-JSON content type, or differing `$ref`
- * breaks uniformity and falls back to a plain `ApiException`.
+ * breaks uniformity and falls back to a plain `ApiException` (null here). The type comes
+ * from the shared resolver, not the schema's name, so a `$ref` to an alias or `{}` schema
+ * substitutes the type it resolves to.
  */
-const resolveErrorRefName = (
+const resolveErrorType = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   ctx: CsharpGenerationContext,
 ): string | null => {
@@ -112,21 +164,22 @@ const resolveErrorRefName = (
     refNames.add(refName);
   }
 
-  return sawAny && uniform && refNames.size === 1 ? [...refNames][0]! : null;
+  if (!(sawAny && uniform && refNames.size === 1)) return null;
+  return schemaToCsharpType({$ref: `#/components/schemas/${[...refNames][0]!}`}, ctx);
 };
 
 /** One flattened parameter derived from a multipart/form-data schema's properties. */
 interface MultipartField {
   wireName: string;
   varName: string;
+  /** The emitted C# type, `?`-suffixed exactly when `nullable`. */
   csType: string;
   isFile: boolean;
   isArray: boolean;
   required: boolean;
-  /** Schema the wire value is rendered from (the item schema for an array field). */
-  valueSchema?: OpenAPIV3.SchemaObject;
-  /** Whether the *emitted* C# type is nullable — set where `csType` is decided, never
-   *  re-derived by sniffing `csType` for a trailing `?`. */
+  /** How the value (the element, for an array field) renders to its wire string; null for a file part. */
+  wire: ParamWire | null;
+  /** Whether the *emitted* C# type is nullable — decided where `csType` is built. */
   nullable: boolean;
 }
 
@@ -135,6 +188,7 @@ const resolveMultipartFields = (
   schema: SchemaOrRef | undefined,
   ctx: CsharpGenerationContext,
   methodName: string,
+  claimName: (wireName: string) => string,
 ): MultipartField[] => {
   if (!schema) return [];
   const resolved = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, schema);
@@ -146,7 +200,7 @@ const resolveMultipartFields = (
   for (const [propName, propSchemaRaw] of Object.entries(resolved.properties)) {
     const propSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchemaRaw);
     const isRequired = required.has(propName);
-    const varName = toParamName(propName);
+    const varName = claimName(propName);
 
     if (propSchema.type === 'array' && propSchema.items) {
       const itemSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchema.items);
@@ -161,12 +215,15 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
-        csType: `List<${itemType}>`,
+        csType: isRequired ? `List<${itemType}>` : `List<${itemType}>?`,
         isFile,
         isArray: true,
         required: isRequired,
         nullable: !isRequired,
-        valueSchema: itemSchema,
+        // `itemType` above is the non-null element type, so elements are never nullable.
+        wire: isFile
+          ? null
+          : {value: resolveParamWire(propSchema.items, ctx, methodName, propName).value, itemNullable: false},
       });
       continue;
     }
@@ -183,12 +240,12 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
-        csType: 'Stream',
+        csType: isRequired ? 'Stream' : 'Stream?',
         isFile: true,
         isArray: false,
         required: isRequired,
         nullable: !isRequired,
-        valueSchema: propSchema,
+        wire: null,
       });
       continue;
     }
@@ -201,7 +258,7 @@ const resolveMultipartFields = (
       isArray: false,
       required: isRequired,
       nullable,
-      valueSchema: propSchema,
+      wire: resolveParamWire(propSchemaRaw, ctx, methodName, propName),
     });
   }
 
@@ -210,11 +267,53 @@ const resolveMultipartFields = (
   return [...fields.filter((f) => f.required), ...fields.filter((f) => !f.required)];
 };
 
-/** `Type name` (required) or `Type? name = null` (optional), the latter always nullable. */
-const formatParam = (csType: string, varName: string, required: boolean): string => {
-  if (required) return `${csType} ${varName}`;
-  const nullableType = csType.endsWith('?') ? csType : `${csType}?`;
-  return `${nullableType} ${varName} = null`;
+/**
+ * `Type name` (required) or `Type? name = null` (optional). An optional parameter's emitted
+ * type is nullable by construction (the required/nullable cross-product collapses it), so
+ * `= null` is always legal; a non-nullable optional would be a bug in the caller.
+ */
+const formatParam = (emitted: EmittedType, varName: string, required: boolean): string => {
+  if (required) return `${emitted.type} ${varName}`;
+  if (!emitted.nullable) {
+    throw new Error(`Internal error: optional parameter '${varName}' has the non-nullable type '${emitted.type}'.`);
+  }
+  return `${emitted.type} ${varName} = null`;
+};
+
+/** One parameter's resolved emission data, computed once per parameter. */
+interface ParamEmission extends EmittedType {
+  varName: string;
+  wire: ParamWire;
+  /** The parameter with its `schema` `$ref`-resolved, which is what `params.ts` expects. */
+  serializable: OpenAPIV3.ParameterObject;
+}
+
+/**
+ * The C# expression for a path template: literal pieces as escaped string literals, each
+ * `{name}` (every occurrence) as the invariantly formatted, percent-encoded value. A value is
+ * escaped whole, so `a/b?c` can't change the URL's structure.
+ */
+const buildPathExpression = (
+  operation: RawOperation,
+  pathParams: OpenAPIV3.ParameterObject[],
+  emissionOf: (p: OpenAPIV3.ParameterObject) => ParamEmission,
+): string => {
+  const pieces = operation.path.split(/(\{[^}]*\})/).filter((piece) => piece !== '');
+  const exprs = pieces.map((piece) => {
+    if (!(piece.startsWith('{') && piece.endsWith('}'))) return formatCsharpStringLiteral(piece);
+
+    const name = piece.slice(1, -1);
+    const param = pathParams.find((p) => p.name === name);
+    if (!param) {
+      throw new Error(
+        `Operation '${operation.method.toUpperCase()} ${operation.path}': the path template uses '{${name}}' but no ` +
+          `path parameter named '${name}' is declared.`,
+      );
+    }
+    const e = emissionOf(param);
+    return `Uri.EscapeDataString(${paramWireExpr(e.serializable, e.varName, e.nullable, e.wire)})`;
+  });
+  return exprs.length > 0 ? exprs.join(' + ') : '""';
 };
 
 const HTTP_METHOD_PROPERTY: Record<string, string> = {
@@ -246,36 +345,39 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   const requiredQueryParams = queryParams.filter((p) => p.required);
   const optionalQueryParams = queryParams.filter((p) => !p.required);
 
-  const paramVarName = (p: OpenAPIV3.ParameterObject) => toParamName(p.name);
+  // Names are claimed in parameter-list order (see below), so an earlier parameter keeps its
+  // natural name when a later one collides with it.
+  const claimName = createParamNamer();
 
-  // Cache each parameter's resolved type/nullability by identity: re-resolving a schema
-  // containing an inline enum re-synthesizes it, so calling this twice for the same
-  // parameter would emit a duplicate enum/converter (CS0101).
-  const resolvedParams = new Map<OpenAPIV3.ParameterObject, {type: string; nullable: boolean}>();
-  const resolveParam = (p: OpenAPIV3.ParameterObject): {type: string; nullable: boolean} => {
-    const cached = resolvedParams.get(p);
+  // Each parameter is resolved exactly once, by identity: re-resolving a schema containing an
+  // inline enum re-synthesizes it, which would emit a duplicate enum/converter (CS0101).
+  const emissions = new Map<OpenAPIV3.ParameterObject, ParamEmission>();
+  const emissionOf = (p: OpenAPIV3.ParameterObject): ParamEmission => {
+    const cached = emissions.get(p);
     if (cached) return cached;
 
-    const resolved: {type: string; nullable: boolean} = p.schema
+    const emitted: EmittedType = p.schema
       ? resolveRequiredNullableType(p.schema, ctx, p.required === true, methodName, p.name)
       : {type: 'object?', nullable: true};
+    // params.ts expects `p.schema` already resolved; `walkOperations` resolves a `$ref`
+    // parameter but not a `$ref` living at `param.schema`, so resolve it here.
+    const serializable: OpenAPIV3.ParameterObject = p.schema
+      ? {...p, schema: resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, p.schema)}
+      : p;
 
-    resolvedParams.set(p, resolved);
+    const resolved: ParamEmission = {
+      ...emitted,
+      varName: claimName(p.name),
+      wire: resolveParamWire(p.schema, ctx, methodName, p.name),
+      serializable,
+    };
+    emissions.set(p, resolved);
     return resolved;
   };
-  const paramType = (p: OpenAPIV3.ParameterObject) => resolveParam(p).type;
-  // Whether the *emitted* type is nullable — decides whether params.ts needs a null
-  // guard, not `param.required` alone (a required param can still be schema-nullable).
-  const paramNullable = (p: OpenAPIV3.ParameterObject) => resolveParam(p).nullable;
-
-  // params.ts expects `p.schema` already resolved; `walkOperations` resolves a `$ref`
-  // parameter but not a `$ref` living at `param.schema`, so resolve it here.
-  const paramForSerialization = (p: OpenAPIV3.ParameterObject): OpenAPIV3.ParameterObject =>
-    p.schema ? {...p, schema: resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, p.schema)} : p;
 
   // --- Response & error shape -------------------------------------------------------
   const responseShape = resolveResponseShape(raw.responses, ctx, methodName);
-  const errorRefName = resolveErrorRefName(raw.responses, ctx);
+  const errorType = resolveErrorType(raw.responses, ctx);
   const returnType = responseShape.kind === 'bodyless' ? 'Task' : `Task<${responseTypeString(responseShape)}>`;
 
   // --- Request body ------------------------------------------------------------------
@@ -283,78 +385,78 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   const contentResolution = requestBody ? resolveContentType(requestBody.content, methodName, 'request') : null;
   const bodyRequired = requestBody?.required === true;
   let multipartFields: MultipartField[] = [];
-  let jsonBody: {type: string; nullable: boolean} | null = null;
+  let jsonBody: EmittedType | null = null;
   let binaryBody = false;
+
+  // --- Parameter list, in the fixed order ---------------------------------------------
+  // Resolution and name claiming happen here, in list order, so the body (whose name `body`
+  // is always reserved) and multipart fields take their names in the position they appear.
+  const argList: string[] = [];
+  for (const p of pathParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
+  for (const p of requiredHeaderParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
+  for (const p of requiredCookieParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
+  for (const p of requiredQueryParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
 
   if (contentResolution?.family === 'json') {
     const schema = contentResolution.mediaType.schema;
-    // `nullable` comes out of the resolver, not from sniffing the formatted type string.
     jsonBody = schema
       ? resolveRequiredNullableType(schema, ctx, bodyRequired, methodName, 'Body')
       : {type: 'object?', nullable: true};
+    argList.push(formatParam(jsonBody, 'body', bodyRequired));
   } else if (contentResolution?.family === 'binary') {
     binaryBody = true;
+    argList.push(formatParam({type: bodyRequired ? 'Stream' : 'Stream?', nullable: !bodyRequired}, 'body', bodyRequired));
   } else if (contentResolution?.family === 'multipart') {
-    multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, methodName);
+    multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, methodName, claimName);
+    for (const f of multipartFields) argList.push(formatParam({type: f.csType, nullable: f.nullable}, f.varName, f.required));
   }
 
-  // --- Parameter list, in the fixed order ---------------------------------------------
-  const argList: string[] = [];
-  for (const p of pathParams) argList.push(formatParam(paramType(p), paramVarName(p), true));
-  for (const p of requiredHeaderParams) argList.push(formatParam(paramType(p), paramVarName(p), true));
-  for (const p of requiredCookieParams) argList.push(formatParam(paramType(p), paramVarName(p), true));
-  for (const p of requiredQueryParams) argList.push(formatParam(paramType(p), paramVarName(p), true));
-
-  if (jsonBody !== null) {
-    argList.push(formatParam(jsonBody.type, 'body', bodyRequired));
-  } else if (binaryBody) {
-    argList.push(formatParam('Stream', 'body', bodyRequired));
-  } else if (multipartFields.length > 0) {
-    for (const f of multipartFields) argList.push(formatParam(f.csType, f.varName, f.required));
-  }
-
-  for (const p of optionalQueryParams) argList.push(formatParam(paramType(p), paramVarName(p), false));
-  for (const p of optionalHeaderParams) argList.push(formatParam(paramType(p), paramVarName(p), false));
-  for (const p of optionalCookieParams) argList.push(formatParam(paramType(p), paramVarName(p), false));
+  for (const p of optionalQueryParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
+  for (const p of optionalHeaderParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
+  for (const p of optionalCookieParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
   argList.push('CancellationToken cancellationToken = default');
 
   // --- Method body ---------------------------------------------------------------------
   const lines: string[] = [];
 
-  let pathExpr = raw.path;
-  for (const p of pathParams) pathExpr = pathExpr.replace(`{${p.name}}`, `{${paramVarName(p)}}`);
-  const pathLiteral = pathParams.length > 0 ? `$"${pathExpr}"` : `"${raw.path}"`;
-  lines.push(`var path = ${pathLiteral};`);
+  // A nullable path value has no segment to render; fail loudly rather than send `/files/`.
+  // ThrowIfNull also flips the compiler's null-state, so the value expression needs no `!`.
+  for (const p of pathParams) {
+    const e = emissionOf(p);
+    if (e.nullable) lines.push(`ArgumentNullException.ThrowIfNull(${e.varName});`);
+  }
+  lines.push(`var path = ${buildPathExpression(raw, pathParams, emissionOf)};`);
+
+  const paramLines = (
+    build: (e: ParamEmission, p: OpenAPIV3.ParameterObject) => string[],
+    params: OpenAPIV3.ParameterObject[],
+  ): string[] => params.flatMap((p) => build(emissionOf(p), p));
 
   if (queryParams.length > 0) {
     lines.push('var query = new List<string>();');
-    for (const p of requiredQueryParams)
-      lines.push(...buildQueryAppendLines(paramForSerialization(p), paramVarName(p), methodName, paramNullable(p)));
-    for (const p of optionalQueryParams)
-      lines.push(...buildQueryAppendLines(paramForSerialization(p), paramVarName(p), methodName, paramNullable(p)));
+    const buildQuery = (e: ParamEmission) => buildQueryAppendLines(e.serializable, e.varName, methodName, e.nullable, e.wire);
+    lines.push(...paramLines(buildQuery, requiredQueryParams), ...paramLines(buildQuery, optionalQueryParams));
     lines.push('path = BuildPath(path, query);');
   }
 
   lines.push(`using var request = new HttpRequestMessage(HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, BuildUri(path));`);
 
-  for (const p of requiredHeaderParams) lines.push(...buildHeaderAppendLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
-  for (const p of optionalHeaderParams) lines.push(...buildHeaderAppendLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
+  const buildHeader = (e: ParamEmission) => buildHeaderAppendLines(e.serializable, e.varName, e.nullable, e.wire);
+  lines.push(...paramLines(buildHeader, requiredHeaderParams), ...paramLines(buildHeader, optionalHeaderParams));
 
   if (cookieParams.length > 0) {
     lines.push('var cookieParts = new List<string>();');
-    for (const p of requiredCookieParams) lines.push(...buildCookiePartLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
-    for (const p of optionalCookieParams) lines.push(...buildCookiePartLines(paramForSerialization(p), paramVarName(p), paramNullable(p)));
+    const buildCookie = (e: ParamEmission) => buildCookiePartLines(e.serializable, e.varName, e.nullable, e.wire);
+    lines.push(...paramLines(buildCookie, requiredCookieParams), ...paramLines(buildCookie, optionalCookieParams));
     lines.push('if (cookieParts.Count > 0) request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", cookieParts));');
   }
-
-  const binaryBodyNullable = !bodyRequired;
 
   if (jsonBody !== null) {
     const create = 'JsonContent.Create(body, options: JsonOptions)';
     lines.push(jsonBody.nullable ? `if (body is not null) request.Content = ${create};` : `request.Content = ${create};`);
   } else if (binaryBody) {
     const content = 'new StreamContent(body)';
-    lines.push(binaryBodyNullable ? `if (body is not null) request.Content = ${content};` : `request.Content = ${content};`);
+    lines.push(!bodyRequired ? `if (body is not null) request.Content = ${content};` : `request.Content = ${content};`);
   } else if (multipartFields.length > 0) {
     lines.push('using var form = new MultipartFormDataContent();');
     for (const f of multipartFields) lines.push(...buildMultipartFieldLines(f));
@@ -366,8 +468,8 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   const responseDecl = responseShape.kind === 'binary' ? 'var response' : 'using var response';
   lines.push(`${responseDecl} = await SendAsync(request, ${completionOption}, cancellationToken).ConfigureAwait(false);`);
 
-  const ensureCall = errorRefName
-    ? `await EnsureSuccessAsync<${sanitizeIdentifier(errorRefName)}>(response, cancellationToken).ConfigureAwait(false);`
+  const ensureCall = errorType
+    ? `await EnsureSuccessAsync<${errorType}>(response, cancellationToken).ConfigureAwait(false);`
     : 'await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);';
 
   if (responseShape.kind === 'binary') {
@@ -382,13 +484,15 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   if (responseShape.kind === 'json') {
     // A nullable response schema permits an empty/null body; a non-nullable one treats it
     // as a contract violation and throws inside ReadJsonAsync rather than returning null.
+    // The nullable form (`int?`) is the type argument, not its stripped base: with an
+    // unconstrained `T`, `T?` is only a nullable annotation for a value type, so reading `int`
+    // would hand back 0 for an empty body instead of null.
     const reader = responseShape.nullable ? 'ReadJsonOrDefaultAsync' : 'ReadJsonAsync';
-    const readType = responseShape.type.endsWith('?') ? responseShape.type.slice(0, -1) : responseShape.type;
-    lines.push(`return await ${reader}<${readType}>(response, cancellationToken).ConfigureAwait(false);`);
+    lines.push(`return await ${reader}<${responseShape.type}>(response, cancellationToken).ConfigureAwait(false);`);
   } else if (responseShape.kind === 'text') {
     lines.push('return await ReadTextAsync(response, cancellationToken).ConfigureAwait(false);');
   } else if (responseShape.kind === 'binary') {
-    lines.push('return ReadFileResponse(response);');
+    lines.push('return await ReadFileResponseAsync(response, cancellationToken).ConfigureAwait(false);');
   }
 
   const bodyStr = lines.map((l) => `        ${l}`).join('\n');
@@ -419,21 +523,18 @@ const responseTypeString = (shape: ResponseShape): string => {
  */
 const buildMultipartFieldLines = (field: MultipartField): string[] => {
   const wireName = formatCsharpStringLiteral(field.wireName);
-  const call = wireToStringCall(field.valueSchema);
-  const nullable = field.nullable;
-  const addOne = field.isFile
-    ? (v: string) => `form.Add(new StreamContent(${v}), ${wireName}, ${wireName});`
-    : (v: string) => `form.Add(new StringContent(${v}${call} ?? string.Empty), ${wireName});`;
+  const guard = field.nullable ? `if (${field.varName} is not null) ` : '';
 
   if (field.isArray) {
-    // Item type is never nullable-annotated, so `?.` here would fail to compile for a
-    // non-nullable value type (e.g. `List<int>`) — use a plain `.ToString()` instead.
-    const loop = `foreach (var item in ${field.varName}) form.Add(${
-      field.isFile ? 'new StreamContent(item)' : `new StringContent(item${call} ?? string.Empty)`
-    }, ${wireName}${field.isFile ? `, ${wireName}` : ''});`;
-    return nullable ? [`if (${field.varName} is not null) ${loop}`] : [loop];
+    // The wire value renders per element (`item`), never from the list itself.
+    const addItem = field.wire
+      ? `new StringContent(${field.wire.itemNullable ? `${wireExprNullable('item', field.wire.value)} ?? string.Empty` : wireExprNonNull('item', field.wire.value, false)}), ${wireName}`
+      : `new StreamContent(item), ${wireName}, ${wireName}`;
+    return [`${guard}foreach (var item in ${field.varName}) form.Add(${addItem});`];
   }
 
-  const line = addOne(field.varName);
-  return nullable ? [`if (${field.varName} is not null) ${line}`] : [line];
+  if (field.wire) {
+    return [`${guard}form.Add(new StringContent(${wireExprNonNull(field.varName, field.wire.value, field.nullable)}), ${wireName});`];
+  }
+  return [`${guard}form.Add(new StreamContent(${field.varName}), ${wireName}, ${wireName});`];
 };

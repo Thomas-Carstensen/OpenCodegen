@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {formatCsharpStringLiteral} from './identifiers.js';
 import {getNonNullTypes} from '../../parser/resolver.js';
+import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
 
 /**
  * Query/header/cookie parameter serialization for the C# generator, matching the TS
@@ -57,54 +58,91 @@ export const getQueryArrayJoin = (param: OpenAPIV3.ParameterObject, operationId:
 };
 
 /**
- * The `.ToString(...)` call that renders a value for the wire. Never a bare `.ToString()`:
- * that uses `CurrentCulture`, so on a da-DK machine a double serializes as "1,5" and a
- * DateTimeOffset as "22-08-2026 12:00:00 +02:00" — both rejected or misparsed by the server.
- * Dates get their ISO-8601 round-trip formats; booleans lower-case to JSON's `true`/`false`.
+ * The null-conditional-safe call suffix that renders a non-enum value for the wire. Never a
+ * bare `.ToString()`: that uses `CurrentCulture`, so on a da-DK machine a double serializes
+ * as "1,5" and a DateTimeOffset as "22-08-2026 12:00:00 +02:00" — both rejected or misparsed
+ * by the server. Dates get their ISO-8601 round-trip formats; booleans lower-case to JSON's
+ * `true`/`false`.
  */
-/** The parameter's own schema (already `$ref`-resolved by method.ts before it reaches here). */
-const schemaOf = (param: OpenAPIV3.ParameterObject): OpenAPIV3.SchemaObject | undefined =>
-  param.schema as OpenAPIV3.SchemaObject | undefined;
-
-/** The element schema of an array parameter, for per-item wire formatting. */
-const itemSchemaOf = (param: OpenAPIV3.ParameterObject): OpenAPIV3.SchemaObject | undefined => {
-  const schema = schemaOf(param);
-  return schema && 'items' in schema ? (schema.items as OpenAPIV3.SchemaObject | undefined) : undefined;
-};
-
-export const wireToStringCall = (schema?: OpenAPIV3.SchemaObject): string => {
-  if (schema?.type === 'string' && schema.format === 'date-time') return '.ToString("O", CultureInfo.InvariantCulture)';
-  if (schema?.type === 'string' && schema.format === 'date') return '.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)';
-  if (schema?.type === 'boolean') return '.ToString().ToLowerInvariant()';
-  if (schema?.type === 'string') return '.ToString()';
-  return '.ToString(CultureInfo.InvariantCulture)';
+const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format'], 'object'>): string => {
+  switch (format) {
+    case 'date-time':
+      return '.ToString("O", CultureInfo.InvariantCulture)';
+    case 'date':
+      return '.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)';
+    case 'boolean':
+      return '.ToString().ToLowerInvariant()';
+    case 'string':
+      return '.ToString()';
+    case 'number':
+      return '.ToString(CultureInfo.InvariantCulture)';
+  }
 };
 
 /**
- * `x.ToString()` expression for a single (non-array) value. Qualifies with `?.` based on
- * whether the *emitted C# type* is nullable, not `param.required` — a required param can
- * still be schema-nullable, and `?.` on a non-nullable value type is a compile error.
+ * Wire-string expression for `value`, which the generated code has already established is
+ * not null (or whose type is not nullable at all).
+ *
+ * @param declaredNullable - Whether `value`'s *declared* C# type is nullable. A nullable value
+ *   type (`int?`, an enum) is `Nullable<T>`, which has no `ToString(IFormatProvider)` and no
+ *   implicit conversion to `T`, so it must be unwrapped with `.Value` even after a null check.
  */
-const scalarStringExpr = (varName: string, nullable: boolean, schema?: OpenAPIV3.SchemaObject): string => {
-  const call = wireToStringCall(schema);
-  return nullable ? `${varName}?${call}` : `${varName}${call}`;
+export const wireExprNonNull = (value: string, wire: WireValue, declaredNullable: boolean): string => {
+  const unwrapped = declaredNullable && isValueTypeWire(wire) ? `${value}.Value` : value;
+  switch (wire.kind) {
+    case 'int-enum':
+      return `((int)${unwrapped}).ToString(CultureInfo.InvariantCulture)`;
+    case 'string-enum':
+      return `${wire.converter}.ToWire(${unwrapped})`;
+    case 'scalar':
+      if (wire.format === 'object') return `(Convert.ToString(${value}, CultureInfo.InvariantCulture) ?? string.Empty)`;
+      return `${unwrapped}${scalarCall(wire.format)}`;
+  }
 };
 
-/** `string.Join(sep, items.Select(...))` expression, or a null-propagating ternary when nullable. */
-const arrayJoinExpr = (varName: string, sep: string, nullable: boolean, itemSchema?: OpenAPIV3.SchemaObject): string => {
-  const call = wireToStringCall(itemSchema);
-  const joined = `string.Join(${formatCsharpStringLiteral(sep)}, ${varName}.Select(x => x?${call} ?? string.Empty))`;
-  return nullable ? `(${varName} is null ? null : ${joined})` : joined;
+/** Wire-string expression for a nullable `value`: `null` when `value` is null, never throws. */
+export const wireExprNullable = (value: string, wire: WireValue): string => {
+  switch (wire.kind) {
+    case 'int-enum':
+    case 'string-enum':
+      return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
+    case 'scalar':
+      if (wire.format === 'object') return `Convert.ToString(${value}, CultureInfo.InvariantCulture)`;
+      return `${value}?${scalarCall(wire.format)}`;
+  }
 };
+
+/** Lambda rendering one array element to its wire string, honouring the element type's nullability. */
+const elementLambda = (wire: ParamWire): string =>
+  wire.itemNullable
+    ? `x => ${wireExprNullable('x', wire.value)} ?? string.Empty`
+    : `x => ${wireExprNonNull('x', wire.value, false)}`;
+
+/** `string.Join(sep, items.Select(...))` expression; `value` must be non-null here. */
+const arrayJoinExpr = (varName: string, sep: string, wire: ParamWire): string =>
+  `string.Join(${formatCsharpStringLiteral(sep)}, ${varName}.Select(${elementLambda(wire)}))`;
 
 /** `items.Select(...)` expression (each item stringified) for the default explode-per-item case. */
-const arraySelectExpr = (varName: string, nullable: boolean, itemSchema?: OpenAPIV3.SchemaObject): string =>
-  `${varName}${nullable ? '?' : ''}.Select(x => x?${wireToStringCall(itemSchema)} ?? string.Empty)`;
+const arraySelectExpr = (varName: string, nullable: boolean, wire: ParamWire): string =>
+  `${varName}${nullable ? '?' : ''}.Select(${elementLambda(wire)})`;
+
+/**
+ * Wire-string expression for a header/cookie/path value that is already past its null guard:
+ * arrays comma-join (the only style OAS allows there), scalars render directly.
+ *
+ * @param declaredNullable - Whether the parameter's *emitted C# type* is nullable.
+ */
+export const paramWireExpr = (
+  param: OpenAPIV3.ParameterObject,
+  varName: string,
+  declaredNullable: boolean,
+  wire: ParamWire,
+): string => (isArraySchema(param) ? arrayJoinExpr(varName, ',', wire) : wireExprNonNull(varName, wire.value, declaredNullable));
 
 /**
  * Build the statement appending one query parameter to the `query` list-builder. Always
  * a single unconditional call — `AppendQueryParam`/`AppendQueryParams` on `BaseClient`
- * silently skip a null value, so a nullable param just passes a `?.`-qualified expression.
+ * silently skip a null value, so a nullable param just passes a null-propagating expression.
  *
  * @param nullable - Whether the parameter's *emitted C# type* is nullable.
  */
@@ -113,45 +151,48 @@ export const buildQueryAppendLines = (
   varName: string,
   operationId: string,
   nullable: boolean,
+  wire: ParamWire,
 ): string[] => {
   const wireName = formatCsharpStringLiteral(param.name);
 
   if (isArraySchema(param)) {
     const join = getQueryArrayJoin(param, operationId);
-    if (join === null) {
-      return [`AppendQueryParams(query, ${wireName}, ${arraySelectExpr(varName, nullable, itemSchemaOf(param))});`];
-    }
-    return [`AppendQueryParam(query, ${wireName}, ${arrayJoinExpr(varName, join, nullable, itemSchemaOf(param))});`];
+    if (join === null) return [`AppendQueryParams(query, ${wireName}, ${arraySelectExpr(varName, nullable, wire)});`];
+    const joined = arrayJoinExpr(varName, join, wire);
+    return [`AppendQueryParam(query, ${wireName}, ${nullable ? `(${varName} is null ? null : ${joined})` : joined});`];
   }
 
-  return [`AppendQueryParam(query, ${wireName}, ${scalarStringExpr(varName, nullable, schemaOf(param))});`];
+  const valueExpr = nullable ? wireExprNullable(varName, wire.value) : wireExprNonNull(varName, wire.value, false);
+  return [`AppendQueryParam(query, ${wireName}, ${valueExpr});`];
 };
 
 /**
  * Build the statement(s) adding one header parameter to the outgoing request.
  * Array header values only ever join with `,` (the only style OAS allows for headers).
  */
-export const buildHeaderAppendLines = (param: OpenAPIV3.ParameterObject, varName: string, nullable: boolean): string[] => {
-  const wireName = formatCsharpStringLiteral(param.name);
-  // Inside the `if (varName is not null)` guard below (emitted whenever nullable),
-  // varName is known non-null — build the non-nullable form either way.
-  const valueExpr = isArraySchema(param)
-    ? arrayJoinExpr(varName, ',', false, itemSchemaOf(param))
-    : scalarStringExpr(varName, false, schemaOf(param));
-  const line = `request.Headers.TryAddWithoutValidation(${wireName}, ${valueExpr});`;
+export const buildHeaderAppendLines = (
+  param: OpenAPIV3.ParameterObject,
+  varName: string,
+  nullable: boolean,
+  wire: ParamWire,
+): string[] => {
+  const line = `request.Headers.TryAddWithoutValidation(${formatCsharpStringLiteral(param.name)}, ${paramWireExpr(param, varName, nullable, wire)});`;
   return nullable ? [`if (${varName} is not null) ${line}`] : [line];
 };
 
 /**
  * Build the statement(s) pushing one cookie parameter's `name=value` fragment onto a
  * `cookieParts` list, later joined with `; ` into a single `Cookie` header — same wire
- * shape as the TS generator. Array cookie values only ever join with `,`.
+ * shape as the TS generator, value percent-encoded. Array cookie values only ever join
+ * with `,` (the joined string is encoded as one value, as on the TS side).
  */
-export const buildCookiePartLines = (param: OpenAPIV3.ParameterObject, varName: string, nullable: boolean): string[] => {
-  const wireName = param.name;
-  const valueExpr = isArraySchema(param)
-    ? arrayJoinExpr(varName, ',', false, itemSchemaOf(param))
-    : scalarStringExpr(varName, false, schemaOf(param));
-  const line = `cookieParts.Add($"${wireName}={${valueExpr}}");`;
+export const buildCookiePartLines = (
+  param: OpenAPIV3.ParameterObject,
+  varName: string,
+  nullable: boolean,
+  wire: ParamWire,
+): string[] => {
+  const namePrefix = formatCsharpStringLiteral(`${param.name}=`);
+  const line = `cookieParts.Add(${namePrefix} + Uri.EscapeDataString(${paramWireExpr(param, varName, nullable, wire)}));`;
   return nullable ? [`if (${varName} is not null) ${line}`] : [line];
 };

@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {isRef, resolveIfRef, extractRefName} from '../../parser/resolver.js';
+import {isRef, resolveIfRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
 import {classifyGenerics, type GenericsClassification} from '../generics.js';
 import {escapeReservedKeyword, formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier} from './identifiers.js';
 import {readEnumVarNames} from '../schema-extensions.js';
@@ -9,7 +9,7 @@ import {classifyPolymorphism, generatePolymorphicAttributes, type PolymorphismCl
 import {
   createCsharpContext,
   getAdditionalPropertiesType,
-  isPrimitiveAliasSchema,
+  isResolvedThroughRef,
   resolveRequiredNullableType,
   type CsharpGenerationContext,
   type SchemaOrRef,
@@ -125,7 +125,9 @@ const wrapDeclaration = (
   const modStr = modifier ? `${modifier} ` : '';
   const bodyStr = body.length ? `${body.join('\n\n')}\n` : '';
   const generics = typeParams ? `<${typeParams}>` : '';
-  return `${jsDoc}${attrs}public ${modStr}${keyword} ${sanitizeIdentifier(name)}${generics}${extendsClause}\n{\n${bodyStr}}`;
+  // `partial` on every class/record so a consumer can extend a generated type from a file of
+  // their own. `sealed`/`abstract` stay: they apply to the type as a whole across all parts.
+  return `${jsDoc}${attrs}public ${modStr}partial ${keyword} ${sanitizeIdentifier(name)}${generics}${extendsClause}\n{\n${bodyStr}}`;
 };
 
 /** Generic template: `public sealed class PagedResult<T> { ... }`. Always sealed (never a base). */
@@ -309,6 +311,12 @@ const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject): st
   });
 };
 
+/** What is unsupported about a top-level schema, in the schema's own terms, for the error message. */
+const describeUnsupportedShape = (schema: OpenAPIV3.SchemaObject): string => {
+  const types = getNonNullTypes(schema);
+  return types.length > 0 ? `type: ${types.map((t) => `'${t}'`).join(' | ')}` : 'no recognized type, properties or composition';
+};
+
 /** Pre-scan: names that are the single-$ref base of some other schema's `allOf` — emitted unsealed. */
 const collectAllOfBaseNames = (schemas: Record<string, SchemaOrRef>): Set<string> => {
   const bases = new Set<string>();
@@ -422,16 +430,18 @@ export const generateCsharpTypes = (
       continue;
     }
 
-    if (isPrimitiveAliasSchema(schema)) {
-      // Resolve-through alias: nothing is emitted; every $ref to it resolves straight to
-      // the primitive C# type at the reference site instead (type-map.ts's $ref branch).
+    if (isResolvedThroughRef(schema)) {
+      // Resolve-through alias (a bare primitive, or the any-JSON `{}`): nothing is emitted;
+      // every $ref to it resolves straight to its C# type at the reference site instead
+      // (type-map.ts's $ref branch).
       continue;
     }
 
     throw new Error(
-      `Schema '${name}' has an unsupported top-level shape for C# generation (type: '${String(schema.type)}'). ` +
-        `C# has no direct equivalent of a top-level type alias for a bare array — give it a home ` +
-        `as a property of a named object, or define it as an object/enum/allOf/discriminated schema instead.`,
+      `Schema '${name}' has an unsupported top-level shape for C# generation (${describeUnsupportedShape(schema)}). ` +
+        `C# has no type-alias construct, so only an object, enum, allOf, discriminated union, bare primitive or ` +
+        `any-JSON ({}) schema can be a top-level schema. Give an array or other shape a home as a property ` +
+        `of a named object, or inline it where it is used.`,
     );
   }
 

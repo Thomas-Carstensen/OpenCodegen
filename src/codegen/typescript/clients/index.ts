@@ -2,7 +2,7 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../../generics.js';
 import {toKebabCase, toPascalCase} from '../types.js';
-import {isErrorCode, walkOperations} from '../../operations.js';
+import {assertUniqueMethodNames, isErrorCode, walkOperations} from '../../operations.js';
 import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
 import {generateMethod} from './method.js';
@@ -42,6 +42,10 @@ const generateClientClass = (
   const suffix = config.clientSuffix ?? 'Client';
   const className = `${toPascalCase(tag)}${suffix}`;
 
+  assertUniqueMethodNames(
+    className,
+    operations.map((op) => ({name: op.operationId, method: op.method, path: op.path})),
+  );
   const methods = operations.map((op) => generateMethod(op, config, generics));
 
   for (const op of operations) {

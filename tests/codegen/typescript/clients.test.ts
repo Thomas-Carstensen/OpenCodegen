@@ -2584,3 +2584,40 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
     expect(generateClients(d, defaultConfig).get('t-client.ts')!).toContain('async petsList(');
   });
 });
+
+describe('duplicate method names within one client', () => {
+  test('two operations falling back to the same path segment throw, naming both operations and the name', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {tags: ['pets'], responses: {'200': {description: 'OK'}}},
+        post: {tags: ['pets'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+    expect(() => generateClients(doc, defaultConfig)).toThrow(/GET \/pets.*POST \/pets.*'pets'.*operationId/);
+  });
+
+  test('the same name in different clients is fine', () => {
+    const doc = createDoc({
+      '/pets': {get: {tags: ['pets'], responses: {'200': {description: 'OK'}}}},
+      '/users/pets': {get: {tags: ['users'], responses: {'200': {description: 'OK'}}}},
+    });
+    expect(() => generateClients(doc, defaultConfig)).not.toThrow();
+  });
+});
+
+describe('cookie values are percent-encoded', () => {
+  const clientFor = (parameters: OpenAPIV3.ParameterObject[]) =>
+    generateClients(
+      createDoc({'/x': {get: {tags: ['t'], operationId: 'getX', parameters, responses: {'200': {description: 'OK'}}}}}),
+      defaultConfig,
+    ).get('t-client.ts')!;
+
+  test('a required and an optional cookie value both go through encodeURIComponent', () => {
+    const content = clientFor([
+      {name: 'session', in: 'cookie', required: true, schema: {type: 'string'}},
+      {name: 'theme', in: 'cookie', required: false, schema: {type: 'string'}},
+    ]);
+    expect(content).toContain('session=${encodeURIComponent(String(session))}');
+    expect(content).toContain('theme=${encodeURIComponent(String(cookieParams?.["theme"]))}');
+  });
+});

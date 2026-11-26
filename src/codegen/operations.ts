@@ -115,3 +115,31 @@ export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]
 
   return groups;
 };
+
+/** One operation's resolved method name, with what identifies it in an error message. */
+export interface NamedOperation {
+  name: string;
+  method: HttpMethod;
+  path: string;
+}
+
+/**
+ * Throws when two operations in one client class resolve to the same method name — which
+ * would otherwise emit a duplicate method the consumer's compiler rejects. The usual cause is
+ * the no-`operationId` fallback: `GET /pets` and `POST /pets` both fall back to the last path
+ * segment. Shared by both generators since the fallback rule is, even though the casing differs.
+ */
+export const assertUniqueMethodNames = (clientName: string, operations: NamedOperation[]): void => {
+  const seen = new Map<string, NamedOperation>();
+  for (const op of operations) {
+    const first = seen.get(op.name);
+    if (first) {
+      throw new Error(
+        `Client '${clientName}': operations '${first.method.toUpperCase()} ${first.path}' and ` +
+          `'${op.method.toUpperCase()} ${op.path}' both resolve to the method name '${op.name}'. ` +
+          `Add a unique operationId to each of them in the OpenAPI spec.`,
+      );
+    }
+    seen.set(op.name, op);
+  }
+};

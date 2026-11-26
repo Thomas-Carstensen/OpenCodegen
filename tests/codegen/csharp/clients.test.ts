@@ -4,7 +4,8 @@ import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
 import {generateCsharpCode} from '../../../src/codegen/csharp/index.js';
 import {generateCsharpClients} from '../../../src/codegen/csharp/clients.js';
-import {generateCsharpMethod, resolveCsharpMethodName} from '../../../src/codegen/csharp/method.js';
+import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
+import {generateCsharpBase} from '../../../src/codegen/csharp/base.js';
 import {resolveContentType} from '../../../src/codegen/csharp/content-types.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
 import {createCsharpContext} from '../../../src/codegen/csharp/type-map.js';
@@ -246,7 +247,7 @@ describe('method: generateCsharpMethod', () => {
     expect(code).toContain('Task<FileResponse> DownloadFileAsync');
     expect(code).toContain('HttpCompletionOption.ResponseHeadersRead');
     expect(code).not.toContain('using var response');
-    expect(code).toContain('return ReadFileResponse(response);');
+    expect(code).toContain('return await ReadFileResponseAsync(response, cancellationToken).ConfigureAwait(false);');
   });
 
   test('a non-default query array style is pre-joined at codegen time', () => {
@@ -399,7 +400,7 @@ describe('method: generateCsharpMethod', () => {
         },
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x?.ToString() ?? string.Empty));');
+      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x.ToString()));');
       expect(code).not.toContain('ids?.ToString()');
       expect(code).not.toContain('ids.ToString()');
     });
@@ -425,7 +426,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'AppendQueryParam(query, "ids", (ids is null ? null : string.Join(",", ids.Select(x => x?.ToString() ?? string.Empty))));',
+        'AppendQueryParam(query, "ids", (ids is null ? null : string.Join(",", ids.Select(x => x.ToString()))));',
       );
     });
 
@@ -443,7 +444,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'if (ids is not null) request.Headers.TryAddWithoutValidation("ids", string.Join(",", ids.Select(x => x?.ToString() ?? string.Empty)));',
+        'if (ids is not null) request.Headers.TryAddWithoutValidation("ids", string.Join(",", ids.Select(x => x.ToString())));',
       );
     });
 
@@ -461,7 +462,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'if (ids is not null) cookieParts.Add($"ids={string.Join(",", ids.Select(x => x?.ToString() ?? string.Empty))}");',
+        'if (ids is not null) cookieParts.Add("ids=" + Uri.EscapeDataString(string.Join(",", ids.Select(x => x.ToString()))));',
       );
     });
 
@@ -480,7 +481,7 @@ describe('method: generateCsharpMethod', () => {
         {IdsArray: {type: 'array', items: {type: 'string'}}},
       );
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x?.ToString() ?? string.Empty));');
+      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x.ToString()));');
       expect(code).not.toContain('ids?.ToString()');
     });
   });
@@ -515,7 +516,7 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const doc = docWithRefParams();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('GetWidgetAsync(int widgetId');
-    expect(code).toContain('var path = $"/widgets/{widgetId}";');
+    expect(code).toContain('var path = "/widgets/" + Uri.EscapeDataString(widgetId.ToString(CultureInfo.InvariantCulture));');
   });
 
   test('an operation-level $ref query parameter is serialized', () => {
@@ -770,14 +771,14 @@ describe('generateCsharpClients', () => {
     const files = generateCsharpClients(doc, defaultConfig);
     expect(files.has('PetsClient.cs')).toBe(true);
     expect(files.has('OrdersClient.cs')).toBe(true);
-    expect(files.get('PetsClient.cs')).toContain('public sealed class PetsClient : BaseClient');
+    expect(files.get('PetsClient.cs')).toContain('public sealed partial class PetsClient : BaseClient');
   });
 
   test('honors the Api client suffix', () => {
     const doc = createDoc({'/pets': {get: {tags: ['Pets'], operationId: 'listPets', responses: {'200': {description: 'OK'}}}}});
     const files = generateCsharpClients(doc, {...defaultConfig, clientSuffix: 'Api'});
     expect(files.has('PetsApi.cs')).toBe(true);
-    expect(files.get('PetsApi.cs')).toContain('public sealed class PetsApi : BaseClient');
+    expect(files.get('PetsApi.cs')).toContain('public sealed partial class PetsApi : BaseClient');
   });
 
   test('an inline (unnamed) request body object is synthesized as {MethodAsync}Body and emitted in the same client file', () => {
@@ -800,7 +801,7 @@ describe('generateCsharpClients', () => {
     const files = generateCsharpClients(doc, defaultConfig);
     const content = files.get('DefaultClient.cs')!;
     expect(content).toContain('CreateThingAsyncBody body');
-    expect(content).toContain('public sealed class CreateThingAsyncBody');
+    expect(content).toContain('public sealed partial class CreateThingAsyncBody');
     expect(content).toMatch(/required string Name \{ get; init; \}/);
   });
 
@@ -826,7 +827,7 @@ describe('generateCsharpClients', () => {
     const files = generateCsharpClients(doc, defaultConfig);
     const content = files.get('DefaultClient.cs')!;
     expect(content).toContain('Task<GetThingAsyncResponse> GetThingAsync');
-    expect(content).toContain('public sealed class GetThingAsyncResponse');
+    expect(content).toContain('public sealed partial class GetThingAsyncResponse');
     expect(content).toMatch(/required string Status \{ get; init; \}/);
   });
 
@@ -850,7 +851,7 @@ describe('generateCsharpClients', () => {
     });
     const files = generateCsharpClients(doc, defaultConfig);
     const content = files.get('DefaultClient.cs')!;
-    expect(content).toContain('public sealed class CreateThingAsyncBody');
+    expect(content).toContain('public sealed partial class CreateThingAsyncBody');
     expect(content).toContain('using System.Text.Json.Serialization;');
   });
 
@@ -920,7 +921,7 @@ describe('null response bodies', () => {
   test('a nullable response schema reads through ReadJsonOrDefaultAsync, which permits a null body', () => {
     const doc = specDoc({oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Widget'}]});
     const content = generateCsharpClients(doc, {namespace: 'Test.Api'}).get('WidgetsClient.cs')!;
-    expect(content).toContain('await ReadJsonOrDefaultAsync<Widget>(response, cancellationToken)');
+    expect(content).toContain('await ReadJsonOrDefaultAsync<Widget?>(response, cancellationToken)');
   });
 });
 
@@ -1074,5 +1075,168 @@ describe('reserved output file names', () => {
     } as unknown as OpenAPIV3.Document;
 
     expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/BaseClient\.cs/);
+  });
+});
+
+describe('wire formatting of parameters', () => {
+  const methodFor = (
+    parameters: unknown[],
+    schemas: Record<string, OpenAPIV3.SchemaObject> = {},
+    path = '/things',
+  ): string => {
+    const doc = createDoc(
+      {[path]: {get: {operationId: 'op', parameters: parameters as OpenAPIV3.ParameterObject[], responses: {'204': {description: 'OK'}}}}},
+      schemas,
+    );
+    return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
+  };
+
+  const statusEnum: OpenAPIV3.SchemaObject = {type: 'string', enum: ['active', 'on-hold']};
+  const levelEnum = {type: 'integer', enum: [10, 20], 'x-enum-varnames': ['Low', 'High']} as OpenAPIV3.SchemaObject;
+
+  test('a string enum parameter sends its declared wire string through the enum converter, never the member name', () => {
+    const code = methodFor([{name: 'status', in: 'query', required: true, schema: {$ref: '#/components/schemas/Status'}}], {Status: statusEnum});
+    expect(code).toContain('AppendQueryParam(query, "status", StatusJsonConverter.ToWire(status));');
+  });
+
+  test('an integer enum parameter sends its integer value, not the member name or the obsolete Enum.ToString(IFormatProvider)', () => {
+    const code = methodFor([{name: 'level', in: 'query', required: true, schema: {$ref: '#/components/schemas/Level'}}], {Level: levelEnum});
+    expect(code).toContain('AppendQueryParam(query, "level", ((int)level).ToString(CultureInfo.InvariantCulture));');
+    expect(code).not.toContain('level.ToString(');
+  });
+
+  test('an optional enum parameter unwraps the Nullable<T> instead of calling members on it', () => {
+    const code = methodFor([{name: 'level', in: 'query', required: false, schema: {$ref: '#/components/schemas/Level'}}], {Level: levelEnum});
+    expect(code).toContain('(level is null ? null : ((int)level.Value).ToString(CultureInfo.InvariantCulture))');
+  });
+
+  test('an inline enum parameter uses the converter of the enum synthesized for it', () => {
+    const code = methodFor([{name: 'kind', in: 'query', required: true, schema: {type: 'string', enum: ['a-b', 'c']}}]);
+    expect(code).toContain('OpAsyncKindJsonConverter.ToWire(kind)');
+  });
+
+  test('enum array items render per element through the same converter', () => {
+    const code = methodFor([{name: 'statuses', in: 'query', required: true, schema: {type: 'array', items: {$ref: '#/components/schemas/Status'}}}], {Status: statusEnum});
+    expect(code).toContain('AppendQueryParams(query, "statuses", statuses.Select(x => StatusJsonConverter.ToWire(x)));');
+  });
+
+  test('a value-type array item is stringified without ?. (CS0023), a nullable one with it', () => {
+    const plain = methodFor([{name: 'ids', in: 'query', required: true, schema: {type: 'array', items: {type: 'integer'}}}]);
+    expect(plain).toContain('ids.Select(x => x.ToString(CultureInfo.InvariantCulture))');
+    expect(plain).not.toContain('x?.');
+
+    const nullable = methodFor([{name: 'ids', in: 'query', required: true, schema: {type: 'array', items: {type: ['integer', 'null']}}}]);
+    expect(nullable).toContain('ids.Select(x => x?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)');
+  });
+
+  test('a nullable value-type header is unwrapped with .Value after its null guard', () => {
+    const code = methodFor([{name: 'X-Count', in: 'header', required: false, schema: {type: 'integer'}}]);
+    expect(code).toContain('if (xCount is not null) request.Headers.TryAddWithoutValidation("X-Count", xCount.Value.ToString(CultureInfo.InvariantCulture));');
+  });
+
+  test('a cookie value is percent-encoded and its name is a string literal, not interpolated', () => {
+    const code = methodFor([{name: 'a"{b}', in: 'cookie', required: true, schema: {type: 'string'}}]);
+    expect(code).toContain('cookieParts.Add("a\\"{b}=" + Uri.EscapeDataString(');
+    expect(code).not.toContain('cookieParts.Add($');
+  });
+
+  test('every local a method body declares is in RESERVED_METHOD_NAMES', async () => {
+    // Guards the "clash is impossible" claim: a new local added to a method body without
+    // updating the reserved set would let a spec parameter of that name break the build.
+    const doc = (await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'))) as OpenAPIV3.Document;
+    const ctx = createCsharpContext(doc);
+    const declared = new Set<string>();
+    for (const op of walkOperations(doc)) {
+      const code = generateCsharpMethod(op, ctx);
+      for (const m of code.matchAll(/(?:\bvar|\busing var) (\w+) =|foreach \(var (\w+) in|\b(\w+) =>/g)) {
+        declared.add((m[1] ?? m[2] ?? m[3])!);
+      }
+    }
+    expect(declared.size).toBeGreaterThan(0);
+    for (const name of declared) expect(RESERVED_METHOD_NAMES.has(name)).toBe(true);
+  });
+
+  test('a parameter named like a generated local or an earlier parameter is renamed, others keep their name', () => {
+    const code = methodFor(
+      [
+        {name: 'id', in: 'path', required: true, schema: {type: 'integer'}},
+        {name: 'Id', in: 'query', required: true, schema: {type: 'integer'}},
+        {name: 'query', in: 'query', required: false, schema: {type: 'string'}},
+        {name: 'cancellationToken', in: 'query', required: false, schema: {type: 'string'}},
+        {name: 'limit', in: 'query', required: false, schema: {type: 'integer'}},
+      ],
+      {},
+      '/things/{id}',
+    );
+    expect(code).toContain('(int id, int idParam, string? queryParam = null, string? cancellationTokenParam = null, int? limit = null, CancellationToken cancellationToken = default)');
+  });
+});
+
+describe('path templates', () => {
+  const methodFor = (path: string, parameters: unknown[]): string => {
+    const doc = createDoc({[path]: {get: {operationId: 'op', parameters: parameters as OpenAPIV3.ParameterObject[], responses: {'204': {description: 'OK'}}}}});
+    return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
+  };
+
+  test('a path value is percent-encoded as one unit, so it cannot change the URL structure', () => {
+    const code = methodFor('/files/{name}', [{name: 'name', in: 'path', required: true, schema: {type: 'string'}}]);
+    expect(code).toContain('var path = "/files/" + Uri.EscapeDataString(name.ToString());');
+  });
+
+  test('every occurrence of a repeated path parameter is replaced', () => {
+    const code = methodFor('/a/{id}/b/{id}', [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}]);
+    expect(code).toContain('var path = "/a/" + Uri.EscapeDataString(id.ToString()) + "/b/" + Uri.EscapeDataString(id.ToString());');
+  });
+
+  test('a non-string path value is formatted culture-invariantly before it is encoded', () => {
+    const code = methodFor('/m/{v}', [{name: 'v', in: 'path', required: true, schema: {type: 'number', format: 'double'}}]);
+    expect(code).toContain('Uri.EscapeDataString(v.ToString(CultureInfo.InvariantCulture))');
+  });
+
+  test('literal path text is escaped as C# string content', () => {
+    const code = methodFor('/a"b\\c', []);
+    expect(code).toContain('var path = "/a\\"b\\\\c";');
+  });
+
+  test('a template variable with no declared path parameter throws, naming the operation', () => {
+    expect(() => methodFor('/a/{missing}', [])).toThrow(/GET \/a\/\{missing\}.*'missing'/);
+  });
+});
+
+describe('duplicate method names within one client', () => {
+  test('two operations falling back to the same path segment throw, naming both operations and the name', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {tags: ['Pets'], responses: {'200': {description: 'OK'}}},
+        post: {tags: ['Pets'], responses: {'200': {description: 'OK'}}},
+      },
+    });
+    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(/GET \/pets.*POST \/pets.*'PetsAsync'.*operationId/);
+  });
+
+  test('the same name in different clients is fine', () => {
+    const doc = createDoc({
+      '/pets': {get: {tags: ['Pets'], responses: {'200': {description: 'OK'}}}},
+      '/users/pets': {get: {tags: ['Users'], responses: {'200': {description: 'OK'}}}},
+    });
+    expect(() => generateCsharpClients(doc, defaultConfig)).not.toThrow();
+  });
+});
+
+describe('generated BaseClient runtime behaviour (text assertions on the emitted C#)', () => {
+  const base = generateCsharpBase({namespace: 'Test.Api'});
+
+  test('an empty body reads as default for a nullable response and throws for a non-nullable one', () => {
+    const orDefault = base.slice(base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'), base.indexOf('ReadTextAsync'));
+    expect(orDefault).toContain('bytes.Length == 0 ? default');
+    const strict = base.slice(base.indexOf('Task<T> ReadJsonAsync<T>'), base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'));
+    expect(strict).toContain('bytes.Length == 0 || result is null');
+  });
+
+  test('the file response is read asynchronously and disposes the response when that fails', () => {
+    const fileRead = base.slice(base.indexOf('ReadFileResponseAsync'));
+    expect(fileRead).toContain('ReadAsStreamAsync(cancellationToken)');
+    expect(fileRead).toContain('response.Dispose();');
+    expect(base).not.toContain('ReadAsStream()');
   });
 });

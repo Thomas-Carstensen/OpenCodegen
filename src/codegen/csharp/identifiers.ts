@@ -101,7 +101,14 @@ export const enumValueToPascalIdentifier = (value: string | number): string => {
 };
 
 /**
- * Format an enum's numeric or string literal value for use as an attribute argument
- * or converter-map value in generated C# source.
+ * Format a value as a regular (non-interpolated, non-verbatim) C# string literal: used for
+ * enum wire values, wire names, and the literal pieces of a path template. Escapes the
+ * backslash, the quote and line breaks/tabs, so no spec text can end the literal early.
  */
-export const formatCsharpStringLiteral = (value: string): string => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+export const formatCsharpStringLiteral = (value: string): string =>
+  `"${value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')}"`;

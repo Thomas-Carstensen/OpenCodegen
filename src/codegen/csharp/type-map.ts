@@ -9,7 +9,7 @@ import {
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
 import {numericStringPairType, readEnumVarNames} from '../schema-extensions.js';
-import {type InlineEnum} from './enums.js';
+import {enumConverterName, type InlineEnum} from './enums.js';
 
 export type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 
@@ -70,6 +70,9 @@ export const createCsharpContext = (
     templateAnchors,
   };
 };
+
+/** Raw (unsanitized) name of the enum synthesized for an inline enum at `parentName.propertyName`. */
+const inlineEnumName = (parentName: string, propertyName: string): string => `${parentName}${toPascalCase(propertyName)}`;
 
 /** Human-readable location for error messages, e.g. "Pet.owner" or just "Pet". */
 const describeLocation = (parentName?: string, propertyName?: string): string =>
@@ -248,6 +251,37 @@ export const isPrimitiveAliasSchema = (schema: OpenAPIV3.SchemaObject): boolean 
   return soleType === 'string' || soleType === 'number' || soleType === 'integer' || soleType === 'boolean';
 };
 
+/** True for a top-level schema that emits no declaration of its own and is substituted at every `$ref` site. */
+export const isResolvedThroughRef = (schema: OpenAPIV3.SchemaObject): boolean =>
+  isPrimitiveAliasSchema(schema) || isAnyJsonSchema(schema);
+
+/** Schema keys that annotate a schema without constraining what it accepts. */
+const ANNOTATION_KEYS = new Set([
+  'description',
+  'title',
+  'example',
+  'examples',
+  'default',
+  'deprecated',
+  'nullable',
+  'readOnly',
+  'writeOnly',
+  'externalDocs',
+  'xml',
+]);
+
+/**
+ * True for the "any JSON value" schema: `{}`, or `{}` carrying only annotations (and `x-`
+ * extensions) — no type, properties, composition, enum, items or any other constraint.
+ * Microsoft.AspNetCore.OpenApi emits a top-level `"JsonElement": {}` for a `JsonElement`
+ * property, so it maps back to `System.Text.Json.JsonElement`, the exact type the server used.
+ *
+ * Like a primitive alias, a top-level schema of this shape is resolved through at every `$ref`
+ * site and emits nothing of its own.
+ */
+export const isAnyJsonSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
+  Object.keys(schema).every((key) => ANNOTATION_KEYS.has(key) || key.startsWith('x-'));
+
 /**
  * Convert an OpenAPI schema to a C# type string (never includes a trailing `?` —
  * callers combine that via `resolveCsharpNullability`/`resolveNullableType`).
@@ -284,10 +318,10 @@ export const schemaToCsharpType = (
       return resolveInstantiation(inst.template, inst.typeParams, ctx, parentName);
     }
 
-    // A $ref to a bare-primitive-alias schema (see `isPrimitiveAliasSchema`) resolves
-    // straight through to the primitive C# type — `types.ts` never emits a class for it.
+    // A $ref to a bare-primitive-alias or any-JSON schema (see `isResolvedThroughRef`)
+    // resolves straight through to its C# type — `types.ts` never emits a class for it.
     const targetSchema = ctx.doc.components?.schemas?.[name];
-    if (targetSchema && !isRef(targetSchema) && !ctx.genericTemplates.has(name) && isPrimitiveAliasSchema(targetSchema)) {
+    if (targetSchema && !isRef(targetSchema) && !ctx.genericTemplates.has(name) && isResolvedThroughRef(targetSchema)) {
       return schemaToCsharpType(targetSchema, ctx, parentName, propertyName);
     }
 
@@ -343,7 +377,7 @@ export const schemaToCsharpType = (
       );
     }
     const values = schemaObj.enum as (string | number | null)[];
-    const enumName = `${parentName}${toPascalCase(propertyName)}`;
+    const enumName = inlineEnumName(parentName, propertyName);
     const sanitizedEnumName = sanitizeIdentifier(enumName);
 
     // A repeat resolution of this same location dedups rather than pushing a second
@@ -415,6 +449,8 @@ export const schemaToCsharpType = (
       if (schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false) {
         return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
       }
+
+      if (isAnyJsonSchema(schemaObj)) return 'JsonElement';
 
       throw new Error(
         `Schema '${location}' has no recognized shape (no type, properties, enum, allOf, or oneOf/anyOf). Cannot generate a C# type.`,
@@ -510,4 +546,82 @@ const handleObjectType = (
 
   // Empty object, no properties, no additionalProperties.
   return 'Dictionary<string, object?>';
+};
+
+/** How a non-enum value is rendered to its wire string. `object` is a value with no usable schema type. */
+export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'boolean' | 'number' | 'object';
+
+/**
+ * How one value (a parameter, or an array parameter's element) is rendered to its wire string.
+ * Enums are their own kinds because the C# member name is never the wire value: an integer
+ * enum goes on the wire as its integer, a string enum as its declared string, which only the
+ * enum's generated converter knows (`<converter>.ToWire`).
+ */
+export type WireValue =
+  | {kind: 'scalar'; format: ScalarWireFormat}
+  | {kind: 'int-enum'}
+  | {kind: 'string-enum'; converter: string};
+
+/** A parameter's wire rendering: the value itself, or its element when the schema is an array. */
+export interface ParamWire {
+  value: WireValue;
+  /** For an array, whether its *emitted element type* is nullable (`List<int?>`). Always false for a scalar. */
+  itemNullable: boolean;
+}
+
+/** True when the C# type behind a wire value is a value type (so a nullable one is `Nullable<T>`). */
+export const isValueTypeWire = (wire: WireValue): boolean =>
+  wire.kind !== 'scalar' || (wire.format !== 'string' && wire.format !== 'object');
+
+const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
+  const types = getNonNullTypes(schema);
+  const type =
+    types.length === 1 ? types[0] : numericStringPairType(schema as {type?: unknown; format?: unknown; pattern?: unknown});
+  if (type === 'string') {
+    if (schema.format === 'date-time') return 'date-time';
+    if (schema.format === 'date') return 'date';
+    return 'string';
+  }
+  if (type === 'integer' || type === 'number') return 'number';
+  if (type === 'boolean') return 'boolean';
+  return 'object';
+};
+
+const enumWire = (schema: OpenAPIV3.SchemaObject, sanitizedEnumName: string): WireValue =>
+  schema.type === 'integer' || schema.type === 'number'
+    ? {kind: 'int-enum'}
+    : {kind: 'string-enum', converter: enumConverterName(sanitizedEnumName)};
+
+/**
+ * Resolve how a value of `schema` is rendered to its wire string. Nothing is registered —
+ * type resolution (`schemaToCsharpType`) already synthesized any inline enum, and this derives
+ * the same name from the same `parentName`/`propertyName` rather than re-running it.
+ * An array schema yields its element's wire value (the element is what gets rendered).
+ */
+export const resolveParamWire = (
+  schema: SchemaOrRef | undefined,
+  ctx: CsharpGenerationContext,
+  parentName: string,
+  propertyName: string,
+): ParamWire => {
+  if (!schema) return {value: {kind: 'scalar', format: 'object'}, itemNullable: false};
+
+  const {effective} = resolveCsharpNullability(schema, ctx);
+  const resolved = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, effective);
+
+  // `'items' in` narrows to the array schema; the type check covers OAS 3.1's `type: ['array', 'null']`.
+  if (getNonNullTypes(resolved).includes('array') && 'items' in resolved) {
+    return {
+      value: resolveParamWire(resolved.items, ctx, parentName, propertyName).value,
+      itemNullable: resolveCsharpNullability(resolved.items, ctx).nullable,
+    };
+  }
+
+  if (resolved.enum && Array.isArray(resolved.enum)) {
+    const enumName = isRef(effective) ? extractRefName(effective.$ref) : inlineEnumName(parentName, propertyName);
+    if (!enumName) throw new Error(`Unsupported $ref format: ${(effective as OpenAPIV3.ReferenceObject).$ref}`);
+    return {value: enumWire(resolved, sanitizeIdentifier(enumName)), itemNullable: false};
+  }
+
+  return {value: {kind: 'scalar', format: scalarWireFormat(resolved)}, itemNullable: false};
 };

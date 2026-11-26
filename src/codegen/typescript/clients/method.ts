@@ -115,8 +115,9 @@ export const generateMethod = (
     ...optionalHeaderParams.map((p) => `'${p.name}': ${optionalParamValueExpr(p, 'headerParams')}`),
   ];
 
+  // Cookie values are percent-encoded (an array's joined string as one value), matching the C# generator's `Uri.EscapeDataString`.
   const cookieLines: string[] = [
-    ...requiredCookieParams.map((p) => `\`${p.name}=\${${requiredParamValueExpr(p)}}\``),
+    ...requiredCookieParams.map((p) => `\`${p.name}=\${encodeURIComponent(${requiredParamValueExpr(p)})}\``),
     ...optionalCookieParams.map((p) => {
       const key = quotedKey(p.name);
       const schema = p.schema as OpenAPIV3.SchemaObject | undefined;
@@ -124,7 +125,7 @@ export const generateMethod = (
         schema?.type === 'array'
           ? `(cookieParams?.[${key}] as unknown[] | undefined)?.map(String).join(',')`
           : `cookieParams?.[${key}]`;
-      return `cookieParams?.[${key}] !== undefined ? \`${p.name}=\${${valueExpr}}\` : ''`;
+      return `cookieParams?.[${key}] !== undefined ? \`${p.name}=\${encodeURIComponent(String(${valueExpr}))}\` : ''`;
     }),
   ];
 

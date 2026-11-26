@@ -1,10 +1,10 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../generics.js';
-import {groupOperationsByTag, walkOperations, type RawOperation} from '../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, walkOperations, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
-import {generateCsharpMethod} from './method.js';
+import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
 import {generateInlineObjectType} from './types.js';
 import {createCsharpContext, type CsharpGenerationContext} from './type-map.js';
 
@@ -70,6 +70,10 @@ const generateClientFile = (
   cursor: InlineTypeCursor,
 ): string => {
   const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
+  assertUniqueMethodNames(
+    className,
+    operations.map((op) => ({name: resolveCsharpMethodName(op), method: op.method, path: op.path})),
+  );
   const methods = operations.map((op) => generateCsharpMethod(op, ctx));
   // Must run after the methods above — inline bodies are discovered while generating them.
   const inlineDeclarations = drainNewInlineDeclarations(ctx, config, cursor);
@@ -85,7 +89,7 @@ const generateClientFile = (
     '',
     `namespace ${config.namespace};`,
     '',
-    `public sealed class ${className} : BaseClient`,
+    `public sealed partial class ${className} : BaseClient`,
     '{',
     `    public ${className}(HttpClient httpClient, JsonSerializerOptions? options = null)`,
     '        : base(httpClient, options)',
