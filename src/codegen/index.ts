@@ -8,6 +8,7 @@ import {generateClients, collectErrorTypes} from './typescript/clients.js';
 import {generateTypes} from './typescript/types.js';
 import {classifyGenerics} from './generics.js';
 import {generateCsharpCode} from './csharp/index.js';
+import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
 
 export {generateTypes} from './typescript/types.js';
 export {generateBase} from './typescript/base.js';
@@ -19,11 +20,14 @@ export type GeneratedFiles = Map<string, string>;
 
 /** The single language-dispatch point in the pipeline. */
 export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles => {
+  // Language-neutral rewrite, so both generators see union variants as references.
+  const normalized = normalizeInlinedUnionVariants(doc);
+
   if (config.language === 'csharp') {
-    return generateCsharpCode(doc, config.codegen);
+    return generateCsharpCode(normalized, config.codegen);
   }
 
-  return generateTypeScriptCode(doc, config);
+  return generateTypeScriptCode(normalized, config);
 };
 
 /** Generates types.ts, base.ts, and one <tag>-client.ts per tag. */
