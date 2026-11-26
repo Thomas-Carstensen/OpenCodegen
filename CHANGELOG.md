@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Config validation.** An unknown `language`, a missing `codegen` object, a missing or invalid C# `namespace`, or a value outside an option's legal set (`enumType`, `dateType`, `objectStyle` and the rest) stops with a named error that lists the legal values. It used to generate the wrong language, `namespace undefined;` or silently wrong output.
 - **`format: uuid` is `Guid` in C#** (`Guid?` when nullable), as NSwag generated it. TypeScript keeps `string`.
 - **A warning for success responses that declare no content.** Such an operation returns `void` or `Task`, so a body the server does send, such as a PDF, is unreachable. Generation lists every such operation and says to declare the content type in the spec.
+- **Downloads keep their file name in TypeScript.** When a binary response carries `Content-Disposition` with a file name, the client returns a `File` (a `Blob` with `.name`), preferring `filename*`. Browsers only expose that header cross-origin when the server lists it in `Access-Control-Expose-Headers`.
+- **`{Tag}_` operationId prefixes are stripped.** An operationId like `AuditLog_Query`, NSwag's `{Controller}_{Action}` convention that keeps ids unique document-wide, becomes `query` in `AuditLogClient` (`QueryAsync` in C#).
 - **`ApiError.headers`** exposes the response headers in TypeScript, so a caller can read `WWW-Authenticate` or `Retry-After`.
 - **Binary request bodies in TypeScript.** A request body with a non-JSON, non-text content type, such as `application/octet-stream`, is a `Blob` parameter sent as-is. It used to be dropped.
 - **README sections** on RTK Query, file responses, method names, error bodies and using the C# client (auth, base addresses, serializer options, testing, migrating from NSwag).
@@ -32,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The automatic dayjs reviver and replacer are removed.** They converted every string that looked like a date. Schema-aware conversion replaces them. The `reviver` and `replacer` options remain as hooks.
 - **The implicit discriminator value is the exact schema name**, as OpenAPI specifies, not the lower-cased name.
 - **A missing `operationId` that produces the same method name twice in one client now stops generation**, naming both operations. It previously generated a client that did not compile.
+- **TypeScript method names are always camelCase.** A declared operationId such as `GetFaculties` now gives `getFaculties`. It used to pass through verbatim.
 - **The grouped `params` argument is required when any query parameter is required**, so leaving out a required query parameter is a compile error instead of a 400 from the server.
 - **Client files import from `types.ts` with `import type`**, so they compile under `verbatimModuleSyntax` and `isolatedModules`, which Vite's React template turns on.
 - **Two tags that would produce the same client file stop generation**, naming both tags. One of them was previously overwritten without a word.
