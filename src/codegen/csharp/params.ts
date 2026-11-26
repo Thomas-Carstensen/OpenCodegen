@@ -50,6 +50,9 @@ const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format
       return '.ToString("O", CultureInfo.InvariantCulture)';
     case 'date':
       return '.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)';
+    case 'uuid':
+      // "D" (hyphenated lowercase) is the wire format; it is culture-independent, and spelled out so a change of default cannot alter it.
+      return '.ToString("D")';
     case 'string':
       return '.ToString()';
     case 'number':

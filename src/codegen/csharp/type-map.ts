@@ -360,6 +360,7 @@ export const schemaToCsharpType = (
     case 'string':
       if (schemaObj.format === 'date-time') return 'DateTimeOffset';
       if (schemaObj.format === 'date') return 'DateOnly';
+      if (schemaObj.format === 'uuid') return 'Guid';
       return 'string';
 
     case 'number':
@@ -522,7 +523,7 @@ const handleObjectType = (
 };
 
 /** How a non-enum value is rendered to its wire string. `object` is a value with no usable schema type. */
-export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'boolean' | 'number' | 'object';
+export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'uuid' | 'boolean' | 'number' | 'object';
 
 /**
  * How one value (a parameter, or an array parameter's element) is rendered to its wire string.
@@ -553,6 +554,7 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   if (type === 'string') {
     if (schema.format === 'date-time') return 'date-time';
     if (schema.format === 'date') return 'date';
+    if (schema.format === 'uuid') return 'uuid';
     return 'string';
   }
   if (type === 'integer' || type === 'number') return 'number';

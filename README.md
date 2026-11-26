@@ -201,9 +201,9 @@ A method returns the parsed body directly. The response `content-type` picks how
 
 A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends.
 
-**A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
+**A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded, and generation prints a warning listing every such operation. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
 
-A non-2xx response throws `ApiError` with `status`, `statusText` and a message that ends with the response text, cut at 500 characters: `HTTP 400: Bad Request - {"title":"Name is required"}`. `body` is the response parsed as JSON and typed as the union of the declared error schemas. **`body` is absent when the response was not JSON, and it can have a different shape for responses your API did not produce**, such as a 401 or 403 from authentication middleware or a 502 from a proxy. Check `status` first, and fall back to `message` when `body` is not what you expect.
+A non-2xx response throws `ApiError` with `status`, `statusText`, `headers` (the response `Headers`, so you can read `WWW-Authenticate` or `Retry-After`) and a message that ends with the response text, cut at 500 characters: `HTTP 400: Bad Request - {"title":"Name is required"}`. Over HTTP/2 browsers give an empty `statusText`, and the message then reads `HTTP 401`, still followed by ` - <text>` when there is a body. `body` is the response parsed as JSON and typed as the union of the declared error schemas. **`body` is absent when the response was not JSON, and it can have a different shape for responses your API did not produce**, such as a 401 or 403 from authentication middleware or a 502 from a proxy. Check `status` first, and fall back to `message` when `body` is not what you expect.
 
 ## Dates
 
@@ -268,6 +268,8 @@ export const petsApi = createApi({
 - Use `dateType: 'string'` and convert dates where you display them.
 - Keep the date objects and configure the check, for example `serializableCheck: { ignoredActionPaths: ['payload', 'meta.baseQueryMeta'], ignoredPaths: [petsApi.reducerPath] }` in the `getDefaultMiddleware` options of `configureStore`, or turn the check off for the slice.
 
+**File downloads and the Redux store.** A `Blob` response (a file download) is not serializable either, so it trips the same check. Keep downloads out of the cache: use a mutation, or call the client directly instead of going through an RTK Query endpoint.
+
 ## Config options
 
 | Option | Type | Default | Description |
@@ -304,6 +306,12 @@ The ASP.NET nullable-reference shape (`oneOf: [{ type: 'null' }, { $ref: X }]`, 
 **Method names from `operationId`.** Methods are named after the spec's `operationId`. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. When the fallback gives two operations in one client the same name, generation stops with an error naming both, and setting operation ids is the fix.
 
 **File downloads need a declared content type.** An operation whose 200 response has no `content` in the spec is generated as `void` (TypeScript) or a plain `Task` (C#), so there is nothing to read a file from. Declare the content type on the server, see [Responses and errors](#responses-and-errors).
+
+**Query parameters that are all optional.** When an ASP.NET spec marks almost every query parameter optional, that comes from the API's binding, not from the generator: the generator follows `required` as the spec states it. Use `[Required]` or `[FromQuery(Name = ...)]` with a required type on the server if a parameter must be present, and the next generation makes it required.
+
+**`NaN` and `Infinity`.** A server that sets `JsonNumberHandling.AllowNamedFloatingPointLiterals` may send `NaN` or `Infinity` as strings. TypeScript types those fields `number`, so normalize them with a `reviver` if your server does that. The C# client reads them into `double` as they are, because its `AllowReadingFromString` setting accepts the quoted literals.
+
+**A relative `baseUrl`.** `baseUrl: '/api'` or `''` works, for a Vite dev proxy or a same-origin deployment: the URL is built by concatenation and handed to `fetch`, which accepts relative URLs.
 
 **Enum-keyed dictionaries (`x-dictionary-key`).** A dictionary schema carrying `"x-dictionary-key": "#/components/schemas/<Enum>"`, where the enum is an integer enum with `x-enum-varnames`, is typed with that enum's member names as keys: `Partial<Record<<Enum>Key, V>>` in TypeScript and `Dictionary<Enum, V>` in C#.
 
@@ -453,7 +461,7 @@ builder.Services.AddSingleton(new JsonSerializerOptions(JsonSerializerDefaults.W
 builder.Services.AddHttpClient<PetsClient>(client => client.BaseAddress = new Uri("https://api.example.com"));
 ```
 
-The client copies the options and adds `NumberHandling.AllowReadingFromString` to the copy, so your instance is never changed. Enum converters ride on `[JsonConverter]` attributes in the generated code, so your options need no converter registration. ASP.NET's own `JsonOptions` (`ConfigureHttpJsonOptions`) is a different object and is not picked up.
+The client copies the options and adds `NumberHandling.AllowReadingFromString` to the copy, so your instance is never changed. The copy is made once per options instance and reused by every client built with it, so System.Text.Json's metadata cache survives transient clients. Enum converters ride on `[JsonConverter]` attributes in the generated code, so your options need no converter registration. ASP.NET's own `JsonOptions` (`ConfigureHttpJsonOptions`) is a different object and is not picked up.
 
 #### Testing code that uses a client
 
@@ -461,7 +469,7 @@ The generated clients have no interfaces, they are `sealed`, and their methods a
 
 #### Coming from NSwag
 
-Generated DTOs use `required` members and `init` accessors. Code that creates a DTO with `new Pet()` and assigns properties later no longer compiles: set every `required` property in the object initializer, or use `setterStyle: 'set'` for mutable properties. A `required` property is a compile-time rule only. It does not make the property non-null, and the JSON deserializer fills it from the response.
+Generated DTOs use `required` members and `init` accessors. Code that creates a DTO with `new Pet()` and assigns properties later no longer compiles: set every `required` property in the object initializer, or use `setterStyle: 'set'` for mutable properties. `required` is also enforced when a response is read: System.Text.Json (net7 and later) throws a `JsonException` for a JSON object that lacks a `required` property, so a response that omits one fails the call instead of leaving the property unset. It does not make the property non-null, a `null` value is still accepted for a non-nullable one. The generated DTOs keep `required` because it is the spec's contract. The exception names the type and the missing property, but not the endpoint, and the raw response text is not on it. To see the text, log the response body in a `DelegatingHandler` on the `HttpClient`, or read the `Path` and message of the `JsonException` together with the call that threw it.
 
 #### Binary responses
 
@@ -472,6 +480,14 @@ using var photo = await pets.DownloadPetPhotoAsync(123);
 await using var file = File.Create("photo.jpg");
 await photo.Stream.CopyToAsync(file);
 ```
+
+#### Things the spec cannot say
+
+- **`format: uuid` is a `Guid`** (`Guid?` when nullable) in DTOs and parameters, and goes on the wire as `Guid.ToString("D")`. TypeScript keeps `string`.
+- **Schema names that match .NET types** (`DayOfWeek`, `DataSet`) can make a reference ambiguous (CS0104) in a file that also imports `System` or `System.Data`. Use a using alias, for example `using DayOfWeek = Your.Namespace.DayOfWeek;`.
+- **`TimeSpan` arrives as `string`.** ASP.NET describes a `TimeSpan` with only a regex `pattern`, so there is no format to map it from. Parse it with `TimeSpan.Parse(value, CultureInfo.InvariantCulture)`.
+- **Mostly optional query parameters** come from the API's binding, not the generator. Use `[Required]` or `[FromQuery(Name = ...)]` on the server if a parameter must be present.
+- **Named floating point literals.** A server that sets `JsonNumberHandling.AllowNamedFloatingPointLiterals` may send `NaN` or `Infinity` as strings. The client reads them into `double` without extra configuration, because the `AllowReadingFromString` setting it always applies accepts the quoted literals.
 
 ### Config options
 

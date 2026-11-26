@@ -26,6 +26,17 @@ const spec: OpenAPIV3.Document = {
         responses: {'204': {description: 'OK'}},
       },
     },
+    '/search': {
+      get: {
+        tags: ['things'],
+        operationId: 'search',
+        parameters: [
+          {name: 'q', in: 'query', schema: {type: 'string'}},
+          {name: 'ids', in: 'query', schema: {type: 'array', items: {type: 'integer'}}},
+        ],
+        responses: {'204': {description: 'OK'}},
+      },
+    },
     '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
     '/pet': {
       get: {
@@ -59,6 +70,7 @@ interface ThingsClient {
   getSheet(): Promise<Blob | undefined>;
   getNote(): Promise<string | undefined>;
   ping(): Promise<undefined>;
+  search(params?: {q?: string; ids?: number[]}): Promise<undefined>;
   upload(body: Blob): Promise<undefined>;
   getPet(): Promise<Record<string, unknown>>;
 }
@@ -66,6 +78,7 @@ type ThingsClientClass = new (config: {baseUrl: string; reviver?: (key: string, 
 
 interface CaughtError extends Error {
   status: number;
+  headers: Headers;
   body?: Record<string, unknown>;
 }
 
@@ -219,6 +232,29 @@ describe('a reviver that returns objects', () => {
   });
 });
 
+describe('the request URL', () => {
+  const requestedUrl = async (baseUrl: string): Promise<string> => {
+    const client = new (await generateClient({}))({baseUrl});
+    let requested = '';
+    globalThis.fetch = (async (url: unknown) => {
+      requested = String(url);
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.search({q: 'a b', ids: [1, 2]});
+    return requested;
+  };
+
+  test('a relative baseUrl with a path prefix keeps the prefix and one entry per array item', async () => {
+    expect(await requestedUrl('/api/v1/')).toBe('/api/v1/search?q=a+b&ids=1&ids=2');
+  });
+
+  test('an empty baseUrl gives a same-origin path, and an absolute one with a prefix is unchanged in shape', async () => {
+    expect(await requestedUrl('')).toBe('/search?q=a+b&ids=1&ids=2');
+    expect(await requestedUrl('https://api.test/v1')).toBe('https://api.test/v1/search?q=a+b&ids=1&ids=2');
+  });
+});
+
 describe('a binary request body', () => {
   test('is sent as the Blob itself, with its own type as the Content-Type', async () => {
     const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
@@ -271,5 +307,24 @@ describe('an error carries the server text', () => {
 
     expect(long.message).toBe(`HTTP 500: Server Error - ${'x'.repeat(500)}...`);
     expect(empty.message).toBe('HTTP 401: Unauthorized');
+  });
+
+  test('an empty status text, as over HTTP/2, leaves no dangling colon, with or without a body', async () => {
+    stubFetch('', {status: 401, statusText: ''});
+    const bare = await caught(client.getPet());
+
+    stubFetch('denied', {status: 403, statusText: ''});
+    const withText = await caught(client.getPet());
+
+    expect(bare.message).toBe('HTTP 401');
+    expect(withText.message).toBe('HTTP 403 - denied');
+  });
+
+  test('the response headers are exposed on the error', async () => {
+    stubFetch('', {status: 429, statusText: 'Too Many Requests', headers: {'retry-after': '30'}});
+
+    const error = await caught(client.getPet());
+
+    expect(error.headers.get('Retry-After')).toBe('30');
   });
 });

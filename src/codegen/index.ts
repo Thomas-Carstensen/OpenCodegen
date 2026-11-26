@@ -9,6 +9,7 @@ import {generateTypes} from './typescript/types.js';
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
+import {findBodylessSuccessOperations} from './operations.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
 
 /** Map of filename to generated content. */
@@ -21,6 +22,7 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
 
   // Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning twice.
   const analysis = analyseDocument(normalized);
+  warnAboutBodylessSuccessResponses(normalized, analysis);
 
   // Defaults are applied here and nowhere below.
   if (config.language === 'csharp') {
@@ -28,6 +30,19 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   }
 
   return generateTypeScriptCode(normalized, applyCodegenDefaults(config.codegen), analysis);
+};
+
+/** One warning for every operation whose generated method returns nothing though it declares a 2xx without content. */
+const warnAboutBodylessSuccessResponses = (doc: OpenAPIV3.Document, analysis: DocumentAnalysis): void => {
+  const bodyless = findBodylessSuccessOperations(doc, analysis.operations);
+  if (bodyless.length === 0) return;
+
+  const listed = bodyless.map((op) => `  ${op.method.toUpperCase()} ${op.path}`).join('\n');
+  console.warn(
+    `${bodyless.length} operation(s) declare a success response without content, so the generated methods return nothing ` +
+      `and any body the server sends is unreachable:\n${listed}\n` +
+      'If an operation returns a body, declare its content type in the spec.',
+  );
 };
 
 /** Generates types.ts, dates.ts when a schema reaches a date object, base.ts, and one <tag>-client.ts per tag. */

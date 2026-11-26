@@ -139,6 +139,25 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
   return operations;
 };
 
+/**
+ * The operations whose generated method returns nothing although a 200-203 response is declared without `content`.
+ * A 204 is bodyless by definition and never counts. Any success response that does declare content makes the method
+ * return it, so the operation is not listed. A server that sends a body here (a PDF, say) has it dropped unseen,
+ * which only the spec can fix, so generation reports these rather than guessing.
+ */
+export const findBodylessSuccessOperations = (doc: OpenAPIV3.Document, operations: RawOperation[]): RawOperation[] =>
+  operations.filter((op) => {
+    let declaresEmptySuccess = false;
+    for (const code of SUCCESS_CODES) {
+      const rawResponse = op.responses?.[code];
+      if (!rawResponse) continue;
+      const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+      if (Object.keys(content ?? {}).length > 0) return false;
+      if (code !== '204') declaresEmptySuccess = true;
+    }
+    return declaresEmptySuccess;
+  });
+
 /** Groups operations by tag; generic over the operation shape so both languages' representations can share it. */
 export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]): Map<string, T[]> => {
   const groups = new Map<string, T[]>();

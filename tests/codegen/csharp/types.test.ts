@@ -145,6 +145,7 @@ describe('schemaToCsharpType', () => {
     const ctx = createCsharpContext(doc);
     expect(schemaToCsharpType({type: 'string', format: 'date-time'} as OpenAPIV3.SchemaObject, ctx)).toBe('DateTimeOffset');
     expect(schemaToCsharpType({type: 'string', format: 'date'} as OpenAPIV3.SchemaObject, ctx)).toBe('DateOnly');
+    expect(schemaToCsharpType({type: 'string', format: 'uuid'} as OpenAPIV3.SchemaObject, ctx)).toBe('Guid');
     expect(schemaToCsharpType({type: 'integer', format: 'int64'} as OpenAPIV3.SchemaObject, ctx)).toBe('long');
     expect(schemaToCsharpType({type: 'integer'} as OpenAPIV3.SchemaObject, ctx)).toBe('int');
   });

@@ -267,8 +267,8 @@ export const generateMethod = (
 
   for (const param of pathParams) {
     const name = positionalNames.get(param)!;
-    const desc = param.description ? ` - ${param.description}` : '';
-    jsDocLines.push(`   * @param ${name}${desc}`);
+    // A `@param` with no description says nothing the signature does not, so it is left out.
+    if (param.description) jsDocLines.push(`   * @param ${name} - ${param.description}`);
     // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
     const paramAny = param as unknown as {example?: unknown; examples?: unknown[]};
     const paramExample =
@@ -280,9 +280,8 @@ export const generateMethod = (
     }
   }
 
-  if (bodyType) {
-    const bodyDesc = op.requestBody?.description ? ` - ${op.requestBody.description}` : '';
-    jsDocLines.push(`   * @param body${bodyDesc}`);
+  if (bodyType && op.requestBody?.description) {
+    jsDocLines.push(`   * @param body - ${op.requestBody.description}`);
   }
 
   if (paramsType && queryParams.length > 0) {
@@ -291,8 +290,7 @@ export const generateMethod = (
 
   for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
     const varName = positionalNames.get(param)!;
-    const desc = param.description ? ` - ${param.description}` : '';
-    jsDocLines.push(`   * @param ${varName}${desc}`);
+    if (param.description) jsDocLines.push(`   * @param ${varName} - ${param.description}`);
   }
 
   if (optionalHeaderParams.length > 0) {

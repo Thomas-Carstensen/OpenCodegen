@@ -63,7 +63,7 @@ describe('generateBase', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('query?: Record<string, unknown>;');
-    expect(result).toContain('url.searchParams.set(key, String(value))');
+    expect(result).toContain('search.set(key, String(value))');
   });
 
   test('request method handles body', () => {
@@ -78,7 +78,7 @@ describe('generateBase', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('if (!response.ok) {');
-    expect(result).toContain('throw new ApiError(response.status, response.statusText, body, errorText);');
+    expect(result).toContain('throw new ApiError(response.status, response.statusText, response.headers, body, errorText);');
   });
 
   test('request method handles 204 No Content and an empty body', () => {
@@ -248,13 +248,13 @@ describe('generateBase query array serialization (OAS form+explode=true default)
   test('generated request() uses append for array values (form+explode=true default)', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('url.searchParams.append(key, String(item))');
+    expect(result).toContain('search.append(key, String(item))');
   });
 
   test('generated request() still uses set for non-array scalar values', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('url.searchParams.set(key, String(value))');
+    expect(result).toContain('search.set(key, String(value))');
   });
 
   test('generated request() skips null/undefined items in array', () => {
@@ -363,6 +363,5 @@ describe('baseUrl path prefixes', () => {
     });
 
     expect(output).not.toContain('new URL(path, this.config.baseUrl)');
-    expect(output).toContain('new URL(`${base}${path}`)');
   });
 });

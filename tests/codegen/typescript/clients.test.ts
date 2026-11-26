@@ -393,6 +393,33 @@ describe('generateClients', () => {
     expect(content).toContain('@param petId - The unique pet identifier');
   });
 
+  test('emits @param only for a parameter or body that has a description', () => {
+    const doc = createDoc({
+      '/pets/{petId}': {
+        put: {
+          tags: ['pets'],
+          operationId: 'putPet',
+          parameters: [{name: 'petId', in: 'path', required: true, schema: {type: 'integer'}}],
+          requestBody: {required: true, content: {'application/json': {schema: {type: 'object', properties: {name: {type: 'string'}}}}}},
+          responses: {'204': {description: 'OK'}},
+        },
+      },
+      '/described': {
+        put: {
+          tags: ['pets'],
+          operationId: 'putDescribed',
+          requestBody: {description: 'The pet to store', required: true, content: {'application/json': {schema: {type: 'object', properties: {name: {type: 'string'}}}}}},
+          responses: {'204': {description: 'OK'}},
+        },
+      },
+    });
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).not.toMatch(/@param (body|petId)\s*$/m);
+    expect(content).toContain('@param body - The pet to store');
+  });
+
   test('generates JSDoc with @returns', () => {
     const doc = createDoc(
       {

@@ -516,6 +516,23 @@
         }
       }
     },
+    "/wire/guid/{id}": {
+      "get": {
+        "operationId": "guidParams",
+        "tags": ["Wire"],
+        "description": "Exercises format uuid as Guid in the path, query, header and cookie, required and optional, nullable and as array items. The wire format is Guid.ToString(\"D\").",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "parent", "in": "query", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "other", "in": "query", "required": false, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "ids", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": "string", "format": "uuid"}}},
+          {"name": "joinedIds", "in": "query", "required": false, "style": "pipeDelimited", "schema": {"type": "array", "items": {"type": "string", "format": "uuid"}}},
+          {"name": "X-Request-Id", "in": "header", "required": false, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "sessionId", "in": "cookie", "required": false, "schema": {"type": "string", "format": "uuid"}}
+        ],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WireGuidHolder"}}}}}
+      }
+    },
     "/wire/upload": {
       "post": {
         "operationId": "uploadWithFields",
@@ -536,7 +553,9 @@
                   "ids": {"type": "array", "items": {"type": "integer"}},
                   "statuses": {"type": "array", "items": {"$ref": "#/components/schemas/WireStatus"}},
                   "form": {"type": "string"},
-                  "item": {"type": "string"}
+                  "item": {"type": "string"},
+                  "correlationId": {"type": "string", "format": "uuid"},
+                  "optionalId": {"type": "string", "format": "uuid"}
                 }
               }
             }
@@ -579,6 +598,16 @@
       "includeArchived_parameter": {"name": "includeArchived", "in": "query", "required": false, "schema": {"type": "boolean"}}
     },
     "schemas": {
+      "WireGuidHolder": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "parentId": {"type": "string", "format": "uuid", "nullable": true},
+          "optionalId": {"type": "string", "format": "uuid"},
+          "ids": {"type": "array", "items": {"type": "string", "format": "uuid"}}
+        }
+      },
       "WireStatus": {
         "type": "string",
         "enum": ["active", "on-hold", "n/a"],

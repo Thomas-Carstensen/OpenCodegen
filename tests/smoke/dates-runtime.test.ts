@@ -29,8 +29,8 @@ let sent: SentRequest[] = [];
 /** Answers every request with one status and JSON body, recording what was sent. */
 const stubFetch = (body: unknown, status = 200): void => {
   sent = [];
-  globalThis.fetch = (async (url: URL, init: RequestInit) => {
-    sent.push({url, init});
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    sent.push({url: new URL(url), init});
     const payload = status === 204 ? null : JSON.stringify(body);
     return new Response(payload, {status, headers: {'content-type': 'application/json'}});
   }) as typeof fetch;

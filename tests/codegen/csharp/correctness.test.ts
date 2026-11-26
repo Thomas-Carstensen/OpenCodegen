@@ -41,7 +41,7 @@ describe('method names against BaseClient', () => {
     const body = base.slice(base.indexOf('public abstract partial class BaseClient'));
     const declared = [
       ...body.matchAll(
-        /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:[\w<>?,.[\]]+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=)/gm,
+        /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=)/gm,
       ),
     ]
       .map((m) => m[1]!)

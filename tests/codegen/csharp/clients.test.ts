@@ -957,6 +957,16 @@ describe('wire serialization is culture-invariant', () => {
     expect(clientFor({type: 'string', format: 'date'})).toContain('value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)');
   });
 
+  test('uuid renders as the "D" format, and a nullable one is unwrapped before it is formatted', () => {
+    const required = clientFor({type: 'string', format: 'uuid'});
+    const nullable = clientFor({type: 'string', format: 'uuid', nullable: true});
+
+    expect(required).toContain('Guid value');
+    expect(required).toContain('value.ToString("D")');
+    expect(nullable).toContain('Guid? value');
+    expect(nullable).toContain('value?.ToString("D")');
+  });
+
   test('booleans lower-case to JSON true/false rather than .NET True/False', () => {
     expect(clientFor({type: 'boolean'})).toContain('(value ? "true" : "false")');
   });
