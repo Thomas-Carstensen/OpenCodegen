@@ -133,6 +133,58 @@ describe('reading a success response by its content type', () => {
     expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
   });
 
+  describe('a binary response with a Content-Disposition file name', () => {
+    const download = async (contentDisposition: string | null): Promise<Blob> => {
+      const headers: Record<string, string> = {'content-type': XLSX};
+      if (contentDisposition !== null) headers['content-disposition'] = contentDisposition;
+      stubFetch(new Uint8Array([80, 75, 3, 4]), {headers});
+      return (await client.getSheet()) as Blob;
+    };
+
+    test('is a File carrying the name, with the bytes and the type kept', async () => {
+      const sheet = await download('attachment; filename="report.xlsx"');
+
+      expect(sheet).toBeInstanceOf(File);
+      expect((sheet as File).name).toBe('report.xlsx');
+      expect(sheet.type).toBe(XLSX);
+      expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
+    });
+
+    test('filename* wins over filename, percent-decoded as UTF-8', async () => {
+      const sheet = await download(`attachment; filename="fallback.xlsx"; filename*=UTF-8''Rapport%20%C3%A5r.xlsx`);
+
+      expect((sheet as File).name).toBe('Rapport år.xlsx');
+    });
+
+    test('an unquoted name is read, and so is one that follows filename*', async () => {
+      const unquoted = await download('attachment; filename=plain.xlsx');
+      const afterStar = await download(`attachment; filename*=UTF-8''a.xlsx; filename=b.xlsx`);
+
+      expect([(unquoted as File).name, (afterStar as File).name]).toEqual(['plain.xlsx', 'a.xlsx']);
+    });
+
+    test('a quoted name keeps a semicolon and unescapes a backslash-escaped quote', async () => {
+      const sheet = await download('attachment; filename="a;b \\"c\\".xlsx"');
+
+      expect((sheet as File).name).toBe('a;b "c".xlsx');
+    });
+
+    test('filename* with malformed percent-encoding falls back to filename', async () => {
+      const sheet = await download(`attachment; filename*=UTF-8''%E0%A4%A; filename="ok.xlsx"`);
+
+      expect((sheet as File).name).toBe('ok.xlsx');
+    });
+
+    test('no header, or a header with no name, stays a plain Blob', async () => {
+      const none = await download(null);
+      const inline = await download('inline');
+      const empty = await download('attachment; filename=""');
+
+      expect([none, inline, empty].map((blob) => blob instanceof File)).toEqual([false, false, false]);
+      expect(none.type).toBe(XLSX);
+    });
+  });
+
   test('text/* is returned as a string, and an empty one as undefined', async () => {
     stubFetch('hello', {headers: {'content-type': 'text/plain; charset=utf-8'}});
     const note = await client.getNote();

@@ -2906,6 +2906,64 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
   });
 });
 
+describe('operationId naming: camelCase, and the {Tag}_ prefix stripped', () => {
+  const clientFor = (operations: Array<{id?: string; tags?: string[]; path?: string}>, tag = 'AuditLog') =>
+    generateClients(
+      createDoc(
+        Object.fromEntries(
+          operations.map((op, i) => [
+            op.path ?? `/x${i}`,
+            {get: {tags: op.tags ?? [tag], operationId: op.id, responses: {'200': {description: 'OK'}}}},
+          ]),
+        ),
+      ),
+      defaultConfig,
+    );
+
+  test('NSwag Controller_Action ids lose the controller prefix, case-insensitively', () => {
+    const content = clientFor([{id: 'AuditLog_Query'}, {id: 'auditlog_Export'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async query(');
+    expect(content).toContain('async export(');
+  });
+
+  test('a declared id is always camelCased, including underscores and hyphens in the remainder', () => {
+    const content = clientFor([{id: 'GetFaculties', path: '/a'}, {id: 'AuditLog_Get_by-id', path: '/b'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async getFaculties(');
+    expect(content).toContain('async getById(');
+  });
+
+  test('nothing is stripped when nothing would remain, or when the prefix is another tag', () => {
+    const content = clientFor([{id: 'AuditLog_', path: '/a'}, {id: 'Other_Query', path: '/b'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async auditLog(');
+    expect(content).toContain('async otherQuery(');
+  });
+
+  test('an untagged operation is not stripped, even when its id starts with the default client tag', () => {
+    const content = clientFor([{id: 'default_Query', tags: []}]).get('default-client.ts')!;
+    expect(content).toContain('async defaultQuery(');
+  });
+
+  test('an operation with two tags is named for the client it is generated in', () => {
+    const files = clientFor([{id: 'Pets_List', tags: ['Pets', 'Admin']}]);
+    expect(files.get('pets-client.ts')!).toContain('async list(');
+    expect(files.get('admin-client.ts')!).toContain('async petsList(');
+  });
+
+  test('a missing operationId keeps the path fallback, which is not stripped', () => {
+    const content = clientFor([{path: '/api/AuditLog/GetMeters'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async getMeters(');
+  });
+
+  test('two ids that collide once stripped throw, naming both operations and the name', () => {
+    expect(() =>
+      clientFor([
+        {id: 'AuditLog_Query', path: '/a'},
+        {id: 'query', path: '/b'},
+      ]),
+    ).toThrow(/GET \/a.*GET \/b.*'query'/);
+  });
+});
+
 describe('duplicate method names within one client', () => {
   test('two operations falling back to the same path segment throw, naming both operations and the name', () => {
     const doc = createDoc({

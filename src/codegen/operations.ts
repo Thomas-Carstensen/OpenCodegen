@@ -31,6 +31,8 @@ export interface RawOperation {
   /** Exactly as declared in the spec; `undefined` when absent (fallback is the caller's job). */
   operationId?: string;
   tags: string[];
+  /** True when the spec declares no tag, so `tags` is the `default` stand-in rather than a tag the spec named. */
+  untagged: boolean;
   parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
   responses?: OpenAPIV3.ResponsesObject;
@@ -38,6 +40,28 @@ export interface RawOperation {
   description?: string;
   deprecated?: boolean;
 }
+
+/**
+ * Strips a leading `<tag>_` (compared case-insensitively) from an operationId. NSwag and ASP.NET controllers name
+ * operations `{Controller}_{Action}` so the ids stay unique document-wide, but inside the `{Controller}Client` the
+ * prefix only repeats the class name. Nothing is stripped when nothing non-empty would remain.
+ */
+export const stripTagPrefix = (operationId: string, tag: string): string => {
+  const prefixLength = tag.length + 1;
+  if (operationId.length <= prefixLength) return operationId;
+  return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase()
+    ? operationId.slice(prefixLength)
+    : operationId;
+};
+
+/**
+ * The operationId an operation is named from inside the client of `tag`, language-neutral and not yet cased.
+ * An untagged operation lives in the default client, which is not named after a tag, so nothing is stripped.
+ */
+export const operationIdForTag = (
+  op: Pick<RawOperation, 'operationId' | 'untagged'>,
+  tag: string,
+): string | undefined => (op.operationId === undefined || op.untagged ? op.operationId : stripTagPrefix(op.operationId, tag));
 
 /** Last non-template path segment (skips `{param}` segments), uncased. Null for "/" or a template-only/empty path; each language applies its own casing. */
 export const lastPathSegment = (path: string): string | null => {
@@ -126,6 +150,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
         operationId: operation.operationId,
         // An explicit empty list means untagged, same as an absent one.
         tags: operation.tags?.length ? operation.tags : ['default'],
+        untagged: !operation.tags?.length,
         parameters: opParams,
         requestBody,
         responses: operation.responses,

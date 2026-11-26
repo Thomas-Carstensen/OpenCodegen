@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CSharpCodegenConfig} from '../../config/schema.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
-import {assertUniqueMethodNames, groupOperationsByTag, resolveClientFileNames, type RawOperation} from '../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, operationIdForTag, resolveClientFileNames, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
@@ -65,11 +65,13 @@ const USINGS = [
 /** Generate one `{Tag}Client.cs` file's content. */
 const generateClientFile = (
   tag: string,
-  operations: RawOperation[],
+  tagOperations: RawOperation[],
   ctx: CsharpGenerationContext,
   config: Required<CSharpCodegenConfig>,
   cursor: InlineTypeCursor,
 ): string => {
+  // An operation with several tags is generated in each client, and its `{Tag}_` prefix is the one of this client.
+  const operations = tagOperations.map((op) => ({...op, operationId: operationIdForTag(op, tag)}));
   const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
   assertUniqueMethodNames(
     className,

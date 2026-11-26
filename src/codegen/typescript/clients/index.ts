@@ -4,7 +4,7 @@ import type {DocumentAnalysis} from '../../document-analysis.js';
 import type {GenericsClassification} from '../../generics.js';
 import {toKebabCase, toPascalCase} from '../types.js';
 import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode, resolveClientFileNames} from '../../operations.js';
-import {parseOperations, type ParsedOperation} from './operations.js';
+import {nameOperationForTag, parseOperations, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType, mentionsDayjs} from './type-resolution.js';
 import {generateMethod} from './method.js';
 import {createLayoutPool, type LayoutPool} from './layouts.js';
@@ -109,7 +109,8 @@ export const generateClients = (
   const grouped = groupOperationsByTag(operations);
 
   const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${toKebabCase(tag)}-client.ts`);
-  for (const [tag, ops] of grouped) {
+  for (const [tag, tagOps] of grouped) {
+    const ops = tagOps.map((op) => nameOperationForTag(op, tag));
     const layouts = createLayoutPool();
     const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, config, analysis.generics, layouts);
     const layoutDeclarations = layouts.declarations();

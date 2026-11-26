@@ -53,6 +53,7 @@ export const generateBase = (configOrOptions: Required<CodegenConfig> | Generate
     ...apiConfigLines(dateObject !== null),
     ...apiErrorLines(errorTypeList),
     ...formDataLines(),
+    ...fileNameLines(),
     ...(stripsNulls ? nullStripLines() : []),
     ...baseClassLines(suffix, errorBodyType, dateObject !== null, stripsNulls),
   ].join('\n');
@@ -433,6 +434,33 @@ const formDataLines = (): string[] => [
   '',
 ];
 
+/**
+ * What a binary response's file name is read with. The order is the one the C# `ReadFileResponseAsync` uses: the
+ * RFC 5987 `filename*` first, then `filename`. Written as a raw template since it is mostly regex backslashes.
+ */
+const fileNameLines = (): string[] =>
+  String.raw`/**
+ * The file name a Content-Disposition header declares: the RFC 5987 filename*=UTF-8''... (percent-decoded) first, then
+ * filename="..." or an unquoted filename=.... Undefined when the header is absent or carries no usable name.
+ */
+const fileNameFromContentDisposition = (header: string | null): string | undefined => {
+  if (header === null) return undefined;
+  const extended = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]*)/i.exec(header)?.[1];
+  if (extended !== undefined) {
+    try {
+      const decoded = decodeURIComponent(extended.trim());
+      if (decoded !== '') return decoded;
+    } catch {
+      // Malformed percent-encoding: fall back to the plain parameter.
+    }
+  }
+  const plain = /(?:^|;)\s*filename\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/i.exec(header)?.[1]?.trim();
+  if (plain === undefined) return undefined;
+  const name = plain.startsWith('"') ? plain.slice(1, -1).replace(/\\(.)/g, '$1') : plain;
+  return name === '' ? undefined : name;
+};
+`.split('\n');
+
 /** With `nullableType: 'undefined'` a parsed body holds no `null`: the types say `undefined`, so the values do too. */
 const nullStripLines = (): string[] => [
   '/** An object literal or `Object.create(null)`: what `JSON.parse` makes, and nothing a `reviver` or a class returns. */',
@@ -606,7 +634,10 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     "      return (text === '' ? undefined : text) as T;",
     '    }',
     "    if (contentType !== '' && contentType !== 'application/json' && !contentType.endsWith('+json')) {",
-    '      return response.blob() as unknown as T;',
+    '      // A File is a Blob that also carries the name the server declared; without one it stays a plain Blob.',
+    '      const blob = await response.blob();',
+    "      const fileName = fileNameFromContentDisposition(response.headers.get('content-disposition'));",
+    '      return (fileName === undefined ? blob : new File([blob], fileName, { type: blob.type })) as unknown as T;',
     '    }',
     '',
     ...(convertsDates

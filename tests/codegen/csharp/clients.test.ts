@@ -1209,6 +1209,53 @@ describe('path templates', () => {
   });
 });
 
+describe('operationId naming: the {Tag}_ prefix stripped', () => {
+  const clientFor = (operations: Array<{id?: string; tags?: string[]; path?: string}>, tag = 'AuditLog') =>
+    generateCsharpClients(
+      createDoc(
+        Object.fromEntries(
+          operations.map((op, i) => [
+            op.path ?? `/x${i}`,
+            {get: {tags: op.tags ?? [tag], operationId: op.id, responses: {'200': {description: 'OK'}}}},
+          ]),
+        ),
+      ),
+      defaultConfig,
+    );
+
+  test('Controller_Action gives ActionAsync, the tag compared case-insensitively', () => {
+    const content = clientFor([{id: 'AuditLog_Query'}, {id: 'auditlog_Export'}]).get('AuditLogClient.cs')!;
+    expect(content).toContain(' QueryAsync(');
+    expect(content).toContain(' ExportAsync(');
+  });
+
+  test('nothing is stripped when nothing would remain, or when the prefix is another tag', () => {
+    const content = clientFor([{id: 'AuditLog_', path: '/a'}, {id: 'Other_Query', path: '/b'}]).get('AuditLogClient.cs')!;
+    expect(content).toContain(' AuditLogAsync(');
+    expect(content).toContain(' OtherQueryAsync(');
+  });
+
+  test('an untagged operation is not stripped, even when its id starts with the default client tag', () => {
+    const content = clientFor([{id: 'default_Query', tags: []}]).get('DefaultClient.cs')!;
+    expect(content).toContain(' DefaultQueryAsync(');
+  });
+
+  test('an operation with two tags is named for the client it is generated in', () => {
+    const files = clientFor([{id: 'Pets_List', tags: ['Pets', 'Admin']}]);
+    expect(files.get('PetsClient.cs')!).toContain(' ListAsync(');
+    expect(files.get('AdminClient.cs')!).toContain(' PetsListAsync(');
+  });
+
+  test('two ids that collide once stripped throw, naming both operations and the name', () => {
+    expect(() =>
+      clientFor([
+        {id: 'AuditLog_Query', path: '/a'},
+        {id: 'query', path: '/b'},
+      ]),
+    ).toThrow(/GET \/a.*GET \/b.*'QueryAsync'/);
+  });
+});
+
 describe('duplicate method names within one client', () => {
   test('two operations falling back to the same path segment throw, naming both operations and the name', () => {
     const doc = createDoc({

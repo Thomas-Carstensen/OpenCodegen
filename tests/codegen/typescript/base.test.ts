@@ -271,7 +271,7 @@ describe('generateBase binary response handling', () => {
     expect(result).toContain("response.headers.get('content-type')");
     expect(result).toContain("contentType.startsWith('text/')");
     expect(result).toContain("!contentType.endsWith('+json')");
-    expect(result).toContain('return response.blob() as unknown as T;');
+    expect(result).toContain('await response.blob()');
   });
 
   test('JSON parse path still present after binary branch', () => {

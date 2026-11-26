@@ -73,10 +73,10 @@ type ResponseShape =
   | {kind: 'binary'};
 
 /**
- * Resolve the PascalCase, `Async`-suffixed method name for an operation. Unlike the TS
- * generator (which passes a real `operationId` through verbatim), C# always
- * PascalCases — both real and fallback names — since method names must be
- * conventionally-cased C# identifiers regardless of the spec's own casing.
+ * Resolve the PascalCase, `Async`-suffixed method name for an operation, always PascalCased
+ * (real and fallback names alike) since method names must be conventionally-cased C#
+ * identifiers regardless of the spec's own casing. The `operationId` is the one the caller
+ * already stripped of its client's `{Tag}_` prefix (see `operationIdForTag`).
  */
 export const resolveCsharpMethodName = (raw: RawOperation): string => {
   const rawName = raw.operationId ?? lastPathSegment(raw.path) ?? templateFallbackName(raw.method, raw.path);

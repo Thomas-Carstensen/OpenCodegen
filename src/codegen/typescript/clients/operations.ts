@@ -2,7 +2,14 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, isValidIdentifier} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
-import {lastPathSegment, templateFallbackName, type HttpMethod, type RawParameter} from '../../operations.js';
+import {
+  lastPathSegment,
+  operationIdForTag,
+  templateFallbackName,
+  type HttpMethod,
+  type RawOperation,
+  type RawParameter,
+} from '../../operations.js';
 import {resolveContentType} from '../../content-types.js';
 import {getMultipartBodyType} from './multipart.js';
 import {getRequestBodyType, getResponseType} from './type-resolution.js';
@@ -13,7 +20,10 @@ import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 export interface ParsedOperation {
   method: HttpMethod;
   path: string;
+  /** The generated method name. Each client renames it for its own tag with `nameOperationForTag`. */
   operationId: string;
+  /** The shared walk's operation this was parsed from, for the per-tag renaming. */
+  source: RawOperation;
   tags: string[];
   parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
@@ -60,6 +70,30 @@ const lastPathSegmentToMethodName = (path: string): string | null => {
 };
 
 /**
+ * The camelCased method name for an operation, given the operationId to use (already stripped of its client's `{Tag}_`
+ * prefix; `undefined` when the spec declares none). A declared id is always camelCased, so `GetFaculties` and
+ * `get-faculties` both give `getFaculties`. Without one the name falls back to the last path segment, which is
+ * passed through when it is already a valid identifier and sanitized otherwise.
+ */
+export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, operationId: string | undefined): string => {
+  const rawName = operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
+  const name = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+  if (!name) {
+    throw new Error(
+      `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
+        `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
+    );
+  }
+  return name;
+};
+
+/** The operation as the client of `tag` names it: its method name drops that client's `{Tag}_` prefix. */
+export const nameOperationForTag = (op: ParsedOperation, tag: string): ParsedOperation => ({
+  ...op,
+  operationId: resolveMethodName(op.source, operationIdForTag(op.source, tag)),
+});
+
+/**
  * Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection)
  * on top of the shared walk in `analysis.operations`, plus each operation's date positions when a date analysis is given.
  */
@@ -72,19 +106,10 @@ export const parseOperations = (
   const {generics} = analysis;
 
   return analysis.operations.map((raw) => {
-    // Sanitized only when needed: `pets.list` / `get-pet` are legal operationIds but not legal
-    // JS method names, and emitting one verbatim fails later as a Prettier "invalid syntax"
-    // error pointing at generated code instead of at the spec. An already-valid identifier
-    // (including the method+slug path fallback) passes through untouched.
-    const rawName =
-      raw.operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-    const operationId = isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
-    if (!operationId) {
-      throw new Error(
-        `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
-          `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
-      );
-    }
+    // Named without a tag here, which is what diagnostics use; each client renames it for its own tag.
+    // `pets.list` / `get-pet` are legal operationIds but not legal JS method names, so a declared id is always
+    // camelCased rather than emitted verbatim (which would fail later as a Prettier "invalid syntax" error).
+    const operationId = resolveMethodName(raw, raw.operationId);
 
     // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
     const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
@@ -101,6 +126,7 @@ export const parseOperations = (
       method: raw.method,
       path: raw.path,
       operationId,
+      source: raw,
       tags: raw.tags,
       parameters: raw.parameters,
       requestBody: raw.requestBody,

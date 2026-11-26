@@ -199,6 +199,15 @@ A method returns the parsed body directly. The response `content-type` picks how
 | `text/*` | `string` | text |
 | anything else (`application/pdf`, `.xlsx`, `image/png`, `application/octet-stream`, ...) | `Blob` | binary |
 
+**A binary response carries the file name.** When the server sends a `Content-Disposition` header with a file name, the `Blob` you get back is a `File` with `.name` set, so the declared type stays `Blob` and your code compiles unchanged. The name is read like the C# target reads it: RFC 5987 `filename*=UTF-8''...` first (percent-decoded), then `filename="..."` or an unquoted `filename=...`. Without the header, or when it carries no name, you get a plain `Blob`. Read it with `instanceof File`:
+
+```ts
+const sheet = await client.getReport();
+const fileName = sheet instanceof File ? sheet.name : 'report.xlsx';
+```
+
+In a browser, a cross-origin response only exposes `Content-Disposition` to scripts when the server lists it in `Access-Control-Expose-Headers`, otherwise you always get a plain `Blob`. In ASP.NET Core, add it to the CORS policy with `WithExposedHeaders("Content-Disposition")`.
+
 A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends.
 
 **A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded, and generation prints a warning listing every such operation. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
@@ -303,7 +312,7 @@ The ASP.NET nullable-reference shape (`oneOf: [{ type: 'null' }, { $ref: X }]`, 
 
 ## Working with .NET specs
 
-**Method names from `operationId`.** Methods are named after the spec's `operationId`. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. When the fallback gives two operations in one client the same name, generation stops with an error naming both, and setting operation ids is the fix.
+**Method names from `operationId`.** Methods are named after the spec's `operationId`, always camelCased in TypeScript (`GetFaculties` becomes `getFaculties`, `get-faculties` too) and PascalCased with an `Async` suffix in C#. If the id starts with the name of the tag the operation is generated under followed by `_`, compared ignoring case, that prefix is dropped: `AuditLog_Query` in the `AuditLog` client becomes `query` (`QueryAsync` in C#). Nothing is dropped when nothing would remain, and an untagged operation (it goes to the default client) keeps its full id. **For ASP.NET, use `{Controller}_{Action}` operation ids**, which is what NSwag emits. They are unique across the whole document, as OpenAPI requires, and still give short method names inside each client. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. When two operations in one client end up with the same name, whether from the fallback or because stripping the prefix made two ids equal, generation stops with an error naming both, and giving them distinct operation ids is the fix.
 
 **File downloads need a declared content type.** An operation whose 200 response has no `content` in the spec is generated as `void` (TypeScript) or a plain `Task` (C#), so there is nothing to read a file from. Declare the content type on the server, see [Responses and errors](#responses-and-errors).
 
