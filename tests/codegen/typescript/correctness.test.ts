@@ -1,9 +1,8 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../src/config/schema.js';
-import {generateClients} from '../../../src/codegen/typescript/clients.js';
-import {generateTypes} from '../../../src/codegen/typescript/types.js';
-import {generateBase, TS_BASE_CLIENT_MEMBERS} from '../../../src/codegen/typescript/base.js';
+import {generateBase, generateClients, generateTypes} from '../../helpers/generators.js';
+import {TS_BASE_CLIENT_MEMBERS} from '../../../src/codegen/typescript/base.js';
 
 const config: CodegenConfig = {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
 

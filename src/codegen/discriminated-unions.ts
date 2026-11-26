@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName} from '../parser/resolver.js';
+import {isPlainObject, isRef, extractRefName, schemaRef} from '../parser/resolver.js';
 
 /** A schema object as this pass sees it: possibly a discriminated union, possibly anything else. */
 interface UnionCandidate {
@@ -8,21 +8,16 @@ interface UnionCandidate {
   discriminator?: {propertyName?: string; mapping?: Record<string, string>};
 }
 
-const COMPONENT_SCHEMA_PREFIX = '#/components/schemas/';
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const isRefObject = (value: unknown): boolean => isPlainObject(value) && typeof value.$ref === 'string';
 
 /**
  * OAS lets a mapping value be a full reference or a bare schema name. Returns the schema name,
  * or null for anything that does not point into `components.schemas`.
  */
-export const mappingTargetName = (value: string): string | null => {
-  if (value.startsWith(COMPONENT_SCHEMA_PREFIX)) return value.slice(COMPONENT_SCHEMA_PREFIX.length);
-  if (!value.includes('/') && !value.includes('#')) return value;
-  return null;
+const mappingTargetName = (value: string): string | null => {
+  const name = extractRefName(value);
+  if (name) return name;
+  return !value.includes('/') && !value.includes('#') ? value : null;
 };
 
 /** A `oneOf`/`anyOf` with a discriminator, read as the wire values that select each variant. */
@@ -32,6 +27,11 @@ export interface DiscriminatedUnion {
   branches: Map<string, string>;
   /** Names of the variants listed in `oneOf`/`anyOf` as references. */
   referencedVariants: Set<string>;
+  /**
+   * Variant schema name to the wire value that selects it, in `oneOf`/`anyOf` order. A variant several mapping keys
+   * alias keeps the last one, since a literal type or a derived-type attribute holds one value.
+   */
+  valueOf: Map<string, string>;
 }
 
 /**
@@ -60,17 +60,32 @@ export const readDiscriminatedUnion = (schema: OpenAPIV3.SchemaObject): Discrimi
     if (!mapped.has(name)) branches.set(name, name);
   }
 
-  return {property, branches, referencedVariants};
+  const lastValue = new Map<string, string>();
+  for (const [value, name] of branches) lastValue.set(name, value);
+  const valueOf = new Map<string, string>();
+  for (const name of referencedVariants) {
+    const value = lastValue.get(name);
+    if (value !== undefined) valueOf.set(name, value);
+  }
+
+  return {property, branches, referencedVariants, valueOf};
 };
 
-/** The reference form of a mapping value, or throws for anything that does not point into `components.schemas`. */
-const toComponentRef = (value: string, location: string): string => {
+/** The schema name of a mapping value, or throws for anything that does not point into `components.schemas`. */
+const toTargetName = (value: string, location: string): string => {
   const name = mappingTargetName(value);
-  if (name !== null) return `${COMPONENT_SCHEMA_PREFIX}${name}`;
+  if (name !== null) return name;
   throw new Error(
     `Schema '${location}': discriminator mapping value "${value}" does not point into components.schemas. ` +
       `Only internal references and bare schema names are supported.`,
   );
+};
+
+/** Whether a discriminated union lists a member inline while its mapping names the variants, which is what gets rewritten. */
+const hasInlinedMembers = (union: UnionCandidate, key: 'oneOf' | 'anyOf'): boolean => {
+  const members = union[key];
+  const mapping = union.discriminator?.mapping;
+  return Array.isArray(members) && mapping !== undefined && Object.keys(mapping).length > 0 && !members.every(isRefObject);
 };
 
 /**
@@ -83,16 +98,14 @@ const normalizeUnion = (
   schemas: Record<string, unknown>,
   location: string,
 ): void => {
+  if (!hasInlinedMembers(union, key)) return;
   const members = union[key]!;
-  const mapping = union.discriminator?.mapping;
-  if (!mapping || Object.keys(mapping).length === 0) return;
-  if (members.every(isRefObject)) return;
+  const mapping = union.discriminator!.mapping!;
 
   // Several mapping keys may alias one schema; the variant set is the distinct targets.
-  const targets = [...new Set(Object.values(mapping).map((value) => toComponentRef(value, location)))];
+  const targets = [...new Set(Object.values(mapping).map((value) => toTargetName(value, location)))];
 
-  for (const ref of targets) {
-    const name = ref.slice(COMPONENT_SCHEMA_PREFIX.length);
+  for (const name of targets) {
     if (!(name in schemas)) {
       throw new Error(`Schema '${location}': discriminator mapping references '${name}', which is not in components.schemas.`);
     }
@@ -106,7 +119,17 @@ const normalizeUnion = (
     );
   }
 
-  union[key] = targets.map((ref) => ({$ref: ref}));
+  union[key] = targets.map((name) => ({$ref: schemaRef(name)}));
+};
+
+/** Read-only: whether anything below `node` is a union `normalizeUnion` would rewrite. */
+const containsInlinedUnion = (node: unknown): boolean => {
+  if (Array.isArray(node)) return node.some(containsInlinedUnion);
+  if (!isPlainObject(node)) return false;
+
+  const candidate = node as UnionCandidate;
+  if (candidate.discriminator && (hasInlinedMembers(candidate, 'oneOf') || hasInlinedMembers(candidate, 'anyOf'))) return true;
+  return Object.values(node).some(containsInlinedUnion);
 };
 
 const walk = (node: unknown, schemas: Record<string, unknown>, location: string): void => {
@@ -133,11 +156,15 @@ const walk = (node: unknown, schemas: Record<string, unknown>, location: string)
  * by name. Both generators identify a variant only through a reference, so this returns a copy
  * of the document in which such members are replaced by the mapping's references.
  *
- * A union whose members are all references, or which has no mapping, is left as it is.
+ * A union whose members are all references, or which has no mapping, is left as it is, and a document with none
+ * to rewrite is returned untouched, not copied.
  */
 export const normalizeInlinedUnionVariants = (doc: OpenAPIV3.Document): OpenAPIV3.Document => {
+  // Most documents have no such union, so they are returned as given instead of being cloned.
+  if (!containsInlinedUnion(doc.components) && !containsInlinedUnion(doc.paths)) return doc;
+
   const copy = structuredClone(doc);
-  const schemas = (copy.components?.schemas ?? {}) as Record<string, unknown>;
+  const schemas: Record<string, unknown> = copy.components?.schemas ?? {};
   // Every components section (responses, requestBodies, parameters, headers, ...) can hold an inline union.
   for (const [section, entries] of Object.entries(copy.components ?? {})) {
     if (!isPlainObject(entries)) continue;

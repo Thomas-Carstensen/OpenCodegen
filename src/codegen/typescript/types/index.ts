@@ -1,9 +1,9 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCodegenDefaults} from '../../../config/schema.js';
-import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, extractRefName} from '../../../parser/resolver.js';
-import {classifyGenerics} from '../../generics.js';
+import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, extractRefName, schemaRef} from '../../../parser/resolver.js';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {resolveDictionaryKeys, type DictionaryKeyEnum} from '../../dictionary-keys.js';
+import type {DictionaryKeyEnum} from '../../dictionary-keys.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
+import {readEnumVarNames} from '../../schema-extensions.js';
 import {dictionaryKeyTypeName, formatJsDoc, quotedKey} from './identifiers.js';
 import {generateEnum} from './enums.js';
 import {collectDiscriminatorLiterals} from './discriminator.js';
@@ -16,7 +16,6 @@ import {
   generateProperty,
   generateProperties,
   generatePropertiesInline,
-  readEnumVarNames,
   type GenerationContext,
   type PropertyOptions,
 } from './schema.js';
@@ -30,13 +29,8 @@ const generateGenericTemplate = (
   schema: OpenAPIV3.SchemaObject,
   ctx: GenerationContext,
 ): string => {
-  // Anchor-only $defs entries (no $ref) are the template's type parameters, in declaration order.
-  const dynSchema = schema as unknown as {$defs?: Record<string, {$dynamicAnchor?: string}>};
-  const anchors = Object.entries(dynSchema.$defs ?? {})
-    .filter(([key, entry]) => entry.$dynamicAnchor === key)
-    .map(([key]) => key);
-
-  const typeParams = anchors.join(', ');
+  // The template's type parameters, in declaration order, as `classifyGenerics` found them.
+  const typeParams = (ctx.templateAnchors.get(name) ?? []).join(', ');
   const description = schema.description;
   const jsDoc = formatJsDoc(description);
 
@@ -54,7 +48,7 @@ const generateGenericTemplate = (
 };
 
 /** Generates an interface for an allOf schema — "extends" for a single $ref, intersection for multiple. */
-export const generateAllOfInterface = (
+const generateAllOfInterface = (
   name: string,
   allOf: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[],
   ctx: GenerationContext,
@@ -119,7 +113,7 @@ export const generateInterface = (
 
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
     const jsDoc = formatJsDoc(description);
-    const values = schemaObj.enum as (string | number | null)[];
+    const values: (string | number | null)[] = schemaObj.enum;
     const varNames = readEnumVarNames(schemaObj, name, values.length);
     return `${jsDoc}${generateEnum(name, values, ctx.config, varNames)}`;
   }
@@ -188,7 +182,7 @@ export const generateInterface = (
  * so its names are spelled out instead.
  */
 const generateDictionaryKeyType = (keyEnum: DictionaryKeyEnum, ctx: GenerationContext): string => {
-  const enumTypeName = schemaToTypeString({$ref: `#/components/schemas/${keyEnum.name}`}, ctx);
+  const enumTypeName = schemaToTypeString({$ref: schemaRef(keyEnum.name)}, ctx);
   const keyTypeName = dictionaryKeyTypeName(enumTypeName);
   if (ctx.doc.components?.schemas?.[keyTypeName]) {
     throw new Error(
@@ -203,29 +197,24 @@ const generateDictionaryKeyType = (keyEnum: DictionaryKeyEnum, ctx: GenerationCo
   return `export type ${keyTypeName} = ${keys};`;
 };
 
-/** Generates all TypeScript types from an OpenAPI document. Pass a pre-computed `classification` when part of a larger pipeline that already ran `classifyGenerics` — it has console.warn side effects, so avoid calling it twice. */
+/** Generates all TypeScript types from an OpenAPI document. `analysis` is the one `generateCode` already ran: `classifyGenerics` has console.warn side effects, so it is never run again here. */
 export const generateTypes = (
   doc: OpenAPIV3.Document,
-  config: Partial<CodegenConfig>,
-  classification?: import('../../generics.js').GenericsClassification,
+  config: Required<CodegenConfig>,
+  analysis: DocumentAnalysis,
 ): string => {
-  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
-  const keyEnums = resolveDictionaryKeys(doc);
-
   const schemas = doc.components?.schemas;
   if (!schemas || Object.keys(schemas).length === 0) {
     return '// No schemas found in OpenAPI spec\n';
   }
 
-  const fullConfig = applyCodegenDefaults(config);
-
   const discriminatorLiterals = collectDiscriminatorLiterals(schemas);
 
-  const {genericTemplates, concreteInstantiations, templateAnchors} = classification ?? classifyGenerics(doc);
+  const {genericTemplates, concreteInstantiations, templateAnchors} = analysis.generics;
 
   const ctx: GenerationContext = {
     doc,
-    config: fullConfig,
+    config,
     inlineEnums: [],
     discriminatorLiterals,
     usesDayjs: false,
@@ -241,7 +230,7 @@ export const generateTypes = (
     if (ctx.concreteInstantiations.has(name)) continue;
     interfaces.push(generateInterface(name, schema, ctx));
 
-    const keyEnum = keyEnums.get(name);
+    const keyEnum = analysis.dictionaryKeys.get(name);
     if (keyEnum) interfaces.push(generateDictionaryKeyType(keyEnum, ctx));
   }
 
@@ -259,7 +248,7 @@ export const generateTypes = (
   if (ctx.inlineEnums.length > 0) {
     parts.push('// Inline enums');
     for (const {name, values, varNames} of ctx.inlineEnums) {
-      parts.push(generateEnum(name, values, fullConfig, varNames));
+      parts.push(generateEnum(name, values, config, varNames));
       parts.push('');
     }
   }

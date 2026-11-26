@@ -1,4 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
+import {extractRefName} from '../parser/resolver.js';
 
 // Language-neutral readers for schema extensions and OAS 3.1 keywords `openapi-types`
 // doesn't declare. Shared so the two generators can't drift on what a spec means.
@@ -24,7 +25,6 @@ export const numericStringPairType = (schema: {type?: unknown; format?: unknown}
 };
 
 const DICTIONARY_KEY_EXTENSION = 'x-dictionary-key';
-const COMPONENT_SCHEMA_REF = /^#\/components\/schemas\/([^/]+)$/;
 
 /**
  * The component name of a dictionary's key enum from `x-dictionary-key`, or `undefined` when
@@ -35,14 +35,14 @@ const COMPONENT_SCHEMA_REF = /^#\/components\/schemas\/([^/]+)$/;
 export const readDictionaryKeyEnum = (schema: object, location: string): string | undefined => {
   if (!(DICTIONARY_KEY_EXTENSION in schema)) return undefined;
   const raw = schema[DICTIONARY_KEY_EXTENSION];
-  const match = typeof raw === 'string' ? COMPONENT_SCHEMA_REF.exec(raw) : null;
-  if (!match) {
+  const name = typeof raw === 'string' ? extractRefName(raw) : null;
+  if (!name) {
     throw new Error(
       `Dictionary at '${location}': '${DICTIONARY_KEY_EXTENSION}' must be a reference string of the form ` +
         `"#/components/schemas/Name", got ${JSON.stringify(raw)}.`,
     );
   }
-  return match[1];
+  return name;
 };
 
 /**

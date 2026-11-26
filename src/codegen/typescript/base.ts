@@ -5,7 +5,8 @@ import {extractImportedTypes} from './clients/type-resolution.js';
  * Options for generating the base client file.
  */
 export interface GenerateBaseOptions {
-  config: CodegenConfig;
+  /** With its defaults applied, so no option is read as optional here. */
+  config: Required<CodegenConfig>;
   /** Error response types collected from the spec */
   errorTypes?: Set<string>;
   /** Whether a generated `dates.ts` exists for the base to import its layout map from. */
@@ -32,13 +33,13 @@ export const TS_BASE_CLIENT_MEMBERS: ReadonlySet<string> = new Set(['config', 'r
  * the date layout type, the walker that converts payloads along a layout, the flavour's date adapter and the
  * parameter formatter; with `dateType: 'string'` none of that is emitted.
  */
-export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOptions): string => {
+export const generateBase = (configOrOptions: Required<CodegenConfig> | GenerateBaseOptions): string => {
   // Support both old signature (config) and new signature (options)
   const options: GenerateBaseOptions =
     'config' in configOrOptions ? configOrOptions : {config: configOrOptions};
 
   const {config, errorTypes, hasDateLayouts = false} = options;
-  const suffix = config.clientSuffix ?? 'Client';
+  const {clientSuffix: suffix} = config;
   const dateObject = dateObjectTypeOf(config);
   const errorTypeList = Array.from(errorTypes ?? []).sort();
   const errorBodyType = errorTypeList.length > 0 ? 'ApiErrorBody' : 'unknown';
@@ -67,8 +68,8 @@ const importLines = (dateObject: DateObjectType, hasDateLayouts: boolean, errorT
     lines.push("import { dateLayouts } from './dates.js';", '');
   }
   // `ApiErrorBody` keeps the full strings (`Foo[]`, `PagedResult<X>`); only the names inside them are imported.
-  // `Dayjs` comes from the dayjs package, which the dayjs flavour already imports above.
-  const importedNames = [...new Set(errorTypeList.flatMap(extractImportedTypes))].filter((name) => name !== 'Dayjs').sort();
+  // `extractImportedTypes` skips `Dayjs`: it comes from the dayjs package, which the dayjs flavour already imports above.
+  const importedNames = [...new Set(errorTypeList.flatMap(extractImportedTypes))].sort();
   if (importedNames.length > 0) {
     lines.push(`import type { ${importedNames.join(', ')} } from './types.js';`, '');
   }
@@ -167,6 +168,9 @@ const dateLayoutTypeLines = (): string[] => [
 
 /** A `date` is a calendar day in local time both ways, so it reads as the same day on every machine and round-trips. */
 const nativeDateAdapterLines = (): string[] => [
+  '/** The leading `YYYY-MM-DD` of a `date`, matched without a regex built per value. */',
+  'const dayPattern = /^(\\d{4})-(\\d{2})-(\\d{2})/;',
+  '',
   'const isDateValue = (value: unknown): value is Date => value instanceof Date;',
   '',
   'const isValidDate = (value: Date): boolean => !Number.isNaN(value.getTime());',
@@ -174,7 +178,7 @@ const nativeDateAdapterLines = (): string[] => [
   '/** A `date` is read as local midnight of its day; `new Date(text)` would read it as UTC midnight. */',
   'const parseDateValue = (kind: DateKind, text: string): Date => {',
   "  if (kind === 'date-time') return new Date(text);",
-  '  const day = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(text);',
+  '  const day = dayPattern.exec(text);',
   '  return day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(Number.NaN);',
   '};',
   '',
@@ -207,6 +211,9 @@ const dateWalkerLines = (): string[] => [
   '',
   "type DateDirection = 'read' | 'write';",
   '',
+  '/** The arguments of a reference that binds none, shared so that visiting one allocates nothing. */',
+  'const noArgs: (BoundDateLayout | null)[] = [];',
+  '',
   'const isJsonObject = (value: unknown): value is Record<string, unknown> =>',
   "  typeof value === 'object' && value !== null && !Array.isArray(value);",
   '',
@@ -238,6 +245,19 @@ const dateWalkerLines = (): string[] => [
   "    case 'object': {",
   '      if (!isJsonObject(value)) return value;',
   '      const result: Record<string, unknown> = { ...value };',
+  '      if (layout.additional === undefined) {',
+  '        // Only the declared properties can hold a date, so the value\'s other keys are not visited.',
+  '        const { properties } = layout;',
+  '        if (properties) {',
+  '          for (const key in properties) {',
+  '            const itemLayout = properties[key];',
+  '            if (itemLayout && Object.prototype.hasOwnProperty.call(result, key)) {',
+  '              result[key] = convertDates(itemLayout, result[key], args, direction);',
+  '            }',
+  '          }',
+  '        }',
+  '        return result;',
+  '      }',
   '      for (const key of Object.keys(result)) {',
   '        const itemLayout = ownEntry(layout.properties, key) ?? (layout.declared?.includes(key) ? undefined : layout.additional);',
   '        if (itemLayout) result[key] = convertDates(itemLayout, result[key], args, direction);',
@@ -248,7 +268,7 @@ const dateWalkerLines = (): string[] => [
   '      return Array.isArray(value) ? value.map((item) => convertDates(layout.items, item, args, direction)) : value;',
   "    case 'ref': {",
   '      const target = ownEntry(dateLayouts, layout.name);',
-  '      const bound = (layout.args ?? []).map((arg) => (arg === null ? null : { layout: arg, args }));',
+  '      const bound = layout.args ? layout.args.map((arg) => (arg === null ? null : { layout: arg, args })) : noArgs;',
   '      return target ? convertDates(target, value, bound, direction) : value;',
   '    }',
   "    case 'param': {",
@@ -266,10 +286,10 @@ const dateWalkerLines = (): string[] => [
   '};',
   '',
   '/** Turns the strings at date positions of a parsed body into date objects. */',
-  "const readDates = <T>(layout: DateLayout, value: T): T => convertDates(layout, value, [], 'read') as T;",
+  "const readDates = <T>(layout: DateLayout, value: T): T => convertDates(layout, value, noArgs, 'read') as T;",
   '',
   '/** A copy of a request body with each `date` value as its local `YYYY-MM-DD`; `date-time` values keep their own `toJSON`. */',
-  "const writeDates = (layout: DateLayout, value: unknown): unknown => convertDates(layout, value, [], 'write');",
+  "const writeDates = (layout: DateLayout, value: unknown): unknown => convertDates(layout, value, noArgs, 'write');",
   '',
 ];
 

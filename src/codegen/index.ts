@@ -2,19 +2,14 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCodegenDefaults, type OpenCodegenConfig, type TypeScriptConfig} from '../config/schema.js';
+import {applyCSharpCodegenDefaults, applyCodegenDefaults, type CodegenConfig, type OpenCodegenConfig} from '../config/schema.js';
 import {generateBase} from './typescript/base.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
 import {generateTypes} from './typescript/types.js';
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
-import {classifyGenerics} from './generics.js';
+import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
-
-export {generateTypes} from './typescript/types.js';
-export {generateBase} from './typescript/base.js';
-export {generateClients} from './typescript/clients.js';
-export {generateCsharpCode} from './csharp/index.js';
 
 /** Map of filename to generated content. */
 export type GeneratedFiles = Map<string, string>;
@@ -24,39 +19,41 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   // Language-neutral rewrite, so both generators see union variants as references.
   const normalized = normalizeInlinedUnionVariants(doc);
 
+  // Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning twice.
+  const analysis = analyseDocument(normalized);
+
+  // Defaults are applied here and nowhere below.
   if (config.language === 'csharp') {
-    return generateCsharpCode(normalized, config.codegen);
+    return generateCsharpCode(normalized, applyCSharpCodegenDefaults(config.codegen), analysis);
   }
 
-  return generateTypeScriptCode(normalized, config);
+  return generateTypeScriptCode(normalized, applyCodegenDefaults(config.codegen), analysis);
 };
 
 /** Generates types.ts, dates.ts when a schema reaches a date object, base.ts, and one <tag>-client.ts per tag. */
-const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfig): GeneratedFiles => {
+const generateTypeScriptCode = (
+  doc: OpenAPIV3.Document,
+  config: Required<CodegenConfig>,
+  analysis: DocumentAnalysis,
+): GeneratedFiles => {
   const files: GeneratedFiles = new Map();
-  const fullConfig = applyCodegenDefaults(config.codegen);
 
-  // Must be called only once per run — classifyGenerics has console.warn side effects.
-  const classification = classifyGenerics(doc);
-
-  // Types first: generateTypes validates every x-dictionary-key, so a broken one throws with its
-  // location before any client-side type resolution reads it.
-  const typesContent = generateTypes(doc, fullConfig, classification);
+  const typesContent = generateTypes(doc, config, analysis);
   files.set('types.ts', typesContent);
 
   // With dateType 'string' dates stay strings, so nothing is analysed and nothing can throw.
-  const dateAnalysis = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, classification);
+  const dateAnalysis = config.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics);
   const hasDateLayouts = dateAnalysis !== undefined && dateAnalysis.layouts.size > 0;
   if (hasDateLayouts) {
     files.set('dates.ts', renderDateLayoutsFile(dateAnalysis.layouts));
   }
 
-  const errorTypes = collectErrorTypes(doc, fullConfig, classification);
+  const errorTypes = collectErrorTypes(doc, config, analysis);
 
-  const baseContent = generateBase({config: fullConfig, errorTypes, hasDateLayouts});
+  const baseContent = generateBase({config, errorTypes, hasDateLayouts});
   files.set('base.ts', baseContent);
 
-  const clientFiles = generateClients(doc, fullConfig, classification, dateAnalysis);
+  const clientFiles = generateClients(doc, config, analysis, dateAnalysis);
   for (const [fileName, content] of clientFiles) {
     files.set(fileName, content);
   }

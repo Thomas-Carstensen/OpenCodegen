@@ -20,11 +20,8 @@ export const collectDiscriminatorLiterals = (
     const union = readDiscriminatedUnion(schema);
     if (!union) continue;
 
-    // A variant several mapping keys alias keeps the last one, as a literal type holds one value.
-    for (const [value, name] of union.branches) {
-      if (union.referencedVariants.has(name)) {
-        literals.set(name, {property: union.property, value});
-      }
+    for (const [name, value] of union.valueOf) {
+      literals.set(name, {property: union.property, value});
     }
   }
 

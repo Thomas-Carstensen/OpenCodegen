@@ -1,8 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../parser/resolver.js';
+import {isRef, extractRefName, getNonNullTypes, isNestedObjectSchema, resolveIfRef, schemaRef} from '../../parser/resolver.js';
 import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation, type RawParameter} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
-import {isJson, resolveContentType} from './content-types.js';
+import {isJsonContentType, resolveContentType} from '../content-types.js';
 import {
   buildCookiePartLines,
   buildHeaderAppendLines,
@@ -148,7 +148,7 @@ const resolveErrorType = (
     sawAny = true;
 
     const response = resolveIfRef<OpenAPIV3.ResponseObject>(ctx.doc, rawResponse);
-    const jsonEntry = Object.entries(response.content ?? {}).find(([ct]) => isJson(ct));
+    const jsonEntry = Object.entries(response.content ?? {}).find(([ct]) => isJsonContentType(ct));
     const schema = jsonEntry?.[1].schema;
     if (!schema || !isRef(schema)) {
       uniform = false;
@@ -163,7 +163,7 @@ const resolveErrorType = (
   }
 
   if (!(sawAny && uniform && refNames.size === 1)) return null;
-  return schemaToCsharpType({$ref: `#/components/schemas/${[...refNames][0]!}`}, ctx);
+  return schemaToCsharpType({$ref: schemaRef([...refNames][0]!)}, ctx);
 };
 
 /** One flattened parameter derived from a multipart/form-data schema's properties. */
@@ -202,7 +202,7 @@ const resolveMultipartFields = (
 
     if (getNonNullTypes(propSchema).includes('array') && 'items' in propSchema && propSchema.items) {
       const itemSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchema.items);
-      if (getNonNullTypes(itemSchema).includes('object') && itemSchema.format !== 'binary' && itemSchema.properties) {
+      if (isNestedObjectSchema(itemSchema)) {
         throw new Error(
           `Operation '${methodName}': multipart field '${propName}' is an array of nested objects. ` +
             `FormData cannot represent nested objects; flatten the schema or use application/json instead.`,
@@ -226,7 +226,7 @@ const resolveMultipartFields = (
       continue;
     }
 
-    if (getNonNullTypes(propSchema).includes('object') && propSchema.format !== 'binary' && propSchema.properties) {
+    if (isNestedObjectSchema(propSchema)) {
       throw new Error(
         `Operation '${methodName}': multipart field '${propName}' is a nested object. ` +
           `FormData cannot represent nested objects; flatten the schema or use application/json instead.`,

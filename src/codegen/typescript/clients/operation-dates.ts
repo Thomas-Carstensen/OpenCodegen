@@ -49,8 +49,8 @@ const requestBodyLayout = (
   analysis: DateAnalysis,
 ): DateLayout | undefined => {
   const schema = body?.family === 'json' || body?.family === 'multipart' ? body.mediaType.schema : undefined;
-  const location = `${operationName} request body`;
-  return schema && analysis.reachesDateOnly(schema, location) ? analysis.layoutOf(schema, location) : undefined;
+  const dates = schema && analysis.analyseSchema(schema, `${operationName} request body`);
+  return dates?.dateOnly ? dates.layout : undefined;
 };
 
 /**

@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {classifyGenerics, type GenericsClassification} from '../generics.js';
-import {assertUniqueMethodNames, groupOperationsByTag, resolveClientFileNames, walkOperations, type RawOperation} from '../operations.js';
+import type {CSharpCodegenConfig} from '../../config/schema.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
+import {assertUniqueMethodNames, groupOperationsByTag, resolveClientFileNames, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
@@ -122,19 +122,16 @@ const generateClientFile = (
 /**
  * Generate all `{Tag}Client.cs` files from an OpenAPI document, one entry per tag.
  *
- * @param classification - Pre-computed generics classification; pass the result already
- *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
+ * @param analysis - The document analysis `generateCode` already ran: its generics classification and its walked
+ *   operations, so neither `classifyGenerics`'s warnings nor the walk are repeated.
  */
 export const generateCsharpClients = (
   doc: OpenAPIV3.Document,
-  config: CSharpCodegenConfig,
-  classification?: GenericsClassification,
+  fullConfig: Required<CSharpCodegenConfig>,
+  analysis: DocumentAnalysis,
 ): Map<string, string> => {
-  const fullConfig = applyCSharpCodegenDefaults(config);
-  const ctx = createCsharpContext(doc, classification ?? classifyGenerics(doc));
-
-  const operations = walkOperations(doc);
-  const grouped = groupOperationsByTag(operations);
+  const ctx = createCsharpContext(doc, analysis.generics);
+  const grouped = groupOperationsByTag(analysis.operations);
 
   const cursor: InlineTypeCursor = {objects: 0, enums: 0};
   const files = new Map<string, string>();

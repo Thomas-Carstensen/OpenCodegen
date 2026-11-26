@@ -54,6 +54,24 @@ export const getNonNullTypes = (schema: OpenAPIV3.SchemaObject): string[] => {
   return [s.type];
 };
 
+/**
+ * A copy of the schema with `type` replaced, for splitting an OAS 3.1 type array into one schema per member.
+ * `openapi-types` models `type` as a closed set of scalars, so the one cast lives here and not at every call site.
+ */
+export const withType = (schema: OpenAPIV3.SchemaObject, type: string): OpenAPIV3.SchemaObject =>
+  ({...schema, type}) as unknown as OpenAPIV3.SchemaObject;
+
+/**
+ * A `multipart/form-data` field FormData cannot hold: an object with declared properties. An object without a
+ * `properties` list is not nested, and a binary `format` is a file.
+ */
+export const isNestedObjectSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
+  getNonNullTypes(schema).includes('object') && schema.format !== 'binary' && schema.properties !== undefined;
+
+/** A JSON object node: not null, not an array. */
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /** An array schema, in OAS 3.0 (`type: 'array'`) or 3.1 (`type: ['array', 'null']`) form. False for no schema. */
 export const isArraySchema = (schema: OpenAPIV3.SchemaObject | undefined): boolean =>
   schema !== undefined && getNonNullTypes(schema).includes('array');
@@ -108,11 +126,11 @@ export const resolveRef = <T>(doc: OpenAPIV3.Document, ref: string): T => {
   }
 
   if (current === undefined) {
-    const schemaMatch = ref.match(/^#\/components\/schemas\/(.+)$/);
-    if (schemaMatch) {
+    const schemaName = extractRefName(ref);
+    if (schemaName) {
       throw new Error(
         `$ref not found: ${ref}\n` +
-          `  Schema "${schemaMatch[1]}" is not defined under components.schemas. ` +
+          `  Schema "${schemaName}" is not defined under components.schemas. ` +
           `Check for typos or a missing schema definition.`,
       );
     }
@@ -134,11 +152,14 @@ export const isRef = (obj: unknown): obj is OpenAPIV3.ReferenceObject => {
   );
 };
 
+const SCHEMA_REF_PREFIX = '#/components/schemas/';
+
+/** The `$ref` string of a `components.schemas` entry; the inverse of `extractRefName`. */
+export const schemaRef = (name: string): string => `${SCHEMA_REF_PREFIX}${name}`;
+
 /** Schema name from a `#/components/schemas/...` $ref, or null if it doesn't match. */
-export const extractRefName = (ref: string): string | null => {
-  const match = ref.match(/^#\/components\/schemas\/(.+)$/);
-  return match ? match[1] : null;
-};
+export const extractRefName = (ref: string): string | null =>
+  ref.startsWith(SCHEMA_REF_PREFIX) && ref.length > SCHEMA_REF_PREFIX.length ? ref.slice(SCHEMA_REF_PREFIX.length) : null;
 
 /**
  * Resolve a value that might be a reference or a direct value.

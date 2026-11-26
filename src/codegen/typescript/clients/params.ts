@@ -1,5 +1,4 @@
-import {isArraySchema} from '../../../parser/resolver.js';
-import type {RawParameter} from '../../operations.js';
+import {getQueryArrayEncoding, type RawParameter} from '../../operations.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {formatPropertyName} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
@@ -31,38 +30,22 @@ export const generateParamsType = (
  * Throws at codegen time for unsupported styles.
  */
 export const getQueryArrayJoin = (param: RawParameter): string | null => {
-  // The resolved schema, so a `$ref` to a named array schema is read as the array it is.
-  if (!isArraySchema(param.resolvedSchema)) return null;
+  const encoding = getQueryArrayEncoding(param);
+  if (encoding.kind === 'explode') return null;
+  if (encoding.kind === 'join') return encoding.separator;
 
-  const style = (param as unknown as {style?: string}).style ?? 'form';
-  const explode = (param as unknown as {explode?: boolean}).explode ?? true;
-
-  if (style === 'form' && explode) {
-    return null;
-  }
-
-  if (style === 'form' && !explode) {
-    return ',';
-  }
-
-  if (style === 'spaceDelimited') {
-    return ' ';
-  }
-
-  if (style === 'pipeDelimited') {
-    return '|';
-  }
-
-  if (style === 'deepObject') {
+  if (encoding.style === 'deepObject') {
     throw new Error(
-      `Query parameter "${param.name}" uses deepObject style.\n` +
+      `Query parameter "${param.name}" uses deepObject style.
+` +
         `  OpenCodegen does not support deepObject style yet. ` +
         `Please file an issue if you need this.`,
     );
   }
 
   throw new Error(
-    `Query parameter "${param.name}" uses unrecognized style "${style}".\n` +
+    `Query parameter "${param.name}" uses unrecognized style "${encoding.style}".
+` +
       `  OpenCodegen does not support this style. ` +
       `Please file an issue if you need this.`,
   );

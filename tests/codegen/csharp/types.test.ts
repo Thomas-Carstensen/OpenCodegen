@@ -2,10 +2,8 @@ import {describe, expect, spyOn, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {generateCsharpTypes} from '../../../src/codegen/csharp/types.js';
-import {generateCsharpCode} from '../../../src/codegen/csharp/index.js';
+import {createCsharpContext, generateCsharpCode, generateCsharpTypes} from '../../helpers/generators.js';
 import {
-  createCsharpContext,
   resolveCsharpNullability,
   schemaToCsharpType,
 } from '../../../src/codegen/csharp/type-map.js';

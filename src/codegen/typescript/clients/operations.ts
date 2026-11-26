@@ -1,23 +1,13 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, isValidIdentifier} from '../types.js';
-import type {GenericsClassification} from '../../generics.js';
-import {
-  HTTP_METHODS,
-  groupOperationsByTag as sharedGroupOperationsByTag,
-  lastPathSegment,
-  templateFallbackName,
-  walkOperations,
-  type HttpMethod,
-  type RawParameter,
-} from '../../operations.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
+import {lastPathSegment, templateFallbackName, type HttpMethod, type RawParameter} from '../../operations.js';
 import {resolveContentType} from '../../content-types.js';
 import {getMultipartBodyType} from './multipart.js';
 import {getRequestBodyType, getResponseType} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
-
-export {HTTP_METHODS, type HttpMethod};
 
 /** A parsed operation with all info needed to generate its client method. */
 export interface ParsedOperation {
@@ -28,7 +18,6 @@ export interface ParsedOperation {
   parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
   responseType: string;
-  hasRequestBody: boolean;
   /** Operation summary (short description) */
   summary?: string;
   /** Operation description (detailed) */
@@ -61,7 +50,7 @@ export const toSafeVarName = (name: string): string => {
  * C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so that segment is the action name.
  * Null when no usable segment exists (e.g. "/" or template-only paths).
  */
-export const lastPathSegmentToMethodName = (path: string): string | null => {
+const lastPathSegmentToMethodName = (path: string): string | null => {
   const last = lastPathSegment(path);
   if (last === null) return null;
   if (/[-_]/.test(last)) {
@@ -70,23 +59,19 @@ export const lastPathSegmentToMethodName = (path: string): string | null => {
   return last.charAt(0).toLowerCase() + last.slice(1);
 };
 
-/** Thin re-export of the shared `groupOperationsByTag`, kept here so existing imports of `./operations.js` keep working. */
-export const groupOperationsByTag = (operations: ParsedOperation[]): Map<string, ParsedOperation[]> =>
-  sharedGroupOperationsByTag(operations);
-
 /**
  * Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection)
- * on top of the shared `walkOperations` walk, plus each operation's date positions when a date analysis is given.
+ * on top of the shared walk in `analysis.operations`, plus each operation's date positions when a date analysis is given.
  */
 export const parseOperations = (
   doc: OpenAPIV3.Document,
   config: CodegenConfig,
-  generics: GenericsClassification,
-  dateAnalysis?: DateAnalysis,
+  analysis: DocumentAnalysis,
+  dateAnalysis: DateAnalysis | undefined,
 ): ParsedOperation[] => {
-  const rawOperations = walkOperations(doc);
+  const {generics} = analysis;
 
-  return rawOperations.map((raw) => {
+  return analysis.operations.map((raw) => {
     // Sanitized only when needed: `pets.list` / `get-pet` are legal operationIds but not legal
     // JS method names, and emitting one verbatim fails later as a Prettier "invalid syntax"
     // error pointing at generated code instead of at the spec. An already-valid identifier
@@ -120,7 +105,6 @@ export const parseOperations = (
       parameters: raw.parameters,
       requestBody: raw.requestBody,
       responseType,
-      hasRequestBody: raw.requestBody !== undefined,
       summary: raw.summary,
       description: raw.description,
       deprecated: raw.deprecated,

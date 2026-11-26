@@ -7,9 +7,10 @@ import {getTypeFromSchema} from './type-resolution.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
 import {toSafeVarName, type ParsedOperation} from './operations.js';
 import type {ParamDateFormat} from './operation-dates.js';
+import type {LayoutPool} from './layouts.js';
 
 /** Request options that can be passed to each method. */
-export const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
+const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
 
 /** Argument names every generated method declares itself, after the spec's positional params. */
 const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions', 'cookieHeader']);
@@ -70,11 +71,12 @@ const buildPathExpression = (
   return parts.length > 0 ? parts.join(' + ') : "''";
 };
 
-/** Generates a single client method for an operation. */
+/** Generates a single client method for an operation; its date layouts are declared once through `layouts`, not inlined. */
 export const generateMethod = (
   op: ParsedOperation,
   config: CodegenConfig,
   generics: GenericsClassification,
+  layouts: LayoutPool,
 ): string => {
   const methodName = op.operationId;
 
@@ -226,10 +228,10 @@ export const generateMethod = (
   if (op.isMultipart) {
     requestOpts.push('multipart: true');
   }
-  // Layouts are data the base's walker reads; JSON is valid TypeScript and Prettier lays it out.
-  if (op.dates?.response) requestOpts.push(`responseLayout: ${JSON.stringify(op.dates.response)}`);
-  if (op.dates?.body) requestOpts.push(`bodyLayout: ${JSON.stringify(op.dates.body)}`);
-  if (op.dates?.error) requestOpts.push(`errorLayout: ${JSON.stringify(op.dates.error)}`);
+  // Layouts are data the base's walker reads, declared once at module level by the pool.
+  if (op.dates?.response) requestOpts.push(`responseLayout: ${layouts.reference(op.dates.response)}`);
+  if (op.dates?.body) requestOpts.push(`bodyLayout: ${layouts.reference(op.dates.body)}`);
+  if (op.dates?.error) requestOpts.push(`errorLayout: ${layouts.reference(op.dates.error)}`);
 
   // Merges spec headers + cookie header + per-request headers, in that precedence order.
   let cookieStatement: string | null = null;

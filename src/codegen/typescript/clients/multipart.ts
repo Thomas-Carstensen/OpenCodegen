@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
+import {getNonNullTypes, isNestedObjectSchema, resolveIfRef} from '../../../parser/resolver.js';
 import type {GenericsClassification} from '../../generics.js';
 import {formatPropertyName} from '../types.js';
 import {getTypeFromSchema} from './type-resolution.js';
@@ -42,10 +42,6 @@ export const getMultipartBodyType = (
   const arrayItemsOf = (schema: OpenAPIV3.SchemaObject): OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | undefined =>
     getNonNullTypes(schema).includes('array') ? (schema as OpenAPIV3.ArraySchemaObject).items : undefined;
 
-  // Objects without a `properties` list are not nested objects, so they stay unflagged.
-  const isNestedObject = (schema: OpenAPIV3.SchemaObject): boolean =>
-    getNonNullTypes(schema).includes('object') && schema.format !== 'binary' && schema.properties !== undefined;
-
   // A field that is a `$ref` keeps its name (an enum stays the enum, not its `string`); `fieldTypeOf` is that rule.
   const fieldTypeOf = (field: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject): string => {
     const resolvedField = resolveIfRef<OpenAPIV3.SchemaObject>(doc, field);
@@ -55,7 +51,7 @@ export const getMultipartBodyType = (
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
     const resolvedPropSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, propSchema);
 
-    if (isNestedObject(resolvedPropSchema)) {
+    if (isNestedObjectSchema(resolvedPropSchema)) {
       throw new Error(
         `Multipart upload endpoint ${operationId} has nested object property '${propName}'.
 ` +
@@ -69,7 +65,7 @@ export const getMultipartBodyType = (
     if (items) {
       const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, items);
 
-      if (isNestedObject(resolvedItems)) {
+      if (isNestedObjectSchema(resolvedItems)) {
         throw new Error(
           `Multipart upload endpoint ${operationId} has nested object property '${propName}' (array of objects).
 ` +

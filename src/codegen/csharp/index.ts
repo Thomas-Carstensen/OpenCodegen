@@ -1,7 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {classifyGenerics} from '../generics.js';
-import {resolveDictionaryKeys} from '../dictionary-keys.js';
+import type {CSharpCodegenConfig} from '../../config/schema.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
 import {generateCsharpBase} from './base.js';
 import {generateCsharpClients} from './clients.js';
 import {generateCsharpTypes} from './types.js';
@@ -11,23 +10,21 @@ import {generateCsharpTypes} from './types.js';
  * per OpenAPI tag. Types generate before clients — client generation resolves schema
  * references to already-decided C# type names, including generic instantiations.
  *
- * `classifyGenerics` runs exactly once here and is threaded into every downstream
- * generator — it has `console.warn` side effects, so calling it again would double-print.
+ * The `analysis` (generics classification, operations, validated dictionary keys) is read once by
+ * `generateCode` and threaded into every generator: `classifyGenerics` has `console.warn` side
+ * effects, so running it again would double-print. `config` already has its defaults applied.
  */
-export const generateCsharpCode = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> => {
+export const generateCsharpCode = (
+  doc: OpenAPIV3.Document,
+  config: Required<CSharpCodegenConfig>,
+  analysis: DocumentAnalysis,
+): Map<string, string> => {
   const files = new Map<string, string>();
 
-  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
-  resolveDictionaryKeys(doc);
+  files.set('Types.cs', generateCsharpTypes(doc, config, analysis));
+  files.set('BaseClient.cs', generateCsharpBase(config));
 
-  const classification = classifyGenerics(doc);
-  // Defaults applied once here and threaded down, same discipline as `classification` above.
-  const fullConfig = applyCSharpCodegenDefaults(config);
-
-  files.set('Types.cs', generateCsharpTypes(doc, fullConfig, classification));
-  files.set('BaseClient.cs', generateCsharpBase(fullConfig));
-
-  const clientFiles = generateCsharpClients(doc, fullConfig, classification);
+  const clientFiles = generateCsharpClients(doc, config, analysis);
   for (const [fileName, content] of clientFiles) {
     // A tag named e.g. `Base` yields `BaseClient.cs` and would silently overwrite the shared
     // base — taking BaseClient/ApiException/FileResponse with it.

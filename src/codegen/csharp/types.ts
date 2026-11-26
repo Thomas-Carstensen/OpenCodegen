@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
+import type {CSharpCodegenConfig} from '../../config/schema.js';
 import {hasAdditionalProperties, isPureDictionary, isRef, resolveIfRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
-import {classifyGenerics, type GenericsClassification} from '../generics.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
 import {escapeReservedKeyword, formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier} from './identifiers.js';
 import {readEnumVarNames} from '../schema-extensions.js';
 import {generateCsharpEnum} from './enums.js';
@@ -320,7 +320,7 @@ export const generateInlineObjectType = (
 
 /** Named top-level enum. */
 const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject): string => {
-  const values = schema.enum as (string | number | null)[];
+  const values: (string | number | null)[] = schema.enum!;
   const varNames = readEnumVarNames(schema, name, values.length);
   const isNumeric = isNumericSchema(schema);
   return generateCsharpEnum({
@@ -357,15 +357,13 @@ const collectAllOfBaseNames = (schemas: Record<string, SchemaOrRef>): Set<string
  * Generate the full contents of `Types.cs`: usings, namespace, every DTO/enum/generic
  * template/polymorphic hierarchy, and any inline types synthesized along the way.
  *
- * @param classification - Pre-computed generics classification; pass the result already
- *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
+ * @param analysis - The document analysis `generateCode` already ran, so `classifyGenerics`'s warnings aren't printed twice.
  */
 export const generateCsharpTypes = (
   doc: OpenAPIV3.Document,
-  config: CSharpCodegenConfig,
-  classification?: GenericsClassification,
+  fullConfig: FullCSharpConfig,
+  analysis: DocumentAnalysis,
 ): string => {
-  const fullConfig = applyCSharpCodegenDefaults(config);
   const schemas = doc.components?.schemas;
 
   const header = [
@@ -388,7 +386,7 @@ export const generateCsharpTypes = (
     return [...header, '// No schemas found in the OpenAPI spec.', ''].join('\n');
   }
 
-  const ctx = createCsharpContext(doc, classification ?? classifyGenerics(doc));
+  const ctx = createCsharpContext(doc, analysis.generics);
   const polymorphism = classifyPolymorphism(schemas);
   const allOfBaseNames = collectAllOfBaseNames(schemas);
 

@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, isNullBranch} from '../../parser/resolver.js';
-import {tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
+import {isRef, extractRefName, getNonNullTypes, isNullBranch, schemaRef, withType} from '../../parser/resolver.js';
+import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
 
 /** The two string formats the type emitter turns into a date object. */
@@ -55,8 +55,15 @@ export interface DateAnalysis {
   layouts: Map<string, DateLayout>;
   /** The layout of an operation-level schema, or undefined when it reaches no date. */
   layoutOf: (schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject, location: string) => DateLayout | undefined;
+  /** Layout and `date` reach of an operation-level schema from one pass over it, or undefined when it reaches no date. */
+  analyseSchema: (schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject, location: string) => SchemaDates | undefined;
+}
+
+/** A schema's layout together with whether it reaches a `date` position. */
+export interface SchemaDates {
+  layout: DateLayout;
   /** Whether a `format: date` position is reachable, the only kind a request body has to rewrite. */
-  reachesDateOnly: (schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject, location: string) => boolean;
+  dateOnly: boolean;
 }
 
 type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
@@ -165,7 +172,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     if (Array.isArray((schema as Schema31).type)) {
       const nonNull = getNonNullTypes(schema);
       if (nonNull.length !== 1) return null;
-      return analyse({...schema, type: nonNull[0]} as OpenAPIV3.SchemaObject, scope);
+      return analyse(withType(schema, nonNull[0]!), scope);
     }
 
     if ((schema as Schema31).const !== undefined || schema.enum) return null;
@@ -205,8 +212,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     const templateReach = state.get(template) ?? NOTHING;
     const args = bindings.map((binding, index) => {
       if (!templateReach.params.has(index)) return null;
-      const schema = binding.kind === 'ref' ? {$ref: `#/components/schemas/${binding.name}`} : binding.schema;
-      return analyse(schema, {...scope, location: `${scope.location}<${index}>`});
+      return analyse(bindingToSchema(binding), {...scope, location: `${scope.location}<${index}>`});
     });
 
     const reach = mergeReach([templateReach, ...args.filter((arg) => arg !== null)]);
@@ -236,7 +242,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
       const branches: Record<string, DateLayout> = {};
       const reached: Analysed[] = [];
       for (const [value, name] of union.branches) {
-        const branch = analyse({$ref: `#/components/schemas/${name}`}, scope);
+        const branch = analyse({$ref: schemaRef(name)}, scope);
         if (!branch) continue;
         branches[value] = branch.layout;
         reached.push(branch);
@@ -311,7 +317,10 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
   return {
     layouts,
     layoutOf: (schema, location) => analyse(schema, {location})?.layout,
-    reachesDateOnly: (schema, location) => analyse(schema, {location})?.dateOnly ?? false,
+    analyseSchema: (schema, location) => {
+      const result = analyse(schema, {location});
+      return result ? {layout: result.layout, dateOnly: result.dateOnly} : undefined;
+    },
   };
 };
 

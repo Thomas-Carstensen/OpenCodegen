@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {resolveIfRef} from '../parser/resolver.js';
+import {isArraySchema, resolveIfRef} from '../parser/resolver.js';
 
 export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
@@ -50,6 +50,29 @@ export const lastPathSegment = (path: string): string | null => {
 export const templateFallbackName = (method: HttpMethod, path: string): string =>
   `${method}${path.replace(/[^a-zA-Z0-9]/g, '_')}`;
 
+/** How a query parameter's array is put on the wire, read from its `style`/`explode`. */
+export type QueryArrayEncoding =
+  /** The OAS default (`form` + `explode: true`), or a value that is not an array: one entry per item, nothing joined. */
+  | {kind: 'explode'}
+  /** The items are joined into one value with this separator. */
+  | {kind: 'join'; separator: string}
+  /** A style no generator supports (`deepObject` among them); each language words its own error. */
+  | {kind: 'unsupported'; style: string};
+
+/** The one reading of a query array's `style`/`explode`, shared so both languages join with the same separator. */
+export const getQueryArrayEncoding = (param: RawParameter): QueryArrayEncoding => {
+  // The resolved schema, so a `$ref` to a named array schema is read as the array it is.
+  if (!isArraySchema(param.resolvedSchema)) return {kind: 'explode'};
+
+  const style = param.style ?? 'form';
+  const explode = param.explode ?? true;
+
+  if (style === 'form') return explode ? {kind: 'explode'} : {kind: 'join', separator: ','};
+  if (style === 'spaceDelimited') return {kind: 'join', separator: ' '};
+  if (style === 'pipeDelimited') return {kind: 'join', separator: '|'};
+  return {kind: 'unsupported', style};
+};
+
 /** Keys a resolved parameter by (name, in), per OpenAPI's own uniqueness rule. */
 const paramKey = (param: OpenAPIV3.ParameterObject): string => `${param.in}:${param.name}`;
 
@@ -73,7 +96,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
     }
 
     for (const method of HTTP_METHODS) {
-      const operation = pathItem[method] as OpenAPIV3.OperationObject | undefined;
+      const operation = pathItem[method];
       if (!operation) continue;
 
       const mergedParams = new Map<string, OpenAPIV3.ParameterObject>();

@@ -1,30 +1,29 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {classifyGenerics, type GenericsClassification} from '../../generics.js';
-import {resolveDictionaryKeys} from '../../dictionary-keys.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
+import type {GenericsClassification} from '../../generics.js';
 import {toKebabCase, toPascalCase} from '../types.js';
-import {assertUniqueMethodNames, isErrorCode, resolveClientFileNames, walkOperations} from '../../operations.js';
-import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
-import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
+import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode, resolveClientFileNames} from '../../operations.js';
+import {parseOperations, type ParsedOperation} from './operations.js';
+import {getTypeFromSchema, extractImportedTypes, getErrorResponseType, mentionsDayjs} from './type-resolution.js';
 import {generateMethod} from './method.js';
+import {createLayoutPool, type LayoutPool} from './layouts.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
-import {analyzeDateLayouts, type DateAnalysis} from '../dates.js';
+import type {DateAnalysis} from '../dates.js';
 
-/** Collects all unique error response types from an OpenAPI document. Pass a pre-computed `generics` classification when available. */
+/** Collects all unique error response types from an OpenAPI document, from the operations `analysis` already walked. */
 export const collectErrorTypes = (
   doc: OpenAPIV3.Document,
   config: CodegenConfig,
-  generics?: GenericsClassification,
+  analysis: DocumentAnalysis,
 ): Set<string> => {
-  const resolvedGenerics = generics ?? classifyGenerics(doc);
   const errorTypes = new Set<string>();
 
-  // Walks via the shared ../../operations.ts, same as parseOperations below, rather than a second hand-rolled paths/methods loop.
-  for (const raw of walkOperations(doc)) {
+  for (const raw of analysis.operations) {
     for (const [code, response] of Object.entries(raw.responses ?? {})) {
       if (!isErrorCode(code)) continue;
 
-      const errorType = getErrorResponseType(response, config, resolvedGenerics, doc);
+      const errorType = getErrorResponseType(response, config, analysis.generics, doc);
       if (errorType && errorType !== 'unknown') {
         errorTypes.add(errorType);
       }
@@ -34,15 +33,31 @@ export const collectErrorTypes = (
   return errorTypes;
 };
 
-/** Generates a client class for a tag. */
+/** A generated client class, and what its file has to import for it. */
+interface ClientClass {
+  code: string;
+  /** Names to import from the generated `types.ts`. */
+  typesUsed: Set<string>;
+  /** Whether a type in the class is `Dayjs`, to import from the `dayjs` package. */
+  usesDayjs: boolean;
+}
+
+/** Generates a client class for a tag; its date layouts go into `layouts`, to be declared above it. */
 const generateClientClass = (
   tag: string,
   operations: ParsedOperation[],
-  config: CodegenConfig,
-  typesUsed: Set<string>,
+  config: Required<CodegenConfig>,
   generics: GenericsClassification,
-): string => {
-  const suffix = config.clientSuffix ?? 'Client';
+  layouts: LayoutPool,
+): ClientClass => {
+  const typesUsed = new Set<string>();
+  let usesDayjs = false;
+  const useType = (typeStr: string): void => {
+    for (const typeName of extractImportedTypes(typeStr)) typesUsed.add(typeName);
+    usesDayjs ||= mentionsDayjs(typeStr);
+  };
+
+  const {clientSuffix: suffix} = config;
   const className = `${toPascalCase(tag)}${suffix}`;
 
   assertUniqueMethodNames(
@@ -51,36 +66,20 @@ const generateClientClass = (
     TS_BASE_CLIENT_MEMBERS,
     `Base${suffix}`,
   );
-  const methods = operations.map((op) => generateMethod(op, config, generics));
+  const methods = operations.map((op) => generateMethod(op, config, generics, layouts));
 
   for (const op of operations) {
-    if (op.responseType !== 'void' && op.responseType !== 'unknown') {
-      for (const typeName of extractImportedTypes(op.responseType)) {
-        typesUsed.add(typeName);
-      }
-    }
+    if (op.responseType !== 'void' && op.responseType !== 'unknown') useType(op.responseType);
 
     const bodyType = op.resolvedBodyType ?? null;
-    if (bodyType && bodyType !== 'unknown') {
-      for (const typeName of extractImportedTypes(bodyType)) {
-        typesUsed.add(typeName);
-      }
-    }
-    for (const fieldType of op.multipartFieldTypes ?? []) {
-      for (const typeName of extractImportedTypes(fieldType)) {
-        typesUsed.add(typeName);
-      }
-    }
+    if (bodyType && bodyType !== 'unknown') useType(bodyType);
+    for (const fieldType of op.multipartFieldTypes ?? []) useType(fieldType);
 
     // Params (query/path/header/cookie) may also reference named schemas.
     for (const param of op.parameters) {
       if (!param.schema) continue;
       const paramType = getTypeFromSchema(param.schema, config, generics);
-      if (paramType !== 'unknown') {
-        for (const typeName of extractImportedTypes(paramType)) {
-          typesUsed.add(typeName);
-        }
-      }
+      if (paramType !== 'unknown') useType(paramType);
     }
   }
 
@@ -90,47 +89,45 @@ const generateClientClass = (
     '}',
   ];
 
-  return lines.join('\n');
+  return {code: lines.join('\n'), typesUsed, usesDayjs};
 };
 
 /**
- * Generates all client files (map of filename to content) from an OpenAPI document. Pass the pre-computed `generics`
- * classification and `dateAnalysis` when available; the analysis is computed here when dates are objects and none is given.
+ * Generates all client files (map of filename to content) from an OpenAPI document. `analysis` is the one
+ * `generateCode` already ran, and `dateAnalysis` is undefined when dates stay strings.
  */
 export const generateClients = (
   doc: OpenAPIV3.Document,
-  config: CodegenConfig,
-  generics?: GenericsClassification,
-  dateAnalysis?: DateAnalysis,
+  config: Required<CodegenConfig>,
+  analysis: DocumentAnalysis,
+  dateAnalysis: DateAnalysis | undefined,
 ): Map<string, string> => {
   const files = new Map<string, string>();
-  const suffix = config.clientSuffix ?? 'Client';
+  const {clientSuffix: suffix} = config;
 
-  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
-  resolveDictionaryKeys(doc);
-
-  const resolvedGenerics = generics ?? classifyGenerics(doc);
-  const resolvedDates =
-    dateAnalysis ?? (config.dateType === 'string' ? undefined : analyzeDateLayouts(doc, resolvedGenerics));
-  const operations = parseOperations(doc, config, resolvedGenerics, resolvedDates);
+  const operations = parseOperations(doc, config, analysis, dateAnalysis);
   const grouped = groupOperationsByTag(operations);
 
   const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${toKebabCase(tag)}-client.ts`);
   for (const [tag, ops] of grouped) {
-    const typesUsed = new Set<string>();
-    const clientCode = generateClientClass(tag, ops, config, typesUsed, resolvedGenerics);
+    const layouts = createLayoutPool();
+    const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, config, analysis.generics, layouts);
+    const layoutDeclarations = layouts.declarations();
     const formatsDateParams = ops.some((op) => (op.dates?.params.size ?? 0) > 0);
 
+    const baseImports = [
+      `Base${suffix}`,
+      ...(formatsDateParams ? ['formatDateParam'] : []),
+      ...(layoutDeclarations.length > 0 ? ['type DateLayout'] : []),
+    ];
     const imports: string[] = [
       '// Generated by OpenCodegen - do not edit manually',
       '',
-      formatsDateParams
-        ? `import { Base${suffix}, formatDateParam } from './base.js';`
-        : `import { Base${suffix} } from './base.js';`,
+      `import { ${baseImports.join(', ')} } from './base.js';`,
     ];
 
     // `Dayjs` comes from the dayjs package, not from the generated types.ts.
-    if (typesUsed.delete('Dayjs')) {
+    if (usesDayjs) {
       imports.push("import type { Dayjs } from 'dayjs';");
     }
 
@@ -143,7 +140,8 @@ export const generateClients = (
     imports.push('');
 
     const fileName = fileNames.get(tag)!;
-    const content = [...imports, clientCode, ''].join('\n');
+    const layoutBlock = layoutDeclarations.length > 0 ? [...layoutDeclarations, ''] : [];
+    const content = [...imports, ...layoutBlock, clientCode, ''].join('\n');
     files.set(fileName, content);
   }
 

@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateBase} from '../../../src/codegen/typescript/base.js';
+import {generateBase} from '../../helpers/generators.js';
 
 const defaultConfig: CodegenConfig = {
   dateType: 'string',

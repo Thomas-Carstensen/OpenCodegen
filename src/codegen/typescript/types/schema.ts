@@ -1,9 +1,9 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
-import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, resolveIfRef, getNonNullTypes, extractRefName, getNullableWrapperBranch, unwrapNullable} from '../../../parser/resolver.js';
-import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../../generics.js';
+import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, resolveIfRef, getNonNullTypes, extractRefName, getNullableWrapperBranch, schemaRef, unwrapNullable, withType} from '../../../parser/resolver.js';
+import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue, enumKeyedRecordType} from './identifiers.js';
+import {toCamelCase, toPascalCase, formatPropertyName, formatEnumValue, enumKeyedRecordType} from './identifiers.js';
 import type {InlineEnum} from './enums.js';
 import type {DiscriminatorLiteral} from './discriminator.js';
 
@@ -26,22 +26,17 @@ export interface GenerationContext {
   genericTemplates: Set<string>;
   /** Maps concrete schema name to its instantiation info (these are skipped during emission) */
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
-  /** Maps template name to its anchor names (declaration order). Optional — defaults to empty if absent. */
-  templateAnchors?: Map<string, string[]>;
+  /** Maps template name to its anchor names (declaration order). */
+  templateAnchors: Map<string, string[]>;
 }
 
 /** Resolves a generic instantiation (named via concreteInstantiations or inline) to a TypeScript type string like "Template<X, Y>". */
 const resolveInstantiation = (
   template: string,
-  typeParams: import('../../generics.js').TypeParamBinding[],
+  typeParams: TypeParamBinding[],
   ctx: GenerationContext,
 ): string => {
-  const parts = typeParams.map((binding) => {
-    if (binding.kind === 'ref') {
-      return schemaToTypeString({$ref: `#/components/schemas/${binding.name}`}, ctx);
-    }
-    return schemaToTypeString(binding.schema, ctx);
-  });
+  const parts = typeParams.map((binding) => schemaToTypeString(bindingToSchema(binding), ctx));
   return `${template}<${parts.join(', ')}>`;
 };
 
@@ -83,7 +78,7 @@ export const schemaToTypeString = (
   }
 
   // Inline binding at use site: { allOf: [{$ref: 'Template'}], $defs: {...} }
-  if (!isRef(schema) && ctx.templateAnchors) {
+  if (!isRef(schema)) {
     const inlineInst = tryParseInstantiation(schema, ctx.genericTemplates, ctx.templateAnchors);
     if (inlineInst) {
       return resolveInstantiation(inlineInst.template, inlineInst.typeParams, ctx);
@@ -101,7 +96,7 @@ export const schemaToTypeString = (
     throw new Error(`Unsupported $ref format: ${refPath}`);
   }
 
-  const schemaObj = schema as OpenAPIV3.SchemaObject;
+  const schemaObj = schema;
 
   // The nullable wrapper `oneOf: [{type: 'null'}, X]` is X; generateProperty adds the nullability.
   const wrapped = getNullableWrapperBranch(schemaObj);
@@ -115,15 +110,10 @@ export const schemaToTypeString = (
       return 'null';
     }
     if (nonNullTypes.length === 1) {
-      // Cast via unknown to bypass openapi-types' union constraint on the type field.
-      const singleTypeSchema = {...schemaObj, type: nonNullTypes[0]} as unknown as OpenAPIV3.SchemaObject;
-      return schemaToTypeString(singleTypeSchema, ctx, parentName, propertyName);
+      return schemaToTypeString(withType(schemaObj, nonNullTypes[0]!), ctx, parentName, propertyName);
     }
     return nonNullTypes
-      .map((t) => {
-        const singleTypeSchema = {...schemaObj, type: t} as unknown as OpenAPIV3.SchemaObject;
-        return schemaToTypeString(singleTypeSchema, ctx, parentName, propertyName);
-      })
+      .map((t) => schemaToTypeString(withType(schemaObj, t), ctx, parentName, propertyName))
       .join(' | ');
   }
 
@@ -137,7 +127,7 @@ export const schemaToTypeString = (
   }
 
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
-    const values = schemaObj.enum as (string | number | null)[];
+    const values: (string | number | null)[] = schemaObj.enum;
 
     if (parentName && propertyName) {
       const enumName = `${parentName}${toPascalCase(propertyName)}`;
@@ -227,18 +217,7 @@ export const handleAllOf = (
   allOf: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[],
   ctx: GenerationContext,
 ): string => {
-  const parts: string[] = [];
-
-  for (const schema of allOf) {
-    if (isRef(schema)) {
-      parts.push(schemaToTypeString(schema, ctx));
-    } else {
-      const typeStr = schemaToTypeString(schema, ctx);
-      parts.push(typeStr);
-    }
-  }
-
-  return parts.join(' & ');
+  return allOf.map((schema) => schemaToTypeString(schema, ctx)).join(' & ');
 };
 
 /** Handles oneOf/anyOf — returns a union type. */
@@ -246,13 +225,7 @@ export const handleUnionType = (
   schemas: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[],
   ctx: GenerationContext,
 ): string => {
-  const parts: string[] = [];
-
-  for (const schema of schemas) {
-    parts.push(schemaToTypeString(schema, ctx));
-  }
-
-  return parts.join(' | ');
+  return schemas.map((schema) => schemaToTypeString(schema, ctx)).join(' | ');
 };
 
 /** The TypeScript type for additionalProperties. */
@@ -282,7 +255,7 @@ export const dictionaryTypeString = (
   const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
   const keyEnum = readDictionaryKeyEnum(schema, location);
   if (!keyEnum) return `Record<string, ${valueType}>`;
-  const enumTypeName = schemaToTypeString({$ref: `#/components/schemas/${keyEnum}`}, ctx);
+  const enumTypeName = schemaToTypeString({$ref: schemaRef(keyEnum)}, ctx);
   return enumKeyedRecordType(enumTypeName, valueType);
 };
 
@@ -356,8 +329,8 @@ export const generateProperty = (opts: PropertyOptions): string => {
     }
   }
 
-  const description = 'description' in resolved ? resolved.description : undefined;
-  const isDeprecated = 'deprecated' in resolved ? (resolved as unknown as {deprecated?: boolean}).deprecated === true : false;
+  const description = resolved.description;
+  const isDeprecated = resolved.deprecated === true;
   // Prefer examples[0] (OAS 3.1 array) over example (OAS 3.0 scalar).
   const resolvedAny = resolved as unknown as {example?: unknown; examples?: unknown[]};
   const exampleValue =
@@ -421,7 +394,3 @@ export const generatePropertiesInline = (
 ): string => {
   return generateProperties(schema, ctx, parentName).join('; ');
 };
-
-// Re-exported from the shared, language-neutral reader so both generators validate
-// `x-enum-varnames` identically — this is a backend contract, see schema-extensions.ts.
-export {readEnumVarNames};

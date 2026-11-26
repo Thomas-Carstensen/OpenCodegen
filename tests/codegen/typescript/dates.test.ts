@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {classifyGenerics} from '../../../src/codegen/generics.js';
 import {analyzeDateLayouts, type DateLayout} from '../../../src/codegen/typescript/dates.js';
-import {generateTypes} from '../../../src/codegen/typescript/types.js';
+import {generateTypes} from '../../helpers/generators.js';
 import {generateCode} from '../../../src/codegen/index.js';
 import type {CodegenConfig} from '../../../src/config/schema.js';
 
@@ -333,8 +333,8 @@ describe('analyzeDateLayouts', () => {
     });
 
     test('reports separately whether a date position is reachable', () => {
-      expect(analysis.reachesDateOnly(ref('Event'), 'createEvent')).toBe(true);
-      expect(analysis.reachesDateOnly(ref('Stamp'), 'createStamp')).toBe(false);
+      expect(analysis.analyseSchema(ref('Event'), 'createEvent')?.dateOnly).toBe(true);
+      expect(analysis.analyseSchema(ref('Stamp'), 'createStamp')?.dateOnly).toBe(false);
     });
   });
 });
@@ -343,7 +343,7 @@ describe('agreement with the type emitter', () => {
   const config: CodegenConfig = {dateType: 'Date', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
   const classification = classifyGenerics(fixture);
   const {layouts} = analyzeDateLayouts(fixture, classification);
-  const types = generateTypes(fixture, config, classification);
+  const types = generateTypes(fixture, config);
 
   /** The property names a layout describes directly, looking through allOf members. */
   const describedProperties = (layout: DateLayout | undefined): Set<string> => {

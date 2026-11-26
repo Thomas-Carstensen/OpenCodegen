@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../src/config/schema.js';
-import {generateClients, collectErrorTypes} from '../../../src/codegen/typescript/clients.js';
+import {generateClients, collectErrorTypes} from '../../helpers/generators.js';
 
 const createDoc = (
   paths: OpenAPIV3.PathsObject,
@@ -2181,21 +2181,26 @@ describe('date layouts passed to request()', () => {
     generateClients(createDoc({'/x': {post: {tags: ['X'], operationId: 'op', ...operation}}}, schemas), config).get('x-client.ts')!;
 
   test('passes the success layout by schema name, and nothing when the response reaches no date', () => {
-    expect(clientFor({responses: {'200': json(ref('Event'))}})).toContain('responseLayout: {"kind":"ref","name":"Event"}');
+    const content = clientFor({responses: {'200': json(ref('Event'))}});
+
+    expect(content).toContain('const dateLayout1: DateLayout = {"kind":"ref","name":"Event"};');
+    expect(content).toContain('responseLayout: dateLayout1');
     expect(clientFor({responses: {'200': json(ref('Plain'))}})).not.toContain('Layout:');
   });
 
   test('an inline operation schema gets an inline layout', () => {
     const content = clientFor({responses: {'200': json({type: 'array', items: ref('Event')})}});
 
-    expect(content).toContain('responseLayout: {"kind":"array","items":{"kind":"ref","name":"Event"}}');
+    expect(content).toContain('const dateLayout1: DateLayout = {"kind":"array","items":{"kind":"ref","name":"Event"}};');
+    expect(content).toContain('responseLayout: dateLayout1');
   });
 
   test('passes a body layout only when the body reaches a date position', () => {
     const withDate = clientFor({requestBody: {content: {'application/json': {schema: ref('Event')}}}, responses: {'204': {description: 'x'}}});
     const dateTimeOnly = clientFor({requestBody: {content: {'application/json': {schema: ref('Stamp')}}}, responses: {'204': {description: 'x'}}});
 
-    expect(withDate).toContain('bodyLayout: {"kind":"ref","name":"Event"}');
+    expect(withDate).toContain('const dateLayout1: DateLayout = {"kind":"ref","name":"Event"};');
+    expect(withDate).toContain('bodyLayout: dateLayout1');
     expect(dateTimeOnly).not.toContain('bodyLayout');
   });
 
@@ -2207,13 +2212,31 @@ describe('date layouts passed to request()', () => {
       responses: {'204': {description: 'x'}},
     });
 
-    expect(content).toContain('bodyLayout: {"kind":"object","properties":{"day":"date"}}');
+    expect(content).toContain('const dateLayout1: DateLayout = {"kind":"object","properties":{"day":"date"}};');
+    expect(content).toContain('bodyLayout: dateLayout1');
   });
 
   test('passes an error layout when every error response shares one schema', () => {
     const content = clientFor({responses: {'200': json(ref('Plain')), '400': json(ref('Problem')), default: json(ref('Problem'))}});
 
-    expect(content).toContain('errorLayout: {"kind":"ref","name":"Problem"}');
+    expect(content).toContain('const dateLayout1: DateLayout = {"kind":"ref","name":"Problem"};');
+    expect(content).toContain('errorLayout: dateLayout1');
+  });
+
+  test('a layout several methods share is declared once, and a bare date kind is not hoisted', () => {
+    const doc = createDoc(
+      {
+        '/a': {post: {tags: ['X'], operationId: 'a', responses: {'200': json(ref('Event'))}}},
+        '/b': {post: {tags: ['X'], operationId: 'b', responses: {'200': json(ref('Event'))}}},
+        '/c': {post: {tags: ['X'], operationId: 'c', responses: {'200': json({type: 'string', format: 'date-time'})}}},
+      },
+      schemas,
+    );
+    const content = generateClients(doc, dateConfig).get('x-client.ts')!;
+
+    expect(content.match(/const dateLayout\d+: DateLayout/g)).toHaveLength(1);
+    expect(content.match(/responseLayout: dateLayout1/g)).toHaveLength(2);
+    expect(content).toContain('responseLayout: "date-time"');
   });
 
   test('mixed error schemas with a date warn, naming the operation, and pass no error layout', () => {
@@ -2985,6 +3008,16 @@ describe('success response content types', () => {
   test('a bare 200 with no content stays void, and JSON without a schema is unknown', () => {
     expect(responseTypeFor(undefined)).toBe('void');
     expect(responseTypeFor({'application/json': {}})).toBe('unknown');
+  });
+
+  test('a JSON request body with no schema is an unknown body parameter that is sent', () => {
+    const doc = createDoc({
+      '/x': {post: {tags: ['x'], operationId: 'postX', requestBody: {content: {'application/json': {}}}, responses: {'204': {description: 'No Content'}}}},
+    });
+    const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
+
+    expect(content).toContain('async postX(body: unknown, requestOptions');
+    expect(content).toContain('{ body, headers');
   });
 
   test('a +json error response types the error body', () => {

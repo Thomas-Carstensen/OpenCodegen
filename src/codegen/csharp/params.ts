@@ -1,6 +1,6 @@
 import {formatCsharpStringLiteral} from './identifiers.js';
 import {isArraySchema} from '../../parser/resolver.js';
-import type {RawParameter} from '../operations.js';
+import {getQueryArrayEncoding, type RawParameter} from '../operations.js';
 import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
 
 /**
@@ -20,17 +20,11 @@ import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
  * generated code appends each item as its own query entry instead of pre-joining.
  */
 export const getQueryArrayJoin = (param: RawParameter, operationId: string): string | null => {
-  if (!isArraySchema(param.resolvedSchema)) return null;
+  const encoding = getQueryArrayEncoding(param);
+  if (encoding.kind === 'explode') return null;
+  if (encoding.kind === 'join') return encoding.separator;
 
-  const style = param.style ?? 'form';
-  const explode = param.explode ?? true;
-
-  if (style === 'form' && explode) return null;
-  if (style === 'form' && !explode) return ',';
-  if (style === 'spaceDelimited') return ' ';
-  if (style === 'pipeDelimited') return '|';
-
-  if (style === 'deepObject') {
+  if (encoding.style === 'deepObject') {
     throw new Error(
       `Operation '${operationId}': query parameter "${param.name}" uses 'deepObject' style, which ` +
         `OpenCodegen does not support for C# generation.`,
@@ -38,7 +32,7 @@ export const getQueryArrayJoin = (param: RawParameter, operationId: string): str
   }
 
   throw new Error(
-    `Operation '${operationId}': query parameter "${param.name}" uses unrecognized style "${style}", which ` +
+    `Operation '${operationId}': query parameter "${param.name}" uses unrecognized style "${encoding.style}", which ` +
       `OpenCodegen does not support for C# generation.`,
   );
 };
@@ -47,23 +41,24 @@ export const getQueryArrayJoin = (param: RawParameter, operationId: string): str
  * The null-conditional-safe call suffix that renders a non-enum value for the wire. Never a
  * bare `.ToString()`: that uses `CurrentCulture`, so on a da-DK machine a double serializes
  * as "1,5" and a DateTimeOffset as "22-08-2026 12:00:00 +02:00" — both rejected or misparsed
- * by the server. Dates get their ISO-8601 round-trip formats; booleans lower-case to JSON's
- * `true`/`false`.
+ * by the server. Dates get their ISO-8601 round-trip formats. A boolean is no call at all: it is rendered as JSON's
+ * `true`/`false` by `booleanWire`, which neither allocates nor depends on the culture.
  */
-const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format'], 'object'>): string => {
+const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format'], 'object' | 'boolean'>): string => {
   switch (format) {
     case 'date-time':
       return '.ToString("O", CultureInfo.InvariantCulture)';
     case 'date':
       return '.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)';
-    case 'boolean':
-      return '.ToString().ToLowerInvariant()';
     case 'string':
       return '.ToString()';
     case 'number':
       return '.ToString(CultureInfo.InvariantCulture)';
   }
 };
+
+/** A non-null `bool` as its wire string. */
+const booleanWire = (value: string): string => `(${value} ? "true" : "false")`;
 
 /**
  * Wire-string expression for `value`, which the generated code has already established is
@@ -82,6 +77,7 @@ export const wireExprNonNull = (value: string, wire: WireValue, declaredNullable
       return `${wire.converter}.ToWire(${unwrapped})`;
     case 'scalar':
       if (wire.format === 'object') return `(Convert.ToString(${value}, CultureInfo.InvariantCulture) ?? string.Empty)`;
+      if (wire.format === 'boolean') return booleanWire(unwrapped);
       return `${unwrapped}${scalarCall(wire.format)}`;
   }
 };
@@ -94,6 +90,7 @@ export const wireExprNullable = (value: string, wire: WireValue): string => {
       return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
     case 'scalar':
       if (wire.format === 'object') return `Convert.ToString(${value}, CultureInfo.InvariantCulture)`;
+      if (wire.format === 'boolean') return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
       return `${value}?${scalarCall(wire.format)}`;
   }
 };

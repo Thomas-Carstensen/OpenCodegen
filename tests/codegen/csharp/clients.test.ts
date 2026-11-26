@@ -2,14 +2,12 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {generateCsharpCode} from '../../../src/codegen/csharp/index.js';
-import {generateCsharpClients} from '../../../src/codegen/csharp/clients.js';
+import {createCsharpContext, generateCsharpClients, generateCsharpCode} from '../../helpers/generators.js';
 import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
 import {generateCsharpBase} from '../../../src/codegen/csharp/base.js';
-import {resolveContentType} from '../../../src/codegen/csharp/content-types.js';
+import {resolveContentType} from '../../../src/codegen/content-types.js';
 import type {RawParameter} from '../../../src/codegen/operations.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
-import {createCsharpContext} from '../../../src/codegen/csharp/type-map.js';
 import {walkOperations, type RawOperation} from '../../../src/codegen/operations.js';
 import type {CSharpCodegenConfig} from '../../../src/config/schema.js';
 
@@ -521,7 +519,7 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const doc = docWithRefParams();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('bool? includeArchived');
-    expect(code).toContain('AppendQueryParam(query, "includeArchived", includeArchived?.ToString().ToLowerInvariant());');
+    expect(code).toContain('AppendQueryParam(query, "includeArchived", (includeArchived is null ? null : (includeArchived.Value ? "true" : "false")));');
   });
 
   test('an operation-level parameter overrides a path-item-level one with the same name and in', () => {
@@ -960,7 +958,7 @@ describe('wire serialization is culture-invariant', () => {
   });
 
   test('booleans lower-case to JSON true/false rather than .NET True/False', () => {
-    expect(clientFor({type: 'boolean'})).toContain('value.ToString().ToLowerInvariant()');
+    expect(clientFor({type: 'boolean'})).toContain('(value ? "true" : "false")');
   });
 
   test('a client that serializes any value imports System.Globalization', () => {

@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {getNonNullTypes, hasAdditionalProperties, hasFixedProperties, isRef} from '../parser/resolver.js';
+import {getNonNullTypes, hasAdditionalProperties, hasFixedProperties, isPlainObject, isRef} from '../parser/resolver.js';
 import {readDictionaryKeyEnum, readEnumVarNames} from './schema-extensions.js';
 
 /** An integer enum used as a dictionary key: its component name and the member names the keys are written as. */
@@ -9,12 +9,10 @@ export interface DictionaryKeyEnum {
   memberNames: string[];
 }
 
-const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
+/** Every key of a path item that holds an operation, `trace` included, since a dictionary can sit in any of them. */
+const OPERATION_KEYS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 
 type JsonNode = Record<string, unknown>;
-
-const isObjectNode = (value: unknown): value is JsonNode =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Validates the key enum `name` a dictionary at `location` points at, returning its member names. */
 const resolveKeyEnum = (name: string, location: string, doc: OpenAPIV3.Document): DictionaryKeyEnum => {
@@ -80,7 +78,7 @@ const walk = (
     node.forEach((item, index) => walk(item, `${location}[${index}]`, false, doc, found));
     return;
   }
-  if (!isObjectNode(node)) return;
+  if (!isPlainObject(node)) return;
 
   if ('x-dictionary-key' in node) {
     const keyEnum = resolveDictionary(node, location, isAllOfMember, doc);
@@ -97,7 +95,7 @@ const walk = (
 };
 
 const operationLocation = (method: string, path: string, operation: unknown): string => {
-  const operationId = isObjectNode(operation) ? operation.operationId : undefined;
+  const operationId = isPlainObject(operation) ? operation.operationId : undefined;
   return typeof operationId === 'string' ? `operation ${operationId}` : `operation ${method.toUpperCase()} ${path}`;
 };
 
@@ -111,7 +109,7 @@ export const resolveDictionaryKeys = (doc: OpenAPIV3.Document): Map<string, Dict
   const found = new Map<string, DictionaryKeyEnum>();
 
   for (const [section, entries] of Object.entries(doc.components ?? {})) {
-    if (!isObjectNode(entries)) continue;
+    if (!isPlainObject(entries)) continue;
     for (const [name, entry] of Object.entries(entries)) {
       const location = section === 'schemas' ? name : `components.${section}.${name}`;
       walk(entry, location, false, doc, found);
@@ -119,9 +117,9 @@ export const resolveDictionaryKeys = (doc: OpenAPIV3.Document): Map<string, Dict
   }
 
   for (const [path, pathItem] of Object.entries(doc.paths ?? {})) {
-    if (!isObjectNode(pathItem)) continue;
+    if (!isPlainObject(pathItem)) continue;
     for (const [key, value] of Object.entries(pathItem)) {
-      const location = HTTP_METHODS.has(key) ? operationLocation(key, path, value) : `path ${path}.${key}`;
+      const location = OPERATION_KEYS.has(key) ? operationLocation(key, path, value) : `path ${path}.${key}`;
       walk(value, location, false, doc, found);
     }
   }
