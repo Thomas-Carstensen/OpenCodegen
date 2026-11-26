@@ -8,7 +8,7 @@ import {
 } from '../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
-import {numericStringPairType, readEnumVarNames} from '../schema-extensions.js';
+import {numericStringPairType, readDictionaryKeyEnum, readEnumVarNames} from '../schema-extensions.js';
 import {enumConverterName, type InlineEnum} from './enums.js';
 
 export type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
@@ -463,7 +463,7 @@ export const schemaToCsharpType = (
  * Get the C# type for an `additionalProperties` value schema. `true` (or an empty
  * schema) maps to `object?` — the nearest C# equivalent of "unknown".
  */
-export const getAdditionalPropertiesType = (
+const getAdditionalPropertiesType = (
   additionalProps: OpenAPIV3.SchemaObject['additionalProperties'],
   ctx: CsharpGenerationContext,
   parentName?: string,
@@ -473,6 +473,23 @@ export const getAdditionalPropertiesType = (
     return resolveNullableType(additionalProps, ctx, parentName);
   }
   return 'object?';
+};
+
+/**
+ * The C# type of a pure dictionary: `Dictionary<string, V>`, or keyed by the enum named in
+ * `x-dictionary-key`. System.Text.Json writes and reads an integer-enum key by member name, the
+ * same wire format the server uses, so no converter is involved. Shared by inline dictionaries
+ * and the named dictionary class in `types.ts`.
+ */
+export const dictionaryType = (
+  schema: OpenAPIV3.SchemaObject,
+  ctx: CsharpGenerationContext,
+  location: string,
+): string => {
+  const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, location);
+  const keyEnum = readDictionaryKeyEnum(schema, location);
+  const keyType = keyEnum ? schemaToCsharpType({$ref: `#/components/schemas/${keyEnum}`}, ctx) : 'string';
+  return `Dictionary<${keyType}, ${valueType}>`;
 };
 
 /**
@@ -540,8 +557,7 @@ const handleObjectType = (
   }
 
   if (hasAdditionalProps) {
-    const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, location);
-    return `Dictionary<string, ${valueType}>`;
+    return dictionaryType(schema, ctx, location);
   }
 
   // Empty object, no properties, no additionalProperties.

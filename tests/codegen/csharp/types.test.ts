@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
 import {generateCsharpTypes} from '../../../src/codegen/csharp/types.js';
+import {generateCsharpCode} from '../../../src/codegen/csharp/index.js';
 import {
   createCsharpContext,
   resolveCsharpNullability,
@@ -404,6 +405,44 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('UnusedAlias (an unreferenced top-level primitive-alias schema) is harmless: no throw, nothing emitted', async () => {
     const output = await load();
     expect(output).not.toContain('UnusedAlias');
+  });
+});
+
+describe('enum-keyed dictionaries (x-dictionary-key)', () => {
+  const load = async () => generateCsharpCode(await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json')), {namespace: 'Test.Api'});
+
+  test('a property keyed by an integer enum uses the enum as the key type, with the existing nullability rules', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/required Dictionary<Priority, int> Counts \{ get; init; \}/);
+    expect(types).toMatch(/(?<!required )Dictionary<Priority, string\?>\? OptionalLabels \{ get; init; \}/);
+    expect(types).toMatch(/PriorityCounts\? Named \{ get; init; \}/);
+  });
+
+  test('a named dictionary class inherits a dictionary keyed by the enum', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/public sealed partial class PriorityCounts : Dictionary<Priority, int>/);
+  });
+
+  test('an operation response keyed by an integer enum returns a dictionary keyed by the enum', async () => {
+    const client = (await load()).get('WireClient.cs')!;
+
+    expect(client).toContain('Task<Dictionary<WireLevel, int>> GetLevelCountsAsync(');
+  });
+
+  test('a dictionary without the extension keeps string keys', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/public sealed partial class Tags : Dictionary<string, string>/);
+  });
+
+  test('a broken extension stops generation with its location', () => {
+    const doc = createDoc({
+      Broken: {type: 'object', 'x-dictionary-key': '#/components/schemas/Missing', additionalProperties: {type: 'integer'}},
+    });
+
+    expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/Dictionary at 'Broken': key enum 'Missing'/);
   });
 });
 

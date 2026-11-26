@@ -8,7 +8,7 @@ import {generateCsharpEnum} from './enums.js';
 import {classifyPolymorphism, generatePolymorphicAttributes, type PolymorphismClassification, type VariantInfo} from './polymorphism.js';
 import {
   createCsharpContext,
-  getAdditionalPropertiesType,
+  dictionaryType,
   isResolvedThroughRef,
   resolveRequiredNullableType,
   type CsharpGenerationContext,
@@ -250,10 +250,9 @@ const generateObjectType = (
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
 
   if (!hasProperties && hasAdditionalProps) {
-    const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, name);
     // Always `class`, never `record`, regardless of `objectStyle`: C# records may only
     // inherit from `object` or another record (CS8864), and `Dictionary<,>` is neither.
-    return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : Dictionary<string, ${valueType}>`, []);
+    return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : ${dictionaryType(schema, ctx, name)}`, []);
   }
 
   const props = generateProperties(schema, ctx, name, config);

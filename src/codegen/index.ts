@@ -38,10 +38,12 @@ const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfi
   // Must be called only once per run — classifyGenerics has console.warn side effects.
   const classification = classifyGenerics(doc);
 
-  const errorTypes = collectErrorTypes(doc, fullConfig, classification);
-
+  // Types first: generateTypes validates every x-dictionary-key, so a broken one throws with its
+  // location before any client-side type resolution reads it.
   const typesContent = generateTypes(doc, fullConfig, classification);
   files.set('types.ts', typesContent);
+
+  const errorTypes = collectErrorTypes(doc, fullConfig, classification);
 
   const baseContent = generateBase({config: fullConfig, errorTypes});
   files.set('base.ts', baseContent);

@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
 import {classifyGenerics} from '../generics.js';
+import {resolveDictionaryKeys} from '../dictionary-keys.js';
 import {generateCsharpBase} from './base.js';
 import {generateCsharpClients} from './clients.js';
 import {generateCsharpTypes} from './types.js';
@@ -15,6 +16,9 @@ import {generateCsharpTypes} from './types.js';
  */
 export const generateCsharpCode = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> => {
   const files = new Map<string, string>();
+
+  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
+  resolveDictionaryKeys(doc);
 
   const classification = classifyGenerics(doc);
   // Defaults applied once here and threaded down, same discipline as `classification` above.

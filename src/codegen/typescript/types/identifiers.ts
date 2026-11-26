@@ -59,6 +59,17 @@ export const formatJsDoc = (description: string | undefined, indent: string = ''
   return `${indent}/**\n${formatted}\n${indent} */\n`;
 };
 
+/** The generated key type of an enum used as a dictionary key (`MeterBillingType` → `MeterBillingTypeKey`). */
+export const dictionaryKeyTypeName = (enumTypeName: string): string => `${enumTypeName}Key`;
+
+/**
+ * The type of a dictionary keyed by an enum's member names. `Partial` because a dictionary may
+ * hold any subset of the members. A named key type rather than `keyof typeof X` inline, since the
+ * client files' import collection only sees plain type names.
+ */
+export const enumKeyedRecordType = (enumTypeName: string, valueType: string): string =>
+  `Partial<Record<${dictionaryKeyTypeName(enumTypeName)}, ${valueType}>>`;
+
 /**
  * Convert enum value to a valid identifier for const object keys.
  * e.g., 'active' -> 'Active', 'in_progress' -> 'InProgress', 1 -> '_1'

@@ -3,6 +3,8 @@ import type {CodegenConfig} from '../../../config/schema.js';
 import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
 import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import {SUCCESS_CODES} from '../../operations.js';
+import {readDictionaryKeyEnum} from '../../schema-extensions.js';
+import {enumKeyedRecordType} from '../types.js';
 
 /** Primitives and TS built-in generics never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
 const NEVER_IMPORTED_TYPES = new Set([
@@ -112,7 +114,10 @@ export const getTypeFromSchema = (
           additional === true
             ? 'unknown'
             : getTypeFromSchema(additional, config, generics);
-        return `Record<string, ${valueType}>`;
+        const keyEnum = readDictionaryKeyEnum(schemaObj, '<operation schema>');
+        if (!keyEnum) return `Record<string, ${valueType}>`;
+        const enumTypeName = getTypeFromSchema({$ref: `#/components/schemas/${keyEnum}`}, config, generics);
+        return enumKeyedRecordType(enumTypeName, valueType);
       }
       if (!schemaObj.properties) {
         return 'Record<string, unknown>';

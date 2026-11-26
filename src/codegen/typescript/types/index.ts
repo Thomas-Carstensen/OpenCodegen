@@ -3,7 +3,8 @@ import {applyCodegenDefaults} from '../../../config/schema.js';
 import {isRef, extractRefName} from '../../../parser/resolver.js';
 import {classifyGenerics} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {formatJsDoc} from './identifiers.js';
+import {resolveDictionaryKeys, type DictionaryKeyEnum} from '../../dictionary-keys.js';
+import {dictionaryKeyTypeName, formatJsDoc, quotedKey} from './identifiers.js';
 import {generateEnum} from './enums.js';
 import {collectDiscriminatorLiterals} from './discriminator.js';
 import {
@@ -11,6 +12,7 @@ import {
   handleAllOf,
   handleUnionType,
   getAdditionalPropertiesType,
+  dictionaryTypeString,
   generateProperty,
   generateProperties,
   generatePropertiesInline,
@@ -151,8 +153,7 @@ export const generateInterface = (
   // Pure dictionary — no fixed properties.
   if (!hasProperties && hasAdditionalProps) {
     const jsDoc = formatJsDoc(description);
-    const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
-    return `${jsDoc}export type ${name} = Record<string, ${valueType}>;`;
+    return `${jsDoc}export type ${name} = ${dictionaryTypeString(schemaObj, ctx, name)};`;
   }
 
   if (!hasProperties) {
@@ -184,12 +185,36 @@ export const generateInterface = (
   return lines.join('\n');
 };
 
+/**
+ * The key type emitted after an enum used as a dictionary key. Its keys are the enum's member
+ * names, as they go on the wire. A `union`-style enum has no runtime object to take the keys of,
+ * so its names are spelled out instead.
+ */
+const generateDictionaryKeyType = (keyEnum: DictionaryKeyEnum, ctx: GenerationContext): string => {
+  const enumTypeName = schemaToTypeString({$ref: `#/components/schemas/${keyEnum.name}`}, ctx);
+  const keyTypeName = dictionaryKeyTypeName(enumTypeName);
+  if (ctx.doc.components?.schemas?.[keyTypeName]) {
+    throw new Error(
+      `Enum '${keyEnum.name}' is used as a dictionary key, so OpenCodegen generates its key type '${keyTypeName}', ` +
+        `which collides with the schema '${keyTypeName}'. Rename one of them.`,
+    );
+  }
+  const keys =
+    ctx.config.enumType === 'union'
+      ? keyEnum.memberNames.map(quotedKey).join(' | ')
+      : `keyof typeof ${enumTypeName}`;
+  return `export type ${keyTypeName} = ${keys};`;
+};
+
 /** Generates all TypeScript types from an OpenAPI document. Pass a pre-computed `classification` when part of a larger pipeline that already ran `classifyGenerics` — it has console.warn side effects, so avoid calling it twice. */
 export const generateTypes = (
   doc: OpenAPIV3.Document,
   config: Partial<CodegenConfig>,
   classification?: import('../../generics.js').GenericsClassification,
 ): string => {
+  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
+  const keyEnums = resolveDictionaryKeys(doc);
+
   const schemas = doc.components?.schemas;
   if (!schemas || Object.keys(schemas).length === 0) {
     return '// No schemas found in OpenAPI spec\n';
@@ -218,6 +243,9 @@ export const generateTypes = (
     // Concrete instantiations aren't emitted as top-level types — they're substituted inline (e.g. PagedResult<User>).
     if (ctx.concreteInstantiations.has(name)) continue;
     interfaces.push(generateInterface(name, schema, ctx));
+
+    const keyEnum = keyEnums.get(name);
+    if (keyEnum) interfaces.push(generateDictionaryKeyType(keyEnum, ctx));
   }
 
   // Build output: imports, inline enums, then interfaces

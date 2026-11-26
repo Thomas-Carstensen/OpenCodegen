@@ -2668,3 +2668,65 @@ describe('cookie values are percent-encoded', () => {
     expect(content).toContain('theme=${encodeURIComponent(String(cookieParams?.["theme"]))}');
   });
 });
+
+describe('enum-keyed dictionaries (x-dictionary-key)', () => {
+  const roomCategoryDictionary = {
+    type: 'object',
+    'x-dictionary-key': '#/components/schemas/RoomCategory',
+    additionalProperties: {type: 'string'},
+  } as unknown as OpenAPIV3.SchemaObject;
+
+  const doc = createDoc(
+    {
+      '/rooms/categories': {
+        get: {
+          tags: ['rooms'],
+          operationId: 'getRoomCategoryDictionary',
+          responses: {'200': {description: 'OK', content: {'application/json': {schema: roomCategoryDictionary}}}},
+        },
+        put: {
+          tags: ['rooms'],
+          operationId: 'putRoomCategoryDictionary',
+          requestBody: {content: {'application/json': {schema: roomCategoryDictionary}}},
+          responses: {'204': {description: 'No Content'}},
+        },
+      },
+    },
+    {RoomCategory: {type: 'integer', enum: [0, 1], 'x-enum-varnames': ['Office', 'Kitchen']} as unknown as OpenAPIV3.SchemaObject},
+  );
+
+  test('an operation response and body are typed as the same record over the key type', () => {
+    const content = generateClients(doc, defaultConfig).get('rooms-client.ts')!;
+
+    expect(content).toContain('Promise<Partial<Record<RoomCategoryKey, string>>>');
+    expect(content).toContain('body: Partial<Record<RoomCategoryKey, string>>');
+  });
+
+  test('the key type is imported from types.js', () => {
+    const content = generateClients(doc, defaultConfig).get('rooms-client.ts')!;
+
+    expect(content).toContain("import { RoomCategoryKey } from './types.js'");
+  });
+
+  test('a broken extension at an operation stops generation with its location', () => {
+    const broken = createDoc(
+      {
+        '/rooms': {
+          get: {
+            tags: ['rooms'],
+            operationId: 'getRooms',
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {'application/json': {schema: {...roomCategoryDictionary, 'x-dictionary-key': '#/components/schemas/Missing'} as OpenAPIV3.SchemaObject}},
+              },
+            },
+          },
+        },
+      },
+      {},
+    );
+
+    expect(() => generateClients(broken, defaultConfig)).toThrow(/Dictionary at 'operation getRooms\.responses\.200.*'Missing' is not in components\.schemas/);
+  });
+});

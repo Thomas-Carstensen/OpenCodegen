@@ -1,9 +1,9 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {readEnumVarNames} from '../../schema-extensions.js';
+import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
 import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName} from '../../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue} from './identifiers.js';
+import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue, enumKeyedRecordType} from './identifiers.js';
 import type {InlineEnum} from './enums.js';
 import type {DiscriminatorLiteral} from './discriminator.js';
 
@@ -169,7 +169,7 @@ export const schemaToTypeString = (
     }
 
     case 'object':
-      return handleObjectType(schemaObj, ctx, parentName);
+      return handleObjectType(schemaObj, ctx, parentName, propertyName);
 
     default:
       if (schemaObj.allOf) {
@@ -241,19 +241,37 @@ export const getAdditionalPropertiesType = (
   return 'unknown';
 };
 
+/**
+ * The type of a pure dictionary (no fixed properties): `Record<string, V>`, or a record over the
+ * key enum's key type when the schema carries `x-dictionary-key`. Shared by the inline and the
+ * named-schema paths so both emit the same string.
+ */
+export const dictionaryTypeString = (
+  schema: OpenAPIV3.SchemaObject,
+  ctx: GenerationContext,
+  location: string,
+): string => {
+  const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
+  const keyEnum = readDictionaryKeyEnum(schema, location);
+  if (!keyEnum) return `Record<string, ${valueType}>`;
+  const enumTypeName = schemaToTypeString({$ref: `#/components/schemas/${keyEnum}`}, ctx);
+  return enumKeyedRecordType(enumTypeName, valueType);
+};
+
 /** Handles object type schemas, including additionalProperties. */
 export const handleObjectType = (
   schema: OpenAPIV3.SchemaObject,
   ctx: GenerationContext,
   parentName?: string,
+  propertyName?: string,
 ): string => {
   const hasProperties = schema.properties && Object.keys(schema.properties).length > 0;
   const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
 
   // Pure dictionary — no fixed properties.
   if (!hasProperties && hasAdditionalProps) {
-    const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
-    return `Record<string, ${valueType}>`;
+    const location = [parentName, propertyName].filter(Boolean).join('.') || '<inline schema>';
+    return dictionaryTypeString(schema, ctx, location);
   }
 
   if (hasProperties) {

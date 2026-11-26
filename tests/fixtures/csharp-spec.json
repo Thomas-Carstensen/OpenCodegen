@@ -495,6 +495,27 @@
         }
       }
     },
+    "/wire/level-counts": {
+      "get": {
+        "operationId": "getLevelCounts",
+        "tags": ["Wire"],
+        "description": "Exercises an integer-enum keyed dictionary as an inline operation response (-> Dictionary<WireLevel, int>).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "x-dictionary-key": "#/components/schemas/WireLevel",
+                  "additionalProperties": {"type": "integer", "format": "int32"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/wire/upload": {
       "post": {
         "operationId": "uploadWithFields",
@@ -708,6 +729,30 @@
         "type": "object",
         "description": "Top-level pure dictionary.",
         "additionalProperties": {"type": "string"}
+      },
+      "PriorityCounts": {
+        "type": "object",
+        "description": "Top-level pure dictionary keyed by an integer enum (x-dictionary-key).",
+        "x-dictionary-key": "#/components/schemas/Priority",
+        "additionalProperties": {"type": "integer", "format": "int32"}
+      },
+      "PriorityReport": {
+        "type": "object",
+        "description": "Exercises integer-enum keyed dictionaries as properties: required, nullable via a type array, with nullable values, and through a $ref to a named one.",
+        "required": ["counts"],
+        "properties": {
+          "counts": {
+            "type": "object",
+            "x-dictionary-key": "#/components/schemas/Priority",
+            "additionalProperties": {"type": "integer", "format": "int32"}
+          },
+          "optionalLabels": {
+            "type": ["object", "null"],
+            "x-dictionary-key": "#/components/schemas/Priority",
+            "additionalProperties": {"type": ["string", "null"]}
+          },
+          "named": {"$ref": "#/components/schemas/PriorityCounts"}
+        }
       },
       "ApiError": {
         "type": "object",

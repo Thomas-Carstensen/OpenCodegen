@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../../generics.js';
+import {resolveDictionaryKeys} from '../../dictionary-keys.js';
 import {toKebabCase, toPascalCase} from '../types.js';
 import {assertUniqueMethodNames, isErrorCode, walkOperations} from '../../operations.js';
 import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
@@ -91,6 +92,9 @@ export const generateClients = (
 ): Map<string, string> => {
   const files = new Map<string, string>();
   const suffix = config.clientSuffix ?? 'Client';
+
+  // Before anything is emitted, so a broken x-dictionary-key throws with its location.
+  resolveDictionaryKeys(doc);
 
   const resolvedGenerics = generics ?? classifyGenerics(doc);
   const operations = parseOperations(doc, config, resolvedGenerics);

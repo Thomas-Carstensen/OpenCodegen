@@ -26,6 +26,28 @@ export const numericStringPairType = (schema: {
   return corroborated ? numeric : null;
 };
 
+const DICTIONARY_KEY_EXTENSION = 'x-dictionary-key';
+const COMPONENT_SCHEMA_REF = /^#\/components\/schemas\/([^/]+)$/;
+
+/**
+ * The component name of a dictionary's key enum from `x-dictionary-key`, or `undefined` when
+ * absent. A backend contract like `x-enum-varnames`: the value must be a reference string
+ * (`#/components/schemas/Name`), anything else throws naming `location`. Whether the target is a
+ * usable key enum is checked once per run by `resolveDictionaryKeys`, not here.
+ */
+export const readDictionaryKeyEnum = (schema: object, location: string): string | undefined => {
+  if (!(DICTIONARY_KEY_EXTENSION in schema)) return undefined;
+  const raw = schema[DICTIONARY_KEY_EXTENSION];
+  const match = typeof raw === 'string' ? COMPONENT_SCHEMA_REF.exec(raw) : null;
+  if (!match) {
+    throw new Error(
+      `Dictionary at '${location}': '${DICTIONARY_KEY_EXTENSION}' must be a reference string of the form ` +
+        `"#/components/schemas/Name", got ${JSON.stringify(raw)}.`,
+    );
+  }
+  return match[1];
+};
+
 /**
  * Enum member names from `x-enum-varnames`, or `undefined` when absent. A backend contract
  * (paired with an API-side schema transformer), so no fallback alias and no silent recovery:

@@ -419,6 +419,76 @@ describe('x-enum-varnames extension via generateTypes', () => {
   });
 });
 
+describe('enum-keyed dictionaries (x-dictionary-key)', () => {
+  const keyedDoc = (extra: Record<string, unknown> = {}): OpenAPIV3.Document =>
+    createDoc({
+      MeterBillingType: {type: 'integer', enum: [0, 1], 'x-enum-varnames': ['Billing', 'Bi']},
+      Unrelated: {type: 'integer', enum: [0], 'x-enum-varnames': ['Only']},
+      BillingCounts: {
+        type: 'object',
+        'x-dictionary-key': '#/components/schemas/MeterBillingType',
+        additionalProperties: {type: 'integer'},
+      },
+      Summary: {
+        type: 'object',
+        required: ['counts'],
+        properties: {
+          counts: {
+            type: 'object',
+            'x-dictionary-key': '#/components/schemas/MeterBillingType',
+            additionalProperties: {type: 'integer'},
+          },
+          optionalCounts: {
+            type: ['object', 'null'],
+            'x-dictionary-key': '#/components/schemas/MeterBillingType',
+            additionalProperties: {type: 'integer'},
+          },
+          named: {$ref: '#/components/schemas/BillingCounts'},
+        },
+      },
+      ...extra,
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+  test('the key type is keyof typeof the enum under constObject and enum, emitted directly after the enum', () => {
+    for (const enumType of ['constObject', 'enum'] as const) {
+      const result = generateTypes(keyedDoc(), {enumType});
+      expect(result).toContain('export type MeterBillingTypeKey = keyof typeof MeterBillingType;');
+      expect(result.indexOf('MeterBillingTypeKey =')).toBeLessThan(result.indexOf('Unrelated'));
+    }
+  });
+
+  test('the key type is the literal union of the member names under union', () => {
+    const result = generateTypes(keyedDoc(), {enumType: 'union'});
+
+    expect(result).toContain('export type MeterBillingTypeKey = "Billing" | "Bi";');
+  });
+
+  test('only enums used as dictionary keys get a key type', () => {
+    expect(generateTypes(keyedDoc(), {})).not.toContain('UnrelatedKey');
+  });
+
+  test('a property and a named dictionary schema get the same record over the key type', () => {
+    const result = generateTypes(keyedDoc(), {});
+
+    expect(result).toContain('export type BillingCounts = Partial<Record<MeterBillingTypeKey, number>>;');
+    expect(result).toContain('counts: Partial<Record<MeterBillingTypeKey, number>>;');
+    expect(result).toContain('optionalCounts?: Partial<Record<MeterBillingTypeKey, number>> | null;');
+    expect(result).toContain('named?: BillingCounts;');
+  });
+
+  test('a key type name colliding with a schema stops generation naming both', () => {
+    const doc = keyedDoc({MeterBillingTypeKey: {type: 'string'}});
+
+    expect(() => generateTypes(doc, {})).toThrow(/Enum 'MeterBillingType'.*key type 'MeterBillingTypeKey'.*collides with the schema 'MeterBillingTypeKey'/);
+  });
+
+  test('a broken extension stops generation with its location', () => {
+    const doc = keyedDoc({Broken: {type: 'object', 'x-dictionary-key': 'MeterBillingType', additionalProperties: true}});
+
+    expect(() => generateTypes(doc, {})).toThrow(/Dictionary at 'Broken'/);
+  });
+});
+
 describe('generateInterface', () => {
   test('generates interface with primitive properties', () => {
     const doc = createDoc({});
