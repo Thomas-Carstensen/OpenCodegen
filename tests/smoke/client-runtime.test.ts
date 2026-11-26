@@ -18,6 +18,14 @@ const spec: OpenAPIV3.Document = {
   paths: {
     '/sheet': {get: {tags: ['things'], operationId: 'getSheet', responses: {'200': {description: 'OK', content: {[XLSX]: {schema: {type: 'string', format: 'binary'}}}}}}},
     '/note': {get: {tags: ['things'], operationId: 'getNote', responses: {'200': {description: 'OK', content: {'text/plain': {schema: {type: 'string'}}}}}}},
+    '/upload': {
+      post: {
+        tags: ['things'],
+        operationId: 'upload',
+        requestBody: {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}},
+        responses: {'204': {description: 'OK'}},
+      },
+    },
     '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
     '/pet': {
       get: {
@@ -51,6 +59,7 @@ interface ThingsClient {
   getSheet(): Promise<Blob | undefined>;
   getNote(): Promise<string | undefined>;
   ping(): Promise<undefined>;
+  upload(body: Blob): Promise<undefined>;
   getPet(): Promise<Record<string, unknown>>;
 }
 type ThingsClientClass = new (config: {baseUrl: string; reviver?: (key: string, value: unknown) => unknown}) => ThingsClient;
@@ -190,6 +199,40 @@ describe('nullableType', () => {
     expect(seen).toEqual([null, null]);
     expect(pet.name).toBeUndefined();
     expect(pet.born).toBeInstanceOf(Date);
+  });
+});
+
+describe('a reviver that returns objects', () => {
+  test("'undefined' leaves a Date the reviver made as it is, and walks the plain objects around it", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => (key === 'born' && typeof value === 'string' ? new Date(value) : value),
+    });
+
+    stubJson({name: null, owner: {name: null}, born: '2026-11-26T10:30:00Z'});
+    const pet = await client.getPet();
+
+    expect(pet.born).toBeInstanceOf(Date);
+    expect((pet.born as Date).toISOString()).toBe('2026-11-26T10:30:00.000Z');
+    expect(pet.name).toBeUndefined();
+    expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
+  });
+});
+
+describe('a binary request body', () => {
+  test('is sent as the Blob itself, with its own type as the Content-Type', async () => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    const file = new Blob([new Uint8Array([1, 2, 3])], {type: 'image/png'});
+    await client.upload(file);
+
+    expect(sent!.body).toBe(file);
+    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('image/png');
   });
 });
 

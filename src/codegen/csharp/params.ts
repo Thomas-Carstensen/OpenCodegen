@@ -1,6 +1,6 @@
-import type {OpenAPIV3} from 'openapi-types';
 import {formatCsharpStringLiteral} from './identifiers.js';
-import {getNonNullTypes} from '../../parser/resolver.js';
+import {isArraySchema} from '../../parser/resolver.js';
+import type {RawParameter} from '../operations.js';
 import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
 
 /**
@@ -11,30 +11,16 @@ import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
  * unrecognized styles throw, naming the operation. Header/cookie arrays only ever join
  * with `,`.
  *
- * Every function here expects `param.schema` to already be resolved (not a `$ref`) —
- * `walkOperations` resolves a `$ref` parameter object but not a `$ref` at
- * `param.schema`, so callers must `resolveIfRef` the schema first.
+ * The array checks read `param.resolvedSchema`, the schema with a `$ref` looked through by `walkOperations`.
  */
-
-/**
- * True when a parameter's schema is declared as an array — via the OAS 3.0 scalar
- * `type: 'array'` or the OAS 3.1 type-array form. Uses `getNonNullTypes` rather than a
- * bare `schema.type === 'array'` check so the 3.1 form is recognized too; missing it
- * silently mis-serializes the value at runtime rather than failing to compile.
- */
-const isArraySchema = (param: OpenAPIV3.ParameterObject): boolean => {
-  const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
-  if (!schema) return false;
-  return getNonNullTypes(schema).includes('array');
-};
 
 /**
  * Determine the join separator for a non-default query array style.
  * Returns null when the param uses the OAS default (form + explode=true) — the
  * generated code appends each item as its own query entry instead of pre-joining.
  */
-export const getQueryArrayJoin = (param: OpenAPIV3.ParameterObject, operationId: string): string | null => {
-  if (!isArraySchema(param)) return null;
+export const getQueryArrayJoin = (param: RawParameter, operationId: string): string | null => {
+  if (!isArraySchema(param.resolvedSchema)) return null;
 
   const style = param.style ?? 'form';
   const explode = param.explode ?? true;
@@ -133,11 +119,11 @@ const arraySelectExpr = (varName: string, nullable: boolean, wire: ParamWire): s
  * @param declaredNullable - Whether the parameter's *emitted C# type* is nullable.
  */
 export const paramWireExpr = (
-  param: OpenAPIV3.ParameterObject,
+  param: RawParameter,
   varName: string,
   declaredNullable: boolean,
   wire: ParamWire,
-): string => (isArraySchema(param) ? arrayJoinExpr(varName, ',', wire) : wireExprNonNull(varName, wire.value, declaredNullable));
+): string => (isArraySchema(param.resolvedSchema) ? arrayJoinExpr(varName, ',', wire) : wireExprNonNull(varName, wire.value, declaredNullable));
 
 /**
  * Build the statement appending one query parameter to the `query` list-builder. Always
@@ -147,7 +133,7 @@ export const paramWireExpr = (
  * @param nullable - Whether the parameter's *emitted C# type* is nullable.
  */
 export const buildQueryAppendLines = (
-  param: OpenAPIV3.ParameterObject,
+  param: RawParameter,
   varName: string,
   operationId: string,
   nullable: boolean,
@@ -155,7 +141,7 @@ export const buildQueryAppendLines = (
 ): string[] => {
   const wireName = formatCsharpStringLiteral(param.name);
 
-  if (isArraySchema(param)) {
+  if (isArraySchema(param.resolvedSchema)) {
     const join = getQueryArrayJoin(param, operationId);
     if (join === null) return [`AppendQueryParams(query, ${wireName}, ${arraySelectExpr(varName, nullable, wire)});`];
     const joined = arrayJoinExpr(varName, join, wire);
@@ -171,7 +157,7 @@ export const buildQueryAppendLines = (
  * Array header values only ever join with `,` (the only style OAS allows for headers).
  */
 export const buildHeaderAppendLines = (
-  param: OpenAPIV3.ParameterObject,
+  param: RawParameter,
   varName: string,
   nullable: boolean,
   wire: ParamWire,
@@ -187,7 +173,7 @@ export const buildHeaderAppendLines = (
  * with `,` (the joined string is encoded as one value, as on the TS side).
  */
 export const buildCookiePartLines = (
-  param: OpenAPIV3.ParameterObject,
+  param: RawParameter,
   varName: string,
   nullable: boolean,
   wire: ParamWire,

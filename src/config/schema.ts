@@ -209,6 +209,40 @@ export const defineConfig = (config: OpenCodegenConfig): OpenCodegenConfig => {
   return config;
 };
 
+/**
+ * Legal values of every enumerated TypeScript option, next to the defaults below so both have one home. The loader
+ * rejects anything else with a named error: an unknown value would otherwise pass the types (a config file is plain
+ * JS) and silently generate wrong output, such as `generateEnum` emitting `undefined` for an unknown `enumType`.
+ */
+export const TS_CODEGEN_CHOICES = {
+  dateType: ['string', 'Date', 'dayjs'],
+  enumType: ['constObject', 'union', 'enum'],
+  propertyNameStyle: ['original', 'camelCase'],
+  nullableType: ['null', 'undefined'],
+  methodNameStyle: ['operationId'],
+  clientSuffix: ['Client', 'Api'],
+  int64Type: ['number', 'bigint', 'string'],
+} as const satisfies {[K in keyof CodegenConfig]-?: readonly NonNullable<CodegenConfig[K]>[]};
+
+/** Legal values of every enumerated C# option; `namespace` is free text and checked by the loader. */
+export const CSHARP_CODEGEN_CHOICES = {
+  objectStyle: ['class', 'record'],
+  setterStyle: ['init', 'set'],
+  clientSuffix: ['Client', 'Api'],
+} as const satisfies {[K in Exclude<keyof CSharpCodegenConfig, 'namespace'>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[]};
+
+/** The first option in `codegen` whose value is not one of its legal choices, or undefined when all are. An absent option is fine. */
+export const findInvalidChoice = (
+  codegen: Readonly<Record<string, unknown>>,
+  choices: Readonly<Record<string, readonly string[]>>,
+): {option: string; value: unknown; legal: readonly string[]} | undefined => {
+  for (const [option, legal] of Object.entries(choices)) {
+    const value = codegen[option];
+    if (value !== undefined && !legal.includes(value as string)) return {option, value, legal};
+  }
+  return undefined;
+};
+
 /** Single source of truth for `CodegenConfig` defaults. */
 export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<CodegenConfig> => ({
   dateType: config.dateType ?? 'string',

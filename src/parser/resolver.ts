@@ -54,6 +54,28 @@ export const getNonNullTypes = (schema: OpenAPIV3.SchemaObject): string[] => {
   return [s.type];
 };
 
+/** An array schema, in OAS 3.0 (`type: 'array'`) or 3.1 (`type: ['array', 'null']`) form. False for no schema. */
+export const isArraySchema = (schema: OpenAPIV3.SchemaObject | undefined): boolean =>
+  schema !== undefined && getNonNullTypes(schema).includes('array');
+
+/** The two keys that decide whether an object is a dictionary, read from either a typed schema or a raw JSON node. */
+interface ObjectShape {
+  properties?: unknown;
+  additionalProperties?: unknown;
+}
+
+/** Declares at least one property. An empty `properties: {}` declares none. */
+export const hasFixedProperties = (schema: ObjectShape): boolean =>
+  typeof schema.properties === 'object' && schema.properties !== null && Object.keys(schema.properties).length > 0;
+
+/** `additionalProperties` is `true` or a schema; absent and `false` both mean no extra keys. */
+export const hasAdditionalProperties = (schema: ObjectShape): boolean =>
+  schema.additionalProperties !== undefined && schema.additionalProperties !== false;
+
+/** A dictionary: extra keys and no fixed properties. */
+export const isPureDictionary = (schema: ObjectShape): boolean =>
+  !hasFixedProperties(schema) && hasAdditionalProperties(schema);
+
 /**
  * Resolve a $ref pointer to its target. Only internal `#/...` references are
  * supported - external file refs and URL refs throw.
@@ -126,4 +148,26 @@ export const resolveIfRef = <T>(doc: OpenAPIV3.Document, value: T | OpenAPIV3.Re
     return resolveRef<T>(doc, value.$ref);
   }
   return value;
+};
+
+/** Whether a schema can be null, and the schema its type comes from once the nullability is taken out. */
+export interface NullableUnwrap {
+  nullable: boolean;
+  /** The schema as given, or the one non-null branch of an ASP.NET nullable wrapper. */
+  effective: SchemaOrRef;
+}
+
+/**
+ * The one reading of nullability for both generators: `nullable: true`, a 3.1 `type` array holding `"null"`, or the
+ * ASP.NET wrapper (`oneOf`/`anyOf`: `[{type: 'null'}, X]`). A `$ref` is looked through, so a reference to a named
+ * nullable schema or a named wrapper is as nullable as the schema it points at.
+ */
+export const unwrapNullable = (schema: SchemaOrRef, doc: OpenAPIV3.Document): NullableUnwrap => {
+  const resolved = resolveIfRef<OpenAPIV3.SchemaObject>(doc, schema);
+  if (isNullable(resolved)) return {nullable: true, effective: schema};
+
+  const wrapped = getNullableWrapperBranch(resolved);
+  if (wrapped) return {nullable: true, effective: wrapped};
+
+  return {nullable: false, effective: schema};
 };

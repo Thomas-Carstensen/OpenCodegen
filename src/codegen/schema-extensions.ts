@@ -7,13 +7,10 @@ const NUMERIC_FORMATS = new Set(['int32', 'int64', 'double', 'float', 'decimal']
 
 /**
  * ASP.NET's quoted-number shape — `type: ["number"|"integer", "string"]` — means "may arrive quoted", not a union. Returns the numeric member, or `null` otherwise.
- * `format`/`pattern` is required as corroboration, since a non-.NET spec could genuinely mean "number or string".
+ * A numeric `format` is required as corroboration, since a non-.NET spec could genuinely mean "number or string".
+ * A `pattern` does not count: in JSON Schema it constrains only the string member, which is exactly what a real union looks like.
  */
-export const numericStringPairType = (schema: {
-  type?: unknown;
-  format?: unknown;
-  pattern?: unknown;
-}): 'number' | 'integer' | null => {
+export const numericStringPairType = (schema: {type?: unknown; format?: unknown}): 'number' | 'integer' | null => {
   if (!Array.isArray(schema.type)) return null;
 
   const nonNull = schema.type.filter((t) => t !== 'null');

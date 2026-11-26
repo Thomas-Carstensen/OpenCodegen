@@ -1,9 +1,9 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {isRef, extractRefName, getNonNullTypes, getNullableWrapperBranch, resolveIfRef} from '../../../parser/resolver.js';
+import {hasFixedProperties, isPureDictionary, isRef, extractRefName, getNonNullTypes, getNullableWrapperBranch, resolveIfRef} from '../../../parser/resolver.js';
 import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import {SUCCESS_CODES} from '../../operations.js';
-import {findJsonContent, isTextContentType} from '../../content-types.js';
+import {findJsonContent, isTextContentType, supportedContentEntries, type ResolvedContentType} from '../../content-types.js';
 import {readDictionaryKeyEnum} from '../../schema-extensions.js';
 import {enumKeyedRecordType} from '../types.js';
 
@@ -39,7 +39,7 @@ export const getTypeFromSchema = (
 
   if (isRef(schema)) {
     const name = extractRefName(schema.$ref);
-    if (!name) return 'unknown';
+    if (!name) throw new Error(`Unsupported $ref format: ${schema.$ref}`);
     const inst = generics.concreteInstantiations.get(name);
     if (inst) {
       return resolveInstantiation(inst.template, inst.typeParams, config, generics);
@@ -93,11 +93,7 @@ export const getTypeFromSchema = (
   }
 
   // A dictionary declared with only `additionalProperties` has no `type: 'object'` to switch on.
-  const isBareDictionary =
-    schemaObj.type === undefined &&
-    !schemaObj.properties &&
-    schemaObj.additionalProperties !== undefined &&
-    schemaObj.additionalProperties !== false;
+  const isBareDictionary = schemaObj.type === undefined && isPureDictionary(schemaObj);
 
   switch (isBareDictionary ? 'object' : schemaObj.type) {
     case 'string':
@@ -118,17 +114,14 @@ export const getTypeFromSchema = (
     case 'object': {
       // Dictionary form: { type: 'object', additionalProperties: <schema> } → Record<string, T>
       const additional = schemaObj.additionalProperties;
-      if (!schemaObj.properties && additional !== undefined && additional !== false) {
-        const valueType =
-          additional === true
-            ? 'unknown'
-            : getTypeFromSchema(additional, config, generics);
+      if (isPureDictionary(schemaObj)) {
+        const valueType = typeof additional === 'object' ? getTypeFromSchema(additional, config, generics) : 'unknown';
         const keyEnum = readDictionaryKeyEnum(schemaObj, '<operation schema>');
         if (!keyEnum) return `Record<string, ${valueType}>`;
         const enumTypeName = getTypeFromSchema({$ref: `#/components/schemas/${keyEnum}`}, config, generics);
         return enumKeyedRecordType(enumTypeName, valueType);
       }
-      if (!schemaObj.properties) {
+      if (!hasFixedProperties(schemaObj)) {
         return 'Record<string, unknown>';
       }
       return 'unknown';
@@ -220,11 +213,13 @@ export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'text'} | 
  * content. The content type picks the family, in the same fixed precedence as the C# generator: JSON (`application/json`
  * or `+json`) is the schema's type, then `text/*` is a `string`, and any other declared content type is a `Blob`.
  * A JSON response with no schema is `unknown`. A `$ref`'d success response is always resolved, as skipping one would
- * silently degrade it to `void`.
+ * silently degrade it to `void`. A response offering only `text/event-stream` (or form-urlencoded) throws, naming the
+ * operation: an event stream never completes, so a `string` would never arrive.
  */
 export const findSuccessResponse = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   doc: OpenAPIV3.Document,
+  operationName: string,
 ): SuccessResponse => {
   if (!responses) return {kind: 'void'};
 
@@ -233,15 +228,15 @@ export const findSuccessResponse = (
     if (!rawResponse) continue;
 
     const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
-    const contentTypes = Object.keys(content ?? {});
-    if (contentTypes.length === 0) {
+    if (Object.keys(content ?? {}).length === 0) {
       if (code === '204') return {kind: 'void'};
       continue;
     }
 
+    const supported = supportedContentEntries(content, operationName, 'response');
     const json = findJsonContent(content);
     if (json) return {kind: 'json', schema: json.schema ?? {}};
-    if (contentTypes.some(isTextContentType)) return {kind: 'text'};
+    if (supported.some(([contentType]) => isTextContentType(contentType))) return {kind: 'text'};
     return {kind: 'blob'};
   }
 
@@ -254,8 +249,9 @@ export const getResponseType = (
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
+  operationName: string,
 ): string => {
-  const success = findSuccessResponse(responses, doc);
+  const success = findSuccessResponse(responses, doc, operationName);
   switch (success.kind) {
     case 'json':
       return getTypeFromSchema(success.schema, config, generics);
@@ -268,12 +264,24 @@ export const getResponseType = (
   }
 };
 
-/** The request body type for an operation, or null if none. `requestBody` is always pre-resolved by `walkOperations`, so this never sees a `ReferenceObject`. */
+/**
+ * The request body type for an operation, or null if it has none or is multipart (typed by `getMultipartBodyType`).
+ * A JSON-family body is typed by its schema, and any other declared type is a binary `Blob`. `body` comes from the
+ * shared `resolveContentType`, which has already rejected the types that are not supported.
+ */
 export const getRequestBodyType = (
-  requestBody: OpenAPIV3.RequestBodyObject | undefined,
+  body: ResolvedContentType | null,
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
-  const schema = requestBody?.content?.['application/json']?.schema;
-  return schema ? getTypeFromSchema(schema, config, generics) : null;
+  if (!body) return null;
+  switch (body.family) {
+    case 'json':
+      return body.mediaType.schema ? getTypeFromSchema(body.mediaType.schema, config, generics) : null;
+    case 'binary':
+      return 'Blob';
+    case 'text':
+    case 'multipart':
+      return null;
+  }
 };

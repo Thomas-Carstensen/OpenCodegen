@@ -21,6 +21,13 @@ const dateObjectTypeOf = (config: CodegenConfig): DateObjectType => {
 };
 
 /**
+ * Every member the generated base class declares. A client method with one of these names would override it
+ * (`request`, `config`) or break the class (`constructor`), so `assertUniqueMethodNames` rejects them. A test reads
+ * the emitted class and fails if it declares a member missing from this set.
+ */
+export const TS_BASE_CLIENT_MEMBERS: ReadonlySet<string> = new Set(['config', 'request', 'constructor']);
+
+/**
  * Generate the base client file containing BaseClient, ApiConfig, and ApiError. With dates as objects it also holds
  * the date layout type, the walker that converts payloads along a layout, the flavour's date adapter and the
  * parameter formatter; with `dateType: 'string'` none of that is emitted.
@@ -403,15 +410,23 @@ const formDataLines = (): string[] => [
 
 /** With `nullableType: 'undefined'` a parsed body holds no `null`: the types say `undefined`, so the values do too. */
 const nullStripLines = (): string[] => [
+  '/** An object literal or `Object.create(null)`: what `JSON.parse` makes, and nothing a `reviver` or a class returns. */',
+  'const isPlainObject = (value: object): value is Record<string, unknown> => {',
+  '  const prototype = Object.getPrototypeOf(value);',
+  '  return prototype === Object.prototype || prototype === null;',
+  '};',
+  '',
   '/**',
-  ' * Turns every JSON `null` into `undefined`. Runs on freshly parsed JSON, which holds only plain objects, arrays and',
-  ' * primitives, and before dates become objects, so no date object is ever walked into.',
+  ' * Turns every JSON `null` into `undefined`, in place. It walks only arrays and plain objects, so a `Date` or a dayjs',
+  ' * object that a `reviver` returned is left as it is. Runs on freshly parsed JSON, which nothing else holds yet, and',
+  ' * before dates become objects.',
   ' */',
   'const nullsToUndefined = (value: unknown): unknown => {',
   '  if (value === null) return undefined;',
-  '  if (Array.isArray(value)) return value.map(nullsToUndefined);',
-  "  if (typeof value === 'object') {",
-  '    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, nullsToUndefined(item)]));',
+  '  if (Array.isArray(value)) {',
+  '    for (let index = 0; index < value.length; index++) value[index] = nullsToUndefined(value[index]);',
+  "  } else if (typeof value === 'object' && isPlainObject(value)) {",
+  '    for (const key in value) value[key] = nullsToUndefined(value[key]);',
   '  }',
   '  return value;',
   '};',
@@ -505,7 +520,7 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
           '    const payload = options?.bodyLayout ? writeDates(options.bodyLayout, options.body) : options?.body;',
           '',
         ]
-      : []),
+      : ['    const payload = options?.body;', '']),
     '    // Serialize body: multipart → FormData (browser sets Content-Type with boundary);',
     '    // JSON → JSON.stringify (with optional replacer); no body → undefined.',
     '    let body: BodyInit | undefined;',
@@ -516,6 +531,12 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     '      }',
     '      body = formData;',
     '      // Do NOT set Content-Type — browser must set it with the multipart boundary.',
+    '    } else if (payload instanceof Blob) {',
+    '      // A binary body goes as it is, with its own type as the Content-Type unless the caller set one.',
+    "      if (payload.type && !Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {",
+    "        headers['Content-Type'] = payload.type;",
+    '      }',
+    '      body = payload;',
     `    } else if (${hasJsonBody}) {`,
     "      headers['Content-Type'] = 'application/json';",
     `      body = JSON.stringify(${body}, this.config.replacer);`,

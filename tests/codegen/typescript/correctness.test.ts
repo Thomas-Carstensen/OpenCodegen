@@ -1,0 +1,187 @@
+import {describe, expect, test} from 'bun:test';
+import type {OpenAPIV3} from 'openapi-types';
+import type {CodegenConfig} from '../../../src/config/schema.js';
+import {generateClients} from '../../../src/codegen/typescript/clients.js';
+import {generateTypes} from '../../../src/codegen/typescript/types.js';
+import {generateBase, TS_BASE_CLIENT_MEMBERS} from '../../../src/codegen/typescript/base.js';
+
+const config: CodegenConfig = {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
+
+const createDoc = (paths: object, schemas: object = {}): OpenAPIV3.Document =>
+  ({openapi: '3.1.0', info: {title: 'T', version: '1'}, paths, components: {schemas}}) as unknown as OpenAPIV3.Document;
+
+const OK = {'204': {description: 'ok'}};
+
+/** The one client file of a single-tag document. */
+const client = (doc: OpenAPIV3.Document): string => [...generateClients(doc, config).values()][0]!;
+
+const post = (operationId: string, content: object) =>
+  createDoc({'/a': {post: {tags: ['A'], operationId, requestBody: {required: true, content}, responses: OK}}});
+
+describe('request body content types', () => {
+  test.each(['application/json; charset=utf-8', 'application/vnd.api+json', 'Application/JSON'])(
+    'a JSON-family body %p is typed by its schema',
+    (contentType) => {
+      expect(client(post('make', {[contentType]: {schema: {type: 'string'}}}))).toContain('make(body: string');
+    },
+  );
+
+  test('a binary body becomes a Blob parameter', () => {
+    const code = client(post('upload', {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}));
+
+    expect(code).toContain('upload(body: Blob');
+  });
+
+  test('JSON offered next to an unsupported type is used', () => {
+    const code = client(
+      post('make', {'application/x-www-form-urlencoded': {schema: {type: 'object'}}, 'application/json': {schema: {type: 'string'}}}),
+    );
+
+    expect(code).toContain('make(body: string');
+  });
+
+  test.each(['text/plain', 'application/x-www-form-urlencoded', 'text/event-stream'])(
+    'a %p request body throws, naming the operation',
+    (contentType) => {
+      expect(() => client(post('createNote', {[contentType]: {schema: {type: 'string'}}}))).toThrow(/createNote/);
+    },
+  );
+
+  test('a text/event-stream response throws, naming the operation, unless something else is offered', () => {
+    const respond = (content: object) =>
+      createDoc({'/s': {get: {tags: ['S'], operationId: 'streamThings', responses: {'200': {description: 'ok', content}}}}});
+
+    expect(() => client(respond({'text/event-stream': {schema: {type: 'string'}}}))).toThrow(/streamThings/);
+    expect(client(respond({'text/event-stream': {}, 'application/json': {schema: {type: 'integer'}}}))).toContain(
+      'Promise<number>',
+    );
+  });
+});
+
+describe('dictionary shapes at a client call site', () => {
+  test('`properties: {}` plus additionalProperties is a Record there, as it is in types.ts', () => {
+    const schema = {type: 'object', properties: {}, additionalProperties: {type: 'integer'}};
+    const doc = createDoc(
+      {'/b': {get: {tags: ['B'], operationId: 'get', responses: {'200': {description: 'ok', content: {'application/json': {schema}}}}}}},
+      {Bag: schema},
+    );
+
+    expect(client(doc)).toContain('Promise<Record<string, number>>');
+    expect(generateTypes(doc, config)).toContain('export type Bag = Record<string, number>');
+  });
+
+  test('a typeless schema with `properties: {}` plus additionalProperties is a Record in types.ts too', () => {
+    const doc = createDoc(
+      {},
+      {
+        Bag: {properties: {}, additionalProperties: {type: 'integer'}},
+        Holder: {type: 'object', properties: {bag: {properties: {}, additionalProperties: {type: 'string'}}}},
+      },
+    );
+
+    const types = generateTypes(doc, config);
+
+    expect(types).toContain('export type Bag = Record<string, number>');
+    expect(types).toContain('bag?: Record<string, string>');
+  });
+});
+
+describe('inline enum names', () => {
+  const enumProp = {type: 'string', enum: ['a', 'b']};
+
+  test('one colliding with a components.schemas entry throws, naming both', () => {
+    const doc = createDoc({}, {Pet: {type: 'object', properties: {status: enumProp}}, PetStatus: {type: 'string', enum: ['x']}});
+
+    expect(() => generateTypes(doc, config)).toThrow(/'Pet\.status'.*'PetStatus'.*components\.schemas/s);
+  });
+
+  test('two synthesized to one name throw, naming both locations', () => {
+    const doc = createDoc({}, {A: {type: 'object', properties: {bC: enumProp}}, AB: {type: 'object', properties: {c: enumProp}}});
+
+    expect(() => generateTypes(doc, config)).toThrow(/'AB\.c'.*'A\.bC'/s);
+  });
+
+  test('a distinct name is emitted once', () => {
+    const doc = createDoc({}, {Pet: {type: 'object', properties: {status: enumProp}}});
+
+    expect(generateTypes(doc, config).match(/export const PetStatus/g)).toHaveLength(1);
+  });
+});
+
+describe('method names against the generated base class', () => {
+  test.each(['request', 'config', 'constructor'])('an operationId %p throws, naming the operation and the base member', (operationId) => {
+    const doc = createDoc({'/c': {get: {tags: ['C'], operationId, responses: OK}}});
+
+    expect(() => client(doc)).toThrow(new RegExp(`GET /c.*'${operationId}'.*BaseClient.*operationId`, 's'));
+  });
+
+  test('every member the emitted base class declares is in TS_BASE_CLIENT_MEMBERS', () => {
+    const base = generateBase(config);
+    const body = base.slice(base.indexOf('export class BaseClient {'));
+    const declared = [...body.matchAll(/^ {2}(?:(?:protected|private|public|readonly|async) )*([A-Za-z_]\w*)\s*[(<:]/gm)].map((m) => m[1]!);
+
+    expect(declared.length).toBeGreaterThan(0);
+    expect(new Set(declared)).toEqual(new Set(TS_BASE_CLIENT_MEMBERS));
+  });
+});
+
+describe('multipart field names', () => {
+  test('a name that is not an identifier is quoted', () => {
+    const code = client(
+      post('up', {'multipart/form-data': {schema: {type: 'object', properties: {'file-name': {type: 'string'}, ok: {type: 'string'}}}}}),
+    );
+
+    expect(code).toContain("'file-name'?: string");
+    expect(code).toContain('ok?: string');
+  });
+});
+
+describe('parameter schemas', () => {
+  const op = (parameters: object[], schemas: object = {}) =>
+    createDoc({'/p': {get: {tags: ['P'], operationId: 'list', parameters, responses: OK}}}, schemas);
+
+  test('a $ref to a named array schema is read as an array: pipeDelimited joins with a pipe', () => {
+    const code = client(
+      op([{name: 'ids', in: 'query', style: 'pipeDelimited', schema: {$ref: '#/components/schemas/Ids'}}], {
+        Ids: {type: 'array', items: {type: 'string'}},
+      }),
+    );
+
+    expect(code).toContain('.join("|")');
+  });
+
+  test("a required header declared as type: ['array', 'null'] is comma-joined", () => {
+    const code = client(op([{name: 'X-Ids', in: 'header', required: true, schema: {type: ['array', 'null'], items: {type: 'string'}}}]));
+
+    expect(code).toContain("xIds.map(String).join(',')");
+  });
+
+  test('an optional header and cookie in the 3.1 array form are comma-joined', () => {
+    const schema = {type: ['array', 'null'], items: {type: 'string'}};
+    const code = client(
+      op([
+        {name: 'X-Ids', in: 'header', schema},
+        {name: 'ids', in: 'cookie', schema},
+      ]),
+    );
+
+    expect(code).toContain(`(headerParams["X-Ids"] as unknown[]).map(String).join(',')`);
+    expect(code).toContain('cookieParams?.["ids"] as unknown[] | undefined');
+  });
+});
+
+describe('an unsupported $ref', () => {
+  test('in a response schema throws instead of degrading to unknown', () => {
+    const doc = createDoc({
+      '/r': {
+        get: {
+          tags: ['R'],
+          operationId: 'get',
+          responses: {'200': {description: 'ok', content: {'application/json': {schema: {$ref: '#/components/responses/Thing'}}}}},
+        },
+      },
+    });
+
+    expect(() => client(doc)).toThrow(/Unsupported \$ref format: #\/components\/responses\/Thing/);
+  });
+});

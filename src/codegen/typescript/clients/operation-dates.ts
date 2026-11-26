@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName} from '../../../parser/resolver.js';
-import {isErrorCode, type RawOperation} from '../../operations.js';
+import {isErrorCode, type RawOperation, type RawParameter} from '../../operations.js';
+import type {ResolvedContentType} from '../../content-types.js';
 import type {DateAnalysis, DateKind, DateLayout} from '../dates.js';
 import {findSuccessResponse, getErrorResponseSchema} from './type-resolution.js';
 
@@ -17,13 +18,10 @@ export interface OperationDates {
   body?: DateLayout;
   /** Only when every declared error response shares one schema. */
   error?: DateLayout;
-  params: Map<OpenAPIV3.ParameterObject, ParamDateFormat>;
+  params: Map<RawParameter, ParamDateFormat>;
 }
 
 type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
-
-const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
-const CONTENT_TYPE_JSON = 'application/json';
 
 /** Answers, from the document's date analysis, where one operation's payloads and parameters hold dates. */
 export const resolveOperationDates = (
@@ -31,22 +29,26 @@ export const resolveOperationDates = (
   operationName: string,
   analysis: DateAnalysis,
   doc: OpenAPIV3.Document,
+  body: ResolvedContentType | null,
 ): OperationDates => {
-  const success = findSuccessResponse(raw.responses, doc);
+  const success = findSuccessResponse(raw.responses, doc, operationName);
   const response = success.kind === 'json' ? analysis.layoutOf(success.schema, `${operationName} response`) : undefined;
 
   return {
     response,
-    body: requestBodyLayout(raw, operationName, analysis),
+    body: requestBodyLayout(body, operationName, analysis),
     error: errorLayout(raw, operationName, analysis, doc),
     params: paramDateFormats(raw.parameters, operationName, analysis),
   };
 };
 
-/** Multipart takes precedence over JSON, matching the body type the method declares. */
-const requestBodyLayout = (raw: RawOperation, operationName: string, analysis: DateAnalysis): DateLayout | undefined => {
-  const content = raw.requestBody?.content;
-  const schema = (content?.[CONTENT_TYPE_MULTIPART] ?? content?.[CONTENT_TYPE_JSON])?.schema;
+/** Only a JSON or multipart body is typed by a schema, so only those can hold dates; a binary body is a `Blob`. */
+const requestBodyLayout = (
+  body: ResolvedContentType | null,
+  operationName: string,
+  analysis: DateAnalysis,
+): DateLayout | undefined => {
+  const schema = body?.family === 'json' || body?.family === 'multipart' ? body.mediaType.schema : undefined;
   const location = `${operationName} request body`;
   return schema && analysis.reachesDateOnly(schema, location) ? analysis.layoutOf(schema, location) : undefined;
 };
@@ -90,11 +92,11 @@ const distinctErrorSchemas = (raw: RawOperation, doc: OpenAPIV3.Document): Schem
 };
 
 const paramDateFormats = (
-  params: OpenAPIV3.ParameterObject[],
+  params: RawParameter[],
   operationName: string,
   analysis: DateAnalysis,
-): Map<OpenAPIV3.ParameterObject, ParamDateFormat> => {
-  const formats = new Map<OpenAPIV3.ParameterObject, ParamDateFormat>();
+): Map<RawParameter, ParamDateFormat> => {
+  const formats = new Map<RawParameter, ParamDateFormat>();
   for (const param of params) {
     if (!param.schema) continue;
     const layout = analysis.layoutOf(param.schema, `${operationName} parameter ${param.name}`);

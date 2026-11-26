@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, resolveIfRef, resolveRef, extractRefName, isNullable, getNonNullTypes} from '../../src/parser/resolver.js';
+import {isRef, resolveIfRef, resolveRef, extractRefName, isNullable, getNonNullTypes, hasFixedProperties, hasAdditionalProperties, isPureDictionary, isArraySchema, unwrapNullable} from '../../src/parser/resolver.js';
 
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject> = {}): OpenAPIV3.Document => ({
   openapi: '3.0.0',
@@ -206,5 +206,64 @@ describe('getNonNullTypes', () => {
   test('returns full array when null is not present', () => {
     const schema = {type: ['string', 'number']} as unknown as OpenAPIV3.SchemaObject;
     expect(getNonNullTypes(schema)).toEqual(['string', 'number']);
+  });
+});
+
+describe('object shape predicates', () => {
+  const dictionary = {additionalProperties: {type: 'integer'}} as OpenAPIV3.SchemaObject;
+
+  test('an empty `properties: {}` declares no fixed properties, so extra keys make a pure dictionary', () => {
+    const schema = {properties: {}, additionalProperties: {type: 'integer'}} as OpenAPIV3.SchemaObject;
+
+    expect(hasFixedProperties(schema)).toBe(false);
+    expect(isPureDictionary(schema)).toBe(true);
+    expect(isPureDictionary(dictionary)).toBe(true);
+  });
+
+  test('fixed properties next to additionalProperties is not a dictionary', () => {
+    const schema = {properties: {a: {type: 'string'}}, additionalProperties: true} as OpenAPIV3.SchemaObject;
+
+    expect(hasFixedProperties(schema)).toBe(true);
+    expect(isPureDictionary(schema)).toBe(false);
+  });
+
+  test('additionalProperties false or absent means no extra keys', () => {
+    expect(hasAdditionalProperties({additionalProperties: false})).toBe(false);
+    expect(hasAdditionalProperties({})).toBe(false);
+    expect(hasAdditionalProperties({additionalProperties: true})).toBe(true);
+  });
+});
+
+describe('isArraySchema', () => {
+  test('reads both the OAS 3.0 and the 3.1 nullable form, and nothing for no schema', () => {
+    expect(isArraySchema({type: 'array', items: {type: 'string'}})).toBe(true);
+    expect(isArraySchema({type: ['array', 'null'], items: {type: 'string'}} as unknown as OpenAPIV3.SchemaObject)).toBe(true);
+    expect(isArraySchema({type: 'string'})).toBe(false);
+    expect(isArraySchema(undefined)).toBe(false);
+  });
+});
+
+describe('unwrapNullable', () => {
+  const doc = createDoc({
+    Owner: {type: 'object'},
+    MaybeOwner: {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]},
+    Name: {type: 'string', nullable: true},
+  });
+
+  test('a $ref to a named nullable-wrapper schema is nullable and unwraps to its branch', () => {
+    expect(unwrapNullable({$ref: '#/components/schemas/MaybeOwner'}, doc)).toEqual({
+      nullable: true,
+      effective: {$ref: '#/components/schemas/Owner'},
+    });
+  });
+
+  test('an inline wrapper, a nullable $ref target and a plain schema', () => {
+    const inline = {anyOf: [{$ref: '#/components/schemas/Owner'}, {type: 'null'}]} as OpenAPIV3.SchemaObject;
+    expect(unwrapNullable(inline, doc).effective).toEqual({$ref: '#/components/schemas/Owner'});
+
+    const named = {$ref: '#/components/schemas/Name'};
+    expect(unwrapNullable(named, doc)).toEqual({nullable: true, effective: named});
+
+    expect(unwrapNullable({type: 'string'}, doc).nullable).toBe(false);
   });
 });

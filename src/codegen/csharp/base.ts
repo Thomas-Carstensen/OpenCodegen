@@ -1,6 +1,27 @@
 import type {CSharpCodegenConfig} from '../../config/schema.js';
 
 /**
+ * Every member the generated `BaseClient` declares. A client method named like one hides it (CS0108, an error under
+ * TreatWarningsAsErrors) or fails to compile, so `assertUniqueMethodNames` rejects them: the `Async`-suffixed helpers
+ * are the ones a method name can reach, such as the fallback `SendAsync` of `POST /messages/send`. A test reads the
+ * emitted class and fails if it declares a member missing from this set.
+ */
+export const CSHARP_BASE_CLIENT_MEMBERS: ReadonlySet<string> = new Set([
+  'HttpClient',
+  'JsonOptions',
+  'BuildUri',
+  'AppendQueryParam',
+  'AppendQueryParams',
+  'BuildPath',
+  'SendAsync',
+  'EnsureSuccessAsync',
+  'ReadJsonAsync',
+  'ReadJsonOrDefaultAsync',
+  'ReadTextAsync',
+  'ReadFileResponseAsync',
+]);
+
+/**
  * Generate `BaseClient.cs` — `BaseClient`, `ApiException`/`ApiException<TError>`,
  * `FileResponse`, and the shared per-request helpers every generated method calls into,
  * so `method.ts`'s generated bodies stay a handful of lines each.

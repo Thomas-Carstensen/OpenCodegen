@@ -9,7 +9,9 @@ import {
   templateFallbackName,
   walkOperations,
   type HttpMethod,
+  type RawParameter,
 } from '../../operations.js';
+import {resolveContentType} from '../../content-types.js';
 import {getMultipartBodyType} from './multipart.js';
 import {getRequestBodyType, getResponseType} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
@@ -23,7 +25,7 @@ export interface ParsedOperation {
   path: string;
   operationId: string;
   tags: string[];
-  parameters: OpenAPIV3.ParameterObject[];
+  parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
   responseType: string;
   hasRequestBody: boolean;
@@ -99,13 +101,16 @@ export const parseOperations = (
       );
     }
 
-    const multipartBodyType = getMultipartBodyType(raw.requestBody, operationId, config, generics, doc);
+    // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
+    const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
+    const multipartBodyType =
+      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, generics, doc) : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(raw.requestBody, config, generics);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, generics);
 
-    const responseType = getResponseType(raw.responses, config, generics, doc);
+    const responseType = getResponseType(raw.responses, config, generics, doc, operationId);
 
     return {
       method: raw.method,
@@ -122,7 +127,7 @@ export const parseOperations = (
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
       multipartFieldTypes: multipartBodyType?.fieldTypes,
-      dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc),
+      dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc, body),
     };
   });
 };

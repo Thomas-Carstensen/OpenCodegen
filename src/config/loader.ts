@@ -1,9 +1,6 @@
 import {pathToFileURL} from 'node:url';
-import {isReservedKeyword} from '../codegen/csharp/identifiers.js';
-import type {OpenCodegenConfig} from './schema.js';
-
-// A C# identifier: a letter or underscore, then letters, digits, connectors, combining marks and formatting characters.
-const CSHARP_IDENTIFIER = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}]*$/u;
+import {findIllegalNamespaceSegment} from './csharp-namespace.js';
+import {CSHARP_CODEGEN_CHOICES, TS_CODEGEN_CHOICES, findInvalidChoice, type OpenCodegenConfig} from './schema.js';
 
 /**
  * Checks a loaded config's shape at runtime, because a config file is plain JS that the type
@@ -24,13 +21,23 @@ export const validateConfig = (config: object, configPath: string): OpenCodegenC
     throw new Error(`${where}: missing \`codegen\` object. Use \`codegen: {}\` to accept every default.`);
   }
 
+  const invalid = findInvalidChoice(
+    fields.codegen as Record<string, unknown>,
+    fields.language === 'csharp' ? CSHARP_CODEGEN_CHOICES : TS_CODEGEN_CHOICES,
+  );
+  if (invalid) {
+    throw new Error(
+      `${where}: unknown \`codegen.${invalid.option}\` ${JSON.stringify(invalid.value)}. ` +
+        `Use ${invalid.legal.map((choice) => `'${choice}'`).join(', ')}, or omit it for the default.`,
+    );
+  }
+
   if (fields.language === 'csharp') {
     const namespace = (fields.codegen as {namespace?: unknown}).namespace;
     if (typeof namespace !== 'string') {
       throw new Error(`${where}: \`codegen.namespace\` is required for language 'csharp' and must be a string.`);
     }
-    const segments = namespace.split('.');
-    const bad = segments.find((segment) => !CSHARP_IDENTIFIER.test(segment) || isReservedKeyword(segment));
+    const bad = findIllegalNamespaceSegment(namespace);
     if (bad !== undefined) {
       throw new Error(
         `${where}: \`codegen.namespace\` ${JSON.stringify(namespace)} is not a legal dotted C# identifier ` +

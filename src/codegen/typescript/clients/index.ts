@@ -7,6 +7,7 @@ import {assertUniqueMethodNames, isErrorCode, resolveClientFileNames, walkOperat
 import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
 import {generateMethod} from './method.js';
+import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
 import {analyzeDateLayouts, type DateAnalysis} from '../dates.js';
 
 /** Collects all unique error response types from an OpenAPI document. Pass a pre-computed `generics` classification when available. */
@@ -47,6 +48,8 @@ const generateClientClass = (
   assertUniqueMethodNames(
     className,
     operations.map((op) => ({name: op.operationId, method: op.method, path: op.path})),
+    TS_BASE_CLIENT_MEMBERS,
+    `Base${suffix}`,
   );
   const methods = operations.map((op) => generateMethod(op, config, generics));
 

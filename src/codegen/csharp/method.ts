@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../parser/resolver.js';
-import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation} from '../operations.js';
+import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation, type RawParameter} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
 import {isJson, resolveContentType} from './content-types.js';
 import {
@@ -282,8 +282,6 @@ const formatParam = (emitted: EmittedType, varName: string, required: boolean): 
 interface ParamEmission extends EmittedType {
   varName: string;
   wire: ParamWire;
-  /** The parameter with its `schema` `$ref`-resolved, which is what `params.ts` expects. */
-  serializable: OpenAPIV3.ParameterObject;
 }
 
 /**
@@ -293,8 +291,8 @@ interface ParamEmission extends EmittedType {
  */
 const buildPathExpression = (
   operation: RawOperation,
-  pathParams: OpenAPIV3.ParameterObject[],
-  emissionOf: (p: OpenAPIV3.ParameterObject) => ParamEmission,
+  pathParams: RawParameter[],
+  emissionOf: (p: RawParameter) => ParamEmission,
 ): string => {
   const pieces = operation.path.split(/(\{[^}]*\})/).filter((piece) => piece !== '');
   const exprs = pieces.map((piece) => {
@@ -309,7 +307,7 @@ const buildPathExpression = (
       );
     }
     const e = emissionOf(param);
-    return `Uri.EscapeDataString(${paramWireExpr(e.serializable, e.varName, e.nullable, e.wire)})`;
+    return `Uri.EscapeDataString(${paramWireExpr(param, e.varName, e.nullable, e.wire)})`;
   });
   return exprs.length > 0 ? exprs.join(' + ') : '""';
 };
@@ -349,25 +347,18 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
 
   // Each parameter is resolved exactly once, by identity: re-resolving a schema containing an
   // inline enum re-synthesizes it, which would emit a duplicate enum/converter (CS0101).
-  const emissions = new Map<OpenAPIV3.ParameterObject, ParamEmission>();
-  const emissionOf = (p: OpenAPIV3.ParameterObject): ParamEmission => {
+  const emissions = new Map<RawParameter, ParamEmission>();
+  const emissionOf = (p: RawParameter): ParamEmission => {
     const cached = emissions.get(p);
     if (cached) return cached;
 
     const emitted: EmittedType = p.schema
       ? resolveRequiredNullableType(p.schema, ctx, p.required === true, methodName, p.name)
       : {type: 'object?', nullable: true};
-    // params.ts expects `p.schema` already resolved; `walkOperations` resolves a `$ref`
-    // parameter but not a `$ref` living at `param.schema`, so resolve it here.
-    const serializable: OpenAPIV3.ParameterObject = p.schema
-      ? {...p, schema: resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, p.schema)}
-      : p;
-
     const resolved: ParamEmission = {
       ...emitted,
       varName: claimName(p.name),
       wire: resolveParamWire(p.schema, ctx, methodName, p.name),
-      serializable,
     };
     emissions.set(p, resolved);
     return resolved;
@@ -426,25 +417,25 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   lines.push(`var path = ${buildPathExpression(raw, pathParams, emissionOf)};`);
 
   const paramLines = (
-    build: (e: ParamEmission, p: OpenAPIV3.ParameterObject) => string[],
-    params: OpenAPIV3.ParameterObject[],
+    build: (e: ParamEmission, p: RawParameter) => string[],
+    params: RawParameter[],
   ): string[] => params.flatMap((p) => build(emissionOf(p), p));
 
   if (queryParams.length > 0) {
     lines.push('var query = new List<string>();');
-    const buildQuery = (e: ParamEmission) => buildQueryAppendLines(e.serializable, e.varName, methodName, e.nullable, e.wire);
+    const buildQuery = (e: ParamEmission, p: RawParameter) => buildQueryAppendLines(p, e.varName, methodName, e.nullable, e.wire);
     lines.push(...paramLines(buildQuery, requiredQueryParams), ...paramLines(buildQuery, optionalQueryParams));
     lines.push('path = BuildPath(path, query);');
   }
 
   lines.push(`using var request = new HttpRequestMessage(HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, BuildUri(path));`);
 
-  const buildHeader = (e: ParamEmission) => buildHeaderAppendLines(e.serializable, e.varName, e.nullable, e.wire);
+  const buildHeader = (e: ParamEmission, p: RawParameter) => buildHeaderAppendLines(p, e.varName, e.nullable, e.wire);
   lines.push(...paramLines(buildHeader, requiredHeaderParams), ...paramLines(buildHeader, optionalHeaderParams));
 
   if (cookieParams.length > 0) {
     lines.push('var cookieParts = new List<string>();');
-    const buildCookie = (e: ParamEmission) => buildCookiePartLines(e.serializable, e.varName, e.nullable, e.wire);
+    const buildCookie = (e: ParamEmission, p: RawParameter) => buildCookiePartLines(p, e.varName, e.nullable, e.wire);
     lines.push(...paramLines(buildCookie, requiredCookieParams), ...paramLines(buildCookie, optionalCookieParams));
     lines.push('if (cookieParts.Count > 0) request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", cookieParts));');
   }

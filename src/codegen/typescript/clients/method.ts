@@ -1,6 +1,6 @@
-import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {getNonNullTypes} from '../../../parser/resolver.js';
+import {isArraySchema} from '../../../parser/resolver.js';
+import type {RawParameter} from '../../operations.js';
 import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
@@ -46,9 +46,9 @@ const wireMapper = (date: ParamDateFormat | undefined): string =>
 const buildPathExpression = (
   path: string,
   operationName: string,
-  pathParams: OpenAPIV3.ParameterObject[],
-  argNames: Map<OpenAPIV3.ParameterObject, string>,
-  paramDates: Map<OpenAPIV3.ParameterObject, ParamDateFormat>,
+  pathParams: RawParameter[],
+  argNames: Map<RawParameter, string>,
+  paramDates: Map<RawParameter, ParamDateFormat>,
 ): string => {
   const pieces = path.split(/(\{[^}]+\})/).filter((piece) => piece !== '');
   const parts = pieces.map((piece) => {
@@ -61,10 +61,9 @@ const buildPathExpression = (
       );
     }
     const arg = argNames.get(param)!;
-    const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
     const date = paramDates.get(param);
     // OAS `simple` style: array items are comma-separated, each item encoded on its own.
-    return schema && getNonNullTypes(schema).includes('array')
+    return isArraySchema(param.resolvedSchema)
       ? `${arg}.map((v) => encodeURIComponent(${wireValue('v', date)})).join(',')`
       : `encodeURIComponent(${wireValue(arg, date)})`;
   });
@@ -96,7 +95,7 @@ export const generateMethod = (
   const argName = createArgNamer();
 
   // Positional args, keyed by the parameter object so the body below uses the same claimed name.
-  const positionalNames = new Map<OpenAPIV3.ParameterObject, string>();
+  const positionalNames = new Map<RawParameter, string>();
 
   for (const param of pathParams) {
     const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
@@ -145,15 +144,14 @@ export const generateMethod = (
 
   args.push(`requestOptions?: ${REQUEST_OPTIONS_TYPE}`);
 
-  const paramDates = op.dates?.params ?? new Map<OpenAPIV3.ParameterObject, ParamDateFormat>();
+  const paramDates = op.dates?.params ?? new Map<RawParameter, ParamDateFormat>();
   const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames, paramDates);
 
   // Serializes a required positional param; arrays join with comma (the only style OAS allows for headers/cookies).
-  const requiredParamValueExpr = (param: OpenAPIV3.ParameterObject): string => {
+  const requiredParamValueExpr = (param: RawParameter): string => {
     const varName = positionalNames.get(param)!;
-    const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
     const date = paramDates.get(param);
-    return (date ? date.array : schema?.type === 'array')
+    return (date ? date.array : isArraySchema(param.resolvedSchema))
       ? `${varName}.map(${wireMapper(date)}).join(',')`
       : wireValue(varName, date);
   };
@@ -164,17 +162,16 @@ export const generateMethod = (
 
   // Serializes an optional param accessed via an object property, for use where the caller has checked it is present.
   // Quoted keys: this is computed access, where a bare identifier would reference an undeclared variable.
-  const optionalParamValueExpr = (param: OpenAPIV3.ParameterObject, accessor: string): string => {
+  const optionalParamValueExpr = (param: RawParameter, accessor: string): string => {
     const key = quotedKey(param.name);
-    const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
     const date = paramDates.get(param);
     if (date) return presentDateValueExpr(accessor, key, date);
-    if (schema?.type === 'array') return `(${accessor}[${key}] as unknown[]).map(String).join(',')`;
+    if (isArraySchema(param.resolvedSchema)) return `(${accessor}[${key}] as unknown[]).map(String).join(',')`;
     return `String(${accessor}[${key}])`;
   };
 
   // An absent optional header adds no key, so the object stays a Record<string, string> under `strict`.
-  const optionalHeaderEntry = (param: OpenAPIV3.ParameterObject): string =>
+  const optionalHeaderEntry = (param: RawParameter): string =>
     `...(headerParams?.[${quotedKey(param.name)}] !== undefined ? { '${param.name}': ${optionalParamValueExpr(param, 'headerParams')} } : {})`;
 
   // Spec-declared headers come before per-request headers, so per-request overrides win.
@@ -188,10 +185,9 @@ export const generateMethod = (
     ...requiredCookieParams.map((p) => `\`${p.name}=\${encodeURIComponent(${requiredParamValueExpr(p)})}\``),
     ...optionalCookieParams.map((p) => {
       const key = quotedKey(p.name);
-      const schema = p.schema as OpenAPIV3.SchemaObject | undefined;
       const date = paramDates.get(p);
       const rawValueExpr =
-        schema?.type === 'array'
+        isArraySchema(p.resolvedSchema)
           ? `(cookieParams?.[${key}] as unknown[] | undefined)?.map(String).join(',')`
           : `cookieParams?.[${key}]`;
       const valueExpr = date ? presentDateValueExpr('cookieParams', key, date) : `String(${rawValueExpr})`;
@@ -201,7 +197,7 @@ export const generateMethod = (
 
   // Non-default query array styles and date params are serialized in the method, by overriding their keys in the
   // query object; the base only knows the OAS default (form + explode=true) and has no schema to tell a date by.
-  const queryOverride = (param: OpenAPIV3.ParameterObject): string | null => {
+  const queryOverride = (param: RawParameter): string | null => {
     const join = getQueryArrayJoin(param);
     const date = paramDates.get(param);
     if (join === null && !date) return null;

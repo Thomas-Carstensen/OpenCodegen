@@ -4,6 +4,7 @@ import {classifyGenerics, type GenericsClassification} from '../generics.js';
 import {assertUniqueMethodNames, groupOperationsByTag, resolveClientFileNames, walkOperations, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
+import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
 import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
 import {generateInlineObjectType} from './types.js';
 import {createCsharpContext, type CsharpGenerationContext} from './type-map.js';
@@ -73,6 +74,8 @@ const generateClientFile = (
   assertUniqueMethodNames(
     className,
     operations.map((op) => ({name: resolveCsharpMethodName(op), method: op.method, path: op.path})),
+    CSHARP_BASE_CLIENT_MEMBERS,
+    'BaseClient',
   );
   const methods = operations.map((op) => generateCsharpMethod(op, ctx));
   // Must run after the methods above — inline bodies are discovered while generating them.

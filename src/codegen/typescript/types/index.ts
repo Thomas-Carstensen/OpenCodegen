@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCodegenDefaults} from '../../../config/schema.js';
-import {isRef, extractRefName} from '../../../parser/resolver.js';
+import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, extractRefName} from '../../../parser/resolver.js';
 import {classifyGenerics} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {resolveDictionaryKeys, type DictionaryKeyEnum} from '../../dictionary-keys.js';
@@ -40,7 +40,7 @@ const generateGenericTemplate = (
   const description = schema.description;
   const jsDoc = formatJsDoc(description);
 
-  if (!schema.properties || Object.keys(schema.properties).length === 0) {
+  if (!hasFixedProperties(schema)) {
     return `${jsDoc}export interface ${name}<${typeParams}> {}`;
   }
 
@@ -147,16 +147,13 @@ export const generateInterface = (
     return `${jsDoc}export type ${name} = ${typeStr};`;
   }
 
-  const hasProperties = schemaObj.properties && Object.keys(schemaObj.properties).length > 0;
-  const hasAdditionalProps = schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false;
-
   // Pure dictionary — no fixed properties.
-  if (!hasProperties && hasAdditionalProps) {
+  if (isPureDictionary(schemaObj)) {
     const jsDoc = formatJsDoc(description);
     return `${jsDoc}export type ${name} = ${dictionaryTypeString(schemaObj, ctx, name)};`;
   }
 
-  if (!hasProperties) {
+  if (!hasFixedProperties(schemaObj)) {
     const jsDoc = formatJsDoc(description);
     return `${jsDoc}export interface ${name} {}`;
   }
@@ -169,7 +166,7 @@ export const generateInterface = (
     lines.push(`  ${prop};`);
   }
 
-  if (hasAdditionalProps) {
+  if (hasAdditionalProperties(schemaObj)) {
     const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
     if (valueType === 'unknown') {
       lines.push(`  [key: string]: unknown;`);

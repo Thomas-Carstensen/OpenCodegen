@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
-import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName, getNullableWrapperBranch} from '../../../parser/resolver.js';
+import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, resolveIfRef, getNonNullTypes, extractRefName, getNullableWrapperBranch, unwrapNullable} from '../../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue, enumKeyedRecordType} from './identifiers.js';
@@ -43,6 +43,29 @@ const resolveInstantiation = (
     return schemaToTypeString(binding.schema, ctx);
   });
   return `${template}<${parts.join(', ')}>`;
+};
+
+/**
+ * Checks a synthesized inline-enum name against `components.schemas` and the enums already synthesized, so two
+ * declarations never share a name (`Pet.status` against a schema `PetStatus` would emit two `export const PetStatus`).
+ * True when this exact location already registered the name, which is a re-resolution to skip; any other clash throws.
+ */
+const isSameInlineEnum = (enumName: string, location: string, ctx: GenerationContext): boolean => {
+  if (ctx.doc.components?.schemas?.[enumName] !== undefined) {
+    throw new Error(
+      `Inline enum at '${location}' would synthesize the type name '${enumName}', which collides with the existing ` +
+        `components.schemas entry '${enumName}'. Rename the conflicting property, or rename '${enumName}', ` +
+        `to avoid the collision. OpenCodegen will not silently disambiguate it.`,
+    );
+  }
+  const existing = ctx.inlineEnums.find((inline) => inline.name === enumName);
+  if (existing === undefined) return false;
+  if (existing.location === location) return true;
+  throw new Error(
+    `Inline enum at '${location}' would synthesize the type name '${enumName}', which collides with the enum ` +
+      `already synthesized from '${existing.location}'. Rename one of the conflicting properties. ` +
+      `OpenCodegen will not silently disambiguate it.`,
+  );
 };
 
 /** Converts an OpenAPI schema to a TypeScript type string — primitives, arrays, refs, inline objects, and inline generic bindings. */
@@ -118,8 +141,10 @@ export const schemaToTypeString = (
 
     if (parentName && propertyName) {
       const enumName = `${parentName}${toPascalCase(propertyName)}`;
+      const location = `${parentName}.${propertyName}`;
+      if (isSameInlineEnum(enumName, location, ctx)) return enumName;
       const varNames = readEnumVarNames(schemaObj, enumName, values.length);
-      ctx.inlineEnums.push({name: enumName, values, varNames});
+      ctx.inlineEnums.push({name: enumName, values, varNames, location});
       return enumName;
     }
 
@@ -188,14 +213,8 @@ export const schemaToTypeString = (
         return handleUnionType(schemaObj.oneOf, ctx);
       }
 
-      // No type specified but has properties — treat as object.
-      if (schemaObj.properties) {
-        const props = generatePropertiesInline(schemaObj, ctx, parentName);
-        return `{ ${props} }`;
-      }
-
-      // A dictionary declared with only `additionalProperties`, no `type: 'object'`.
-      if (schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false) {
+      // No `type: 'object'`, but properties and/or additionalProperties — an object, as when the type is declared.
+      if (schemaObj.properties !== undefined || hasAdditionalProperties(schemaObj)) {
         return handleObjectType(schemaObj, ctx, parentName, propertyName);
       }
 
@@ -274,19 +293,16 @@ export const handleObjectType = (
   parentName?: string,
   propertyName?: string,
 ): string => {
-  const hasProperties = schema.properties && Object.keys(schema.properties).length > 0;
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
-
   // Pure dictionary — no fixed properties.
-  if (!hasProperties && hasAdditionalProps) {
+  if (isPureDictionary(schema)) {
     const location = [parentName, propertyName].filter(Boolean).join('.') || '<inline schema>';
     return dictionaryTypeString(schema, ctx, location);
   }
 
-  if (hasProperties) {
+  if (hasFixedProperties(schema)) {
     const props = generatePropertiesInline(schema, ctx, parentName);
 
-    if (hasAdditionalProps) {
+    if (hasAdditionalProperties(schema)) {
       const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
       if (valueType === 'unknown') {
         return `{ ${props}; [key: string]: unknown }`;
@@ -320,7 +336,7 @@ export const generateProperty = (opts: PropertyOptions): string => {
   const {propName, propSchema, isRequired, ctx, parentName, overrideType, forceRequired} = opts;
 
   const resolved = resolveIfRef(ctx.doc, propSchema);
-  const nullable = checkNullable(resolved) || getNullableWrapperBranch(resolved) !== null;
+  const {nullable} = unwrapNullable(propSchema, ctx.doc);
 
   const baseName = ctx.config.propertyNameStyle === 'camelCase' ? toCamelCase(propName) : propName;
   const tsName = formatPropertyName(baseName);

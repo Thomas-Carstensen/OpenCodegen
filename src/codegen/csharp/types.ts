@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {isRef, resolveIfRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
+import {hasAdditionalProperties, isPureDictionary, isRef, resolveIfRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
 import {classifyGenerics, type GenericsClassification} from '../generics.js';
 import {escapeReservedKeyword, formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier} from './identifiers.js';
 import {readEnumVarNames} from '../schema-extensions.js';
@@ -271,18 +271,16 @@ const generateObjectType = (
   allOfBaseNames: Set<string>,
   polymorphism: PolymorphismClassification,
 ): string => {
-  const hasProperties = schema.properties && Object.keys(schema.properties).length > 0;
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
 
-  if (!hasProperties && hasAdditionalProps) {
+  if (isPureDictionary(schema)) {
     // Always `class`, never `record`, regardless of `objectStyle`: C# records may only
     // inherit from `object` or another record (CS8864), and `Dictionary<,>` is neither.
     return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : ${dictionaryType(schema, ctx, name)}`, []);
   }
 
   const props = generateProperties(schema, ctx, name, config);
-  if (hasAdditionalProps) {
+  if (hasAdditionalProperties(schema)) {
     console.warn(
       `Warning: '${name}' has fixed properties and additionalProperties. Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection (C# has no intersection types).`,
     );
@@ -307,10 +305,9 @@ export const generateInlineObjectType = (
   ctx: CsharpGenerationContext,
   config: FullCSharpConfig,
 ): string => {
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
   const props = generateProperties(schema, ctx, name, config);
 
-  if (hasAdditionalProps) {
+  if (hasAdditionalProperties(schema)) {
     console.warn(
       `Warning: synthesized inline type '${sanitizeIdentifier(name)}' has fixed properties and additionalProperties. ` +
         `Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection.`,
@@ -447,8 +444,7 @@ export const generateCsharpTypes = (
     const isObjectShaped =
       schema.type === 'object' ||
       (schema.type === undefined &&
-        (schema.properties !== undefined ||
-          (schema.additionalProperties !== undefined && schema.additionalProperties !== false)));
+        (schema.properties !== undefined || hasAdditionalProperties(schema)));
 
     if (isObjectShaped) {
       declarations.push(generateObjectType(name, schema, ctx, fullConfig, allOfBaseNames, polymorphism));

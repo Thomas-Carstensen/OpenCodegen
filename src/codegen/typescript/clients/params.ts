@@ -1,5 +1,5 @@
-import {getNonNullTypes} from '../../../parser/resolver.js';
-import type {OpenAPIV3} from 'openapi-types';
+import {isArraySchema} from '../../../parser/resolver.js';
+import type {RawParameter} from '../../operations.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {formatPropertyName} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
@@ -7,7 +7,7 @@ import {getTypeFromSchema} from './type-resolution.js';
 
 /** Generates the query-parameters object type for a method. */
 export const generateParamsType = (
-  params: OpenAPIV3.ParameterObject[],
+  params: RawParameter[],
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
@@ -30,10 +30,9 @@ export const generateParamsType = (
  * The join separator for a non-default query array style; null for the OAS default (form + explode=true, no pre-serialization needed).
  * Throws at codegen time for unsupported styles.
  */
-export const getQueryArrayJoin = (param: OpenAPIV3.ParameterObject): string | null => {
-  const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
-  // getNonNullTypes, not `schema.type === 'array'` — OAS 3.1 writes a nullable array as `type: ['array', 'null']`.
-  if (!schema || !getNonNullTypes(schema).includes('array')) return null;
+export const getQueryArrayJoin = (param: RawParameter): string | null => {
+  // The resolved schema, so a `$ref` to a named array schema is read as the array it is.
+  if (!isArraySchema(param.resolvedSchema)) return null;
 
   const style = (param as unknown as {style?: string}).style ?? 'form';
   const explode = (param as unknown as {explode?: boolean}).explode ?? true;

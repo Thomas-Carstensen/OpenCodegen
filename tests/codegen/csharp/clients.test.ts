@@ -7,6 +7,7 @@ import {generateCsharpClients} from '../../../src/codegen/csharp/clients.js';
 import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
 import {generateCsharpBase} from '../../../src/codegen/csharp/base.js';
 import {resolveContentType} from '../../../src/codegen/csharp/content-types.js';
+import type {RawParameter} from '../../../src/codegen/operations.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
 import {createCsharpContext} from '../../../src/codegen/csharp/type-map.js';
 import {walkOperations, type RawOperation} from '../../../src/codegen/operations.js';
@@ -94,8 +95,9 @@ describe('content-types: resolveContentType', () => {
 });
 
 describe('params: getQueryArrayJoin', () => {
-  const arrayParam = (style?: string, explode?: boolean): OpenAPIV3.ParameterObject =>
-    ({name: 'ids', in: 'query', schema: {type: 'array', items: {type: 'string'}}, style, explode}) as OpenAPIV3.ParameterObject;
+  const arraySchema: OpenAPIV3.SchemaObject = {type: 'array', items: {type: 'string'}};
+  const arrayParam = (style?: string, explode?: boolean): RawParameter =>
+    ({name: 'ids', in: 'query', schema: arraySchema, resolvedSchema: arraySchema, style, explode}) as RawParameter;
 
   test('default (form + explode:true) needs no pre-join', () => {
     expect(getQueryArrayJoin(arrayParam(), 'op')).toBeNull();
@@ -118,18 +120,14 @@ describe('params: getQueryArrayJoin', () => {
   });
 
   test('a non-array parameter never needs a join', () => {
-    const scalar = {name: 'q', in: 'query', schema: {type: 'string'}} as OpenAPIV3.ParameterObject;
+    const scalar: RawParameter = {name: 'q', in: 'query', schema: {type: 'string'}, resolvedSchema: {type: 'string'}};
     expect(getQueryArrayJoin(scalar, 'op')).toBeNull();
   });
 
   test('an OAS 3.1 type-array-form schema ("type: [\'array\', \'null\']") is recognized as an array', () => {
     // Regression: a bare `schema.type === 'array'` check missed this form.
-    const param = {
-      name: 'ids',
-      in: 'query',
-      style: 'pipeDelimited',
-      schema: {type: ['array', 'null'], items: {type: 'string'}},
-    } as OpenAPIV3.ParameterObject;
+    const schema = {type: ['array', 'null'], items: {type: 'string'}} as unknown as OpenAPIV3.SchemaObject;
+    const param: RawParameter = {name: 'ids', in: 'query', style: 'pipeDelimited', schema, resolvedSchema: schema};
     expect(getQueryArrayJoin(param, 'op')).toBe('|');
   });
 });
@@ -1009,7 +1007,7 @@ describe('content-type classification', () => {
         '/x': {
           post: {
             tags: ['t'],
-            operationId: 'send',
+            operationId: 'transmit',
             requestBody: {required: true, content},
             responses: {'200': {description: 'OK', content}},
           },
@@ -1041,7 +1039,7 @@ describe('content-type classification', () => {
         '/x': {
           post: {
             tags: ['t'],
-            operationId: 'send',
+            operationId: 'transmit',
             requestBody: {
               required: true,
               content: {

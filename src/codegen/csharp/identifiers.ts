@@ -5,32 +5,14 @@
  * properties/types/enum members are always PascalCase.
  */
 
-/**
- * C# reserved keywords (case-sensitive, all lowercase) requiring a leading `@` escape.
- * Contextual keywords (`var`, `async`, `partial`, ...) are excluded — they remain legal
- * identifiers in C#.
- */
-const RESERVED_KEYWORDS = new Set([
-  'abstract', 'as', 'base', 'bool', 'break', 'byte', 'case', 'catch', 'char', 'checked',
-  'class', 'const', 'continue', 'decimal', 'default', 'delegate', 'do', 'double', 'else',
-  'enum', 'event', 'explicit', 'extern', 'false', 'finally', 'fixed', 'float', 'for',
-  'foreach', 'goto', 'if', 'implicit', 'in', 'int', 'interface', 'internal', 'is', 'lock',
-  'long', 'namespace', 'new', 'null', 'object', 'operator', 'out', 'override', 'params',
-  'private', 'protected', 'public', 'readonly', 'ref', 'return', 'sbyte', 'sealed',
-  'short', 'sizeof', 'stackalloc', 'static', 'string', 'struct', 'switch', 'this', 'throw',
-  'true', 'try', 'typeof', 'uint', 'ulong', 'unchecked', 'unsafe', 'ushort', 'using',
-  'virtual', 'void', 'volatile', 'while',
-]);
+import {RESERVED_CSHARP_KEYWORDS} from '../../config/csharp-namespace.js';
 
 /**
  * Escape a raw identifier with a leading `@` if it exactly matches a C# reserved
  * keyword. Used on identifiers emitted verbatim (generic type parameter names taken
  * directly from `$dynamicAnchor`) rather than run through `toPascalCase`.
  */
-export const escapeReservedKeyword = (name: string): string => (RESERVED_KEYWORDS.has(name) ? `@${name}` : name);
-
-/** Whether a raw name is a C# reserved keyword, which cannot be used unescaped as an identifier. */
-export const isReservedKeyword = (name: string): boolean => RESERVED_KEYWORDS.has(name);
+export const escapeReservedKeyword = (name: string): string => (RESERVED_CSHARP_KEYWORDS.has(name) ? `@${name}` : name);
 
 /**
  * Convert an arbitrary OpenAPI wire name (snake_case, kebab-case, space-separated,

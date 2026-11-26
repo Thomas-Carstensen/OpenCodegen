@@ -1,11 +1,14 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {
+  hasAdditionalProperties,
+  hasFixedProperties,
+  isPureDictionary,
   isRef,
   resolveIfRef,
-  isNullable as checkNullable,
   getNonNullTypes,
   extractRefName,
-  getNullableWrapperBranch,
+  unwrapNullable,
+  type NullableUnwrap,
 } from '../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
@@ -79,34 +82,14 @@ const inlineEnumName = (parentName: string, propertyName: string): string => `${
 const describeLocation = (parentName?: string, propertyName?: string): string =>
   parentName && propertyName ? `${parentName}.${propertyName}` : parentName ?? propertyName ?? '<unnamed schema>';
 
-/** Result of nullability resolution: whether the schema is nullable, and the effective
- *  schema to resolve a type from (the unwrapped non-null branch, never the wrapper). */
-export interface NullableResolution {
-  nullable: boolean;
-  effective: SchemaOrRef;
-}
-
 /**
- * Resolve nullability for a schema, unwrapping the ASP.NET nullable-wrapper shape
- * (`oneOf`/`anyOf`: `[{type: "null"}, {$ref: X}]`) into `{nullable: true, effective: X}`
- * rather than treating it as a union. Also handles plain OAS 3.0 `nullable: true` and
- * OAS 3.1 `type` array forms via `resolver.ts`'s `isNullable`. More than one non-null
- * branch remaining is a true union, left for `schemaToCsharpType` to reject.
+ * Resolve nullability for a schema through the shared `unwrapNullable`: the ASP.NET nullable-wrapper shape
+ * (`oneOf`/`anyOf`: `[{type: "null"}, {$ref: X}]`) becomes `{nullable: true, effective: X}` rather than a union,
+ * and so does a `$ref` to a named wrapper. More than one non-null branch remaining is a true union, left for
+ * `schemaToCsharpType` to reject.
  */
-export const resolveCsharpNullability = (
-  schema: SchemaOrRef,
-  ctx: CsharpGenerationContext,
-): NullableResolution => {
-  const resolved = resolveIfRef(ctx.doc, schema);
-  if (checkNullable(resolved)) {
-    return {nullable: true, effective: schema};
-  }
-
-  const wrapped = getNullableWrapperBranch(schema);
-  if (wrapped) return {nullable: true, effective: wrapped};
-
-  return {nullable: false, effective: schema};
-};
+export const resolveCsharpNullability = (schema: SchemaOrRef, ctx: CsharpGenerationContext): NullableUnwrap =>
+  unwrapNullable(schema, ctx.doc);
 
 /**
  * Resolve a schema to its C# type string, unwrapping nullability first and appending
@@ -228,8 +211,7 @@ const undiscriminatedUnionError = (location: string): Error =>
  * type directly at every reference site instead.
  */
 export const isPrimitiveAliasSchema = (schema: OpenAPIV3.SchemaObject): boolean => {
-  if (schema.properties && Object.keys(schema.properties).length > 0) return false;
-  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return false;
+  if (hasFixedProperties(schema) || hasAdditionalProperties(schema)) return false;
   if (schema.allOf || schema.oneOf || schema.anyOf) return false;
   if (schema.enum && Array.isArray(schema.enum)) return false;
 
@@ -332,7 +314,7 @@ export const schemaToCsharpType = (
 
     // Safe to collapse: the generated BaseClient uses JsonSerializerDefaults.Web, whose
     // AllowReadingFromString is the same setting that made ASP.NET emit the pair.
-    const numericType = numericStringPairType(schemaObj as {type?: unknown; format?: unknown; pattern?: unknown});
+    const numericType = numericStringPairType(schemaObj);
     if (numericType) {
       const collapsed = {...schemaObj, type: numericType} as unknown as OpenAPIV3.SchemaObject;
       return schemaToCsharpType(collapsed, ctx, parentName, propertyName);
@@ -342,7 +324,7 @@ export const schemaToCsharpType = (
       `Schema '${location}' declares a multi-type array (type: [${nonNullTypes.join(', ')}]). ` +
         `C# has no union types, so a schema that can be more than one type at once cannot be generated. ` +
         `If this is ASP.NET's quoted-number shape, it needs a numeric 'format' (int32/int64/double/float/decimal) ` +
-        `or a 'pattern' for OpenCodegen to recognize it as such; otherwise narrow the schema to a single type.`,
+        `for OpenCodegen to recognize it as such; otherwise narrow the schema to a single type.`,
     );
   }
 
@@ -416,7 +398,7 @@ export const schemaToCsharpType = (
 
     default: {
       // No `type`, but has properties — treat as an object shape.
-      if (schemaObj.properties) {
+      if (schemaObj.properties !== undefined) {
         return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
       }
 
@@ -434,7 +416,7 @@ export const schemaToCsharpType = (
       }
 
       // additionalProperties without an explicit `type: 'object'` wrapper.
-      if (schemaObj.additionalProperties !== undefined && schemaObj.additionalProperties !== false) {
+      if (hasAdditionalProperties(schemaObj)) {
         return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
       }
 
@@ -530,10 +512,7 @@ const handleObjectType = (
   parentName?: string,
   propertyName?: string,
 ): string => {
-  const hasProperties = schema.properties && Object.keys(schema.properties).length > 0;
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
-
-  if (hasProperties) {
+  if (hasFixedProperties(schema)) {
     if (!parentName || !propertyName) {
       throw new Error(
         `Inline object schema with properties at '${location}' has no naming context (no enclosing schema/operation ` +
@@ -544,7 +523,7 @@ const handleObjectType = (
     return registerInlineObjectType(schema, ctx, location, parentName, propertyName);
   }
 
-  if (hasAdditionalProps) {
+  if (isPureDictionary(schema)) {
     return dictionaryType(schema, ctx, location);
   }
 
@@ -580,7 +559,7 @@ export const isValueTypeWire = (wire: WireValue): boolean =>
 const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   const types = getNonNullTypes(schema);
   const type =
-    types.length === 1 ? types[0] : numericStringPairType(schema as {type?: unknown; format?: unknown; pattern?: unknown});
+    types.length === 1 ? types[0] : numericStringPairType(schema);
   if (type === 'string') {
     if (schema.format === 'date-time') return 'date-time';
     if (schema.format === 'date') return 'date';

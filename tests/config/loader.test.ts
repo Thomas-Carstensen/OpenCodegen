@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import {loadConfig, validateConfig} from '../../src/config/loader.js';
+import {TS_CODEGEN_CHOICES} from '../../src/config/schema.js';
 
 describe('validateConfig', () => {
   const check = (config: object) => () => validateConfig(config, 'cfg.ts');
@@ -21,6 +22,35 @@ describe('validateConfig', () => {
 
   test.each(['', 'A..B', '1Abc', 'My-Api', 'Foo.class', 'Foo.'])('rejects namespace %p', (namespace) => {
     expect(check({...base, language: 'csharp', codegen: {namespace}})).toThrow('not a legal dotted C# identifier');
+  });
+
+  test.each([
+    ['enumType', 'enums'],
+    ['dateType', 'Datetime'],
+    ['propertyNameStyle', 'snake'],
+    ['nullableType', 'optional'],
+    ['int64Type', 'long'],
+    ['clientSuffix', 'Service'],
+    ['methodNameStyle', 'path'],
+  ])('rejects a typo in the TypeScript option %s, naming it and the legal values', (option, value) => {
+    expect(check({...base, codegen: {[option]: value}})).toThrow(`unknown \`codegen.${option}\` "${value}"`);
+  });
+
+  test.each([
+    ['objectStyle', 'struct'],
+    ['setterStyle', 'private'],
+    ['clientSuffix', 'Service'],
+  ])('rejects a typo in the C# option %s', (option, value) => {
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', [option]: value}})).toThrow(
+      `unknown \`codegen.${option}\` "${value}"`,
+    );
+  });
+
+  test('lists the legal values in the error, and accepts every legal one and an omitted option', () => {
+    expect(check({...base, codegen: {enumType: 'enums'}})).toThrow("'constObject', 'union', 'enum'");
+    for (const enumType of TS_CODEGEN_CHOICES.enumType) {
+      expect(() => validateConfig({...base, codegen: {enumType}}, 'c')).not.toThrow();
+    }
   });
 
   test('accepts a dotted namespace and an omitted language', () => {

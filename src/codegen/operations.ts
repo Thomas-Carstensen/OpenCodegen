@@ -12,6 +12,15 @@ export const isErrorCode = (code: string): boolean =>
   code.startsWith('4') || code.startsWith('5') || code === 'default';
 
 /**
+ * A parameter as declared, plus its `schema` with a `$ref` looked through. The original `schema` stays because a
+ * named type is emitted from the reference (`PetStatus`), while what the parameter is (an array, a date, a
+ * `pipeDelimited` list) can only be read from the resolved one.
+ */
+export interface RawParameter extends OpenAPIV3.ParameterObject {
+  resolvedSchema?: OpenAPIV3.SchemaObject;
+}
+
+/**
  * Raw, language-neutral per-operation data for a language generator to derive its own method signature, naming, and body from.
  * Deliberately does NOT resolve an `operationId` fallback name — the fallback's casing is language-specific (TS camelCases, C# PascalCases + `Async`),
  * so baking a cased name in here would make this module not-neutral. `lastPathSegment`/`templateFallbackName` let each language compose its own.
@@ -22,7 +31,7 @@ export interface RawOperation {
   /** Exactly as declared in the spec; `undefined` when absent (fallback is the caller's job). */
   operationId?: string;
   tags: string[];
-  parameters: OpenAPIV3.ParameterObject[];
+  parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
   responses?: OpenAPIV3.ResponsesObject;
   summary?: string;
@@ -77,7 +86,12 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
           mergedParams.set(paramKey(resolved), resolved);
         }
       }
-      const opParams = [...mergedParams.values()];
+      const opParams = [...mergedParams.values()].map(
+        (param): RawParameter => ({
+          ...param,
+          resolvedSchema: param.schema ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, param.schema) : undefined,
+        }),
+      );
 
       const requestBody = operation.requestBody
         ? resolveIfRef<OpenAPIV3.RequestBodyObject>(doc, operation.requestBody)
@@ -148,14 +162,27 @@ export interface NamedOperation {
 }
 
 /**
- * Throws when two operations in one client class resolve to the same method name — which
- * would otherwise emit a duplicate method the consumer's compiler rejects. The usual cause is
- * the no-`operationId` fallback: `GET /pets` and `POST /pets` both fall back to the last path
- * segment. Shared by both generators since the fallback rule is, even though the casing differs.
+ * Throws when two operations in one client class resolve to the same method name, or to the name of a member the
+ * generated base class declares (`baseMembers`), which would otherwise emit a method the consumer's compiler rejects
+ * or one that silently hides the base's. The usual cause is the no-`operationId` fallback: `GET /pets` and `POST /pets`
+ * both fall back to the last path segment, and `POST /messages/send` falls back to a name the base already uses.
+ * Shared by both generators since the fallback rule is, even though the casing differs.
  */
-export const assertUniqueMethodNames = (clientName: string, operations: NamedOperation[]): void => {
+export const assertUniqueMethodNames = (
+  clientName: string,
+  operations: NamedOperation[],
+  baseMembers: ReadonlySet<string>,
+  baseClassName: string,
+): void => {
   const seen = new Map<string, NamedOperation>();
   for (const op of operations) {
+    if (baseMembers.has(op.name)) {
+      throw new Error(
+        `Client '${clientName}': operation '${op.method.toUpperCase()} ${op.path}' resolves to the method name ` +
+          `'${op.name}', which is a member of the generated base class '${baseClassName}'. ` +
+          `Add an operationId to it in the OpenAPI spec so it gets a different name.`,
+      );
+    }
     const first = seen.get(op.name);
     if (first) {
       throw new Error(

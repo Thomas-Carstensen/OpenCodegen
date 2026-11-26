@@ -2,9 +2,8 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
 import type {GenericsClassification} from '../../generics.js';
+import {formatPropertyName} from '../types.js';
 import {getTypeFromSchema} from './type-resolution.js';
-
-const CONTENT_TYPE_MULTIPART = 'multipart/form-data';
 
 /** A multipart body as an inline object type, with each field's own type string so imports are collected from data, not from parsing `type`. */
 export interface MultipartBodyType {
@@ -15,26 +14,17 @@ export interface MultipartBodyType {
 const UNSTRUCTURED_BODY: MultipartBodyType = {type: '{ [key: string]: unknown }', fieldTypes: []};
 
 /**
- * Parses a multipart/form-data schema into an inline TypeScript object type; null if there's no multipart content.
+ * Parses the media type of a multipart/form-data body into an inline TypeScript object type.
  * Throws a codegen-time error if any property resolves to a nested object (FormData can't represent it).
  * Every schema-level $ref goes through `resolveIfRef`, so an unresolvable one surfaces `resolveRef`'s own error rather than degrading to `unknown`.
  */
 export const getMultipartBodyType = (
-  requestBody: OpenAPIV3.RequestBodyObject | undefined,
+  multipartContent: OpenAPIV3.MediaTypeObject,
   operationId: string,
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
-): MultipartBodyType | null => {
-  if (!requestBody) return null;
-
-  const content = requestBody.content;
-
-  if (!content) return null;
-
-  const multipartContent = content[CONTENT_TYPE_MULTIPART];
-  if (!multipartContent) return null;
-
+): MultipartBodyType => {
   const schema = multipartContent.schema;
   if (!schema) return UNSTRUCTURED_BODY;
 
@@ -91,7 +81,7 @@ export const getMultipartBodyType = (
     }
 
     const opt = required.has(propName) ? '' : '?';
-    propParts.push(`${propName}${opt}: ${tsType}`);
+    propParts.push(`${formatPropertyName(propName)}${opt}: ${tsType}`);
     fieldTypes.push(tsType);
   }
 

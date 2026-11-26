@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {getNonNullTypes, isRef} from '../parser/resolver.js';
+import {getNonNullTypes, hasAdditionalProperties, hasFixedProperties, isRef} from '../parser/resolver.js';
 import {readDictionaryKeyEnum, readEnumVarNames} from './schema-extensions.js';
 
 /** An integer enum used as a dictionary key: its component name and the member names the keys are written as. */
@@ -56,10 +56,10 @@ const resolveDictionary = (
   if (isAllOfMember) {
     throw fail('x-dictionary-key is not supported on an allOf member. Put it on the dictionary schema itself.');
   }
-  if (schema.additionalProperties === undefined || schema.additionalProperties === false) {
+  if (!hasAdditionalProperties(schema)) {
     throw fail('carries x-dictionary-key but is not a dictionary (it needs additionalProperties).');
   }
-  if (isObjectNode(schema.properties) && Object.keys(schema.properties).length > 0) {
+  if (hasFixedProperties(schema)) {
     throw fail('carries x-dictionary-key but also declares fixed properties. Only a pure dictionary can have enum keys.');
   }
 
