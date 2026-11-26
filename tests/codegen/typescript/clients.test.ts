@@ -2164,6 +2164,132 @@ describe('date-typed parameters', () => {
   });
 });
 
+describe('date layouts passed to request()', () => {
+  const dateConfig: CodegenConfig = {...defaultConfig, dateType: 'Date'};
+  const schemas: Record<string, OpenAPIV3.SchemaObject> = {
+    Event: {type: 'object', properties: {at: {type: 'string', format: 'date-time'}, day: {type: 'string', format: 'date'}}},
+    Stamp: {type: 'object', properties: {at: {type: 'string', format: 'date-time'}}},
+    Plain: {type: 'object', properties: {name: {type: 'string'}}},
+    Problem: {type: 'object', properties: {occurredAt: {type: 'string', format: 'date-time'}}},
+  };
+  const ref = (name: string) => ({$ref: `#/components/schemas/${name}`});
+  const json = (schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject) => ({
+    description: 'x',
+    content: {'application/json': {schema}},
+  });
+  const clientFor = (operation: OpenAPIV3.OperationObject, config = dateConfig): string =>
+    generateClients(createDoc({'/x': {post: {tags: ['X'], operationId: 'op', ...operation}}}, schemas), config).get('x-client.ts')!;
+
+  test('passes the success layout by schema name, and nothing when the response reaches no date', () => {
+    expect(clientFor({responses: {'200': json(ref('Event'))}})).toContain('responseLayout: {"kind":"ref","name":"Event"}');
+    expect(clientFor({responses: {'200': json(ref('Plain'))}})).not.toContain('Layout:');
+  });
+
+  test('an inline operation schema gets an inline layout', () => {
+    const content = clientFor({responses: {'200': json({type: 'array', items: ref('Event')})}});
+
+    expect(content).toContain('responseLayout: {"kind":"array","items":{"kind":"ref","name":"Event"}}');
+  });
+
+  test('passes a body layout only when the body reaches a date position', () => {
+    const withDate = clientFor({requestBody: {content: {'application/json': {schema: ref('Event')}}}, responses: {'204': {description: 'x'}}});
+    const dateTimeOnly = clientFor({requestBody: {content: {'application/json': {schema: ref('Stamp')}}}, responses: {'204': {description: 'x'}}});
+
+    expect(withDate).toContain('bodyLayout: {"kind":"ref","name":"Event"}');
+    expect(dateTimeOnly).not.toContain('bodyLayout');
+  });
+
+  test('passes a multipart body layout for its date fields', () => {
+    const content = clientFor({
+      requestBody: {
+        content: {'multipart/form-data': {schema: {type: 'object', properties: {day: {type: 'string', format: 'date'}}}}},
+      },
+      responses: {'204': {description: 'x'}},
+    });
+
+    expect(content).toContain('bodyLayout: {"kind":"object","properties":{"day":"date"}}');
+  });
+
+  test('passes an error layout when every error response shares one schema', () => {
+    const content = clientFor({responses: {'200': json(ref('Plain')), '400': json(ref('Problem')), default: json(ref('Problem'))}});
+
+    expect(content).toContain('errorLayout: {"kind":"ref","name":"Problem"}');
+  });
+
+  test('mixed error schemas with a date warn, naming the operation, and pass no error layout', () => {
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message: string) => warnings.push(message);
+    try {
+      const content = clientFor({responses: {'400': json(ref('Plain')), '500': json(ref('Problem'))}});
+
+      expect(content).not.toContain('errorLayout');
+      expect(warnings).toEqual([expect.stringContaining('op declares several error response schemas')]);
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  test('dateType string passes no layouts', () => {
+    const content = clientFor({responses: {'200': json(ref('Event'))}}, defaultConfig);
+
+    expect(content).not.toContain('Layout');
+  });
+});
+
+describe('date parameter formatting', () => {
+  const dateTime = {type: 'string', format: 'date-time'} as const;
+  const date = {type: 'string', format: 'date'} as const;
+  const doc = createDoc({
+    '/days/{day}': {
+      get: {
+        tags: ['Days'],
+        operationId: 'list',
+        parameters: [
+          {name: 'day', in: 'path', required: true, schema: date},
+          {name: 'X-Since', in: 'header', required: true, schema: dateTime},
+          {name: 'seen', in: 'cookie', required: true, schema: {type: 'array', items: date}},
+          {name: 'from', in: 'query', schema: dateTime},
+          {name: 'days', in: 'query', schema: {type: 'array', items: date}},
+          {name: 'stamps', in: 'query', style: 'pipeDelimited', schema: {type: 'array', items: dateTime}},
+          {name: 'X-Until', in: 'header', schema: date},
+          {name: 'last', in: 'cookie', schema: dateTime},
+        ],
+        responses: {'204': {description: 'x'}},
+      },
+    },
+  });
+  const content = generateClients(doc, {...defaultConfig, dateType: 'Date'}).get('days-client.ts')!;
+
+  test('imports the formatter from the base', () => {
+    expect(content).toContain("import { BaseClient, formatDateParam } from './base.js';");
+  });
+
+  test('formats path, required header and required cookie params, array items one by one', () => {
+    expect(content).toContain(`encodeURIComponent(formatDateParam(day, 'date'))`);
+    expect(content).toContain(`'X-Since': formatDateParam(xSince, 'date-time')`);
+    expect(content).toContain(`encodeURIComponent(seen.map((v) => formatDateParam(v, 'date')).join(','))`);
+  });
+
+  test('overrides the date keys in the query object, before the explode or join logic', () => {
+    expect(content).toContain(`...(params?.["from"] !== undefined ? { ["from"]: formatDateParam(params["from"], 'date-time') } : {})`);
+    expect(content).toContain(`...(params?.["days"] !== undefined ? { ["days"]: params["days"].map((v) => formatDateParam(v, 'date')) } : {})`);
+    expect(content).toContain(`{ ["stamps"]: params["stamps"].map((v) => formatDateParam(v, 'date-time')).join("|") }`);
+  });
+
+  test('formats optional params inside the grouped header and cookie objects', () => {
+    expect(content).toContain(`headerParams?.["X-Until"] !== undefined ? formatDateParam(headerParams["X-Until"], 'date') : undefined`);
+    expect(content).toContain(`encodeURIComponent(formatDateParam(cookieParams["last"], 'date-time'))`);
+  });
+
+  test('dateType string leaves date params to String()', () => {
+    const plain = generateClients(doc, defaultConfig).get('days-client.ts')!;
+
+    expect(plain).not.toContain('formatDateParam');
+    expect(plain).toContain('encodeURIComponent(String(day))');
+  });
+});
+
 describe('client file names', () => {
   const fileNameFor = (tag: string): string[] => {
     const doc = createDoc({'/x': {get: {tags: [tag], responses: {'204': {description: 'OK'}}}}});

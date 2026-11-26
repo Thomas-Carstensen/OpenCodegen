@@ -26,6 +26,7 @@
     "/pets/{id}": {
       "get": {
         "operationId": "getPet",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
         "responses": {
           "200": {
             "description": "A pet"

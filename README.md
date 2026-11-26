@@ -184,13 +184,36 @@ const pet = await client.updatePet(
 );
 ```
 
+## Dates
+
+With `dateType: 'string'` (the default) dates stay ISO strings in both directions and the generated client contains no date handling.
+
+With `dateType: 'Date'` or `'dayjs'` the client converts dates for you, exactly where the schema says a value is a date:
+
+- **Responses.** Every field declared `format: date-time` or `format: date` arrives as a `Date` (or `Dayjs`), including through `$ref`s, arrays, dictionaries, `allOf`, discriminated unions and generic types such as `PagedResult<AuditEntry>`. A plain string field stays a string even when its content looks like a date, and `null` stays `null`. An error body is converted too when all of the operation's error responses share one schema.
+- **Request bodies.** `date-time` values are written by their own `toJSON` as ISO timestamps. `date` values are written as `YYYY-MM-DD`. The client converts a copy, so the object you pass in is never modified.
+- **Parameters.** Date values in the path, query, headers and cookies are sent as ISO strings (`toISOString()` for `date-time`, `YYYY-MM-DD` for `date`), including inside the optional parameter objects and in arrays.
+
+A `date` is a calendar day in your local time zone. `"2026-11-26"` is read as local midnight of the 26th, and written back from the local year, month and day, so it shows the same day on every machine and round-trips unchanged. A `date-time` is an instant and is read with `new Date(value)` or `dayjs(value)`.
+
+The schemas' date positions are written to a generated `dates.ts` next to `base.ts`. Generation stops with an error naming the schema when a date sits somewhere the client cannot convert it reliably, such as a `prefixItems` tuple or a `oneOf` without a discriminator. Add a discriminator, or use `dateType: 'string'` for such a spec.
+
+The `reviver` and `replacer` options on `ApiConfig` stay available for your own transformations. They work on wire values: the reviver runs while the response is parsed, before dates are converted, and the replacer runs while the body is serialized, after dates have become strings.
+
+```ts
+const client = new EventsClient({
+  baseUrl: 'https://api.example.com',
+  reviver: (key, value) => (key === 'amount' && typeof value === 'string' ? Number(value) : value),
+});
+```
+
 ## Config options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `source` | `string` | required | Path or URL to OpenAPI spec (JSON or YAML) |
 | `target` | `string` | required | Output directory |
-| `codegen.dateType` | `'string' \| 'Date' \| 'dayjs'` | `'string'` | How to type `format: date`/`date-time` |
+| `codegen.dateType` | `'string' \| 'Date' \| 'dayjs'` | `'string'` | How to type and convert `format: date`/`date-time` (see [Dates](#dates)) |
 | `codegen.enumType` | `'constObject' \| 'union' \| 'enum'` | `'constObject'` | How to generate enums |
 | `codegen.propertyNameStyle` | `'original' \| 'camelCase'` | `'original'` | Property naming |
 | `codegen.nullableType` | `'null' \| 'undefined'` | `'null'` | How to represent nullable fields |
@@ -204,7 +227,7 @@ const pet = await client.updatePet(
 - Multipart / `FormData` uploads, binary (`Blob`) responses
 - Async dynamic headers (e.g. token refresh), per-request header overrides, `AbortSignal` cancellation
 - Typed error responses (`ApiErrorBody`) and `ApiError` class
-- Optional `dayjs` date handling with auto-generated reviver/replacer
+- Optional schema-aware `Date` or `dayjs` conversion of response, request and parameter dates (see [Dates](#dates))
 - JSDoc comments from OpenAPI descriptions, including `@deprecated`
 
 ## Working with .NET specs

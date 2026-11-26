@@ -6,6 +6,7 @@ import {applyCodegenDefaults, type OpenCodegenConfig, type TypeScriptConfig} fro
 import {generateBase} from './typescript/base.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
 import {generateTypes} from './typescript/types.js';
+import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {classifyGenerics} from './generics.js';
 import {generateCsharpCode} from './csharp/index.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
@@ -30,7 +31,7 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   return generateTypeScriptCode(normalized, config);
 };
 
-/** Generates types.ts, base.ts, and one <tag>-client.ts per tag. */
+/** Generates types.ts, dates.ts when a schema reaches a date object, base.ts, and one <tag>-client.ts per tag. */
 const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfig): GeneratedFiles => {
   const files: GeneratedFiles = new Map();
   const fullConfig = applyCodegenDefaults(config.codegen);
@@ -43,12 +44,19 @@ const generateTypeScriptCode = (doc: OpenAPIV3.Document, config: TypeScriptConfi
   const typesContent = generateTypes(doc, fullConfig, classification);
   files.set('types.ts', typesContent);
 
+  // With dateType 'string' dates stay strings, so nothing is analysed and nothing can throw.
+  const dateAnalysis = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, classification);
+  const hasDateLayouts = dateAnalysis !== undefined && dateAnalysis.layouts.size > 0;
+  if (hasDateLayouts) {
+    files.set('dates.ts', renderDateLayoutsFile(dateAnalysis.layouts));
+  }
+
   const errorTypes = collectErrorTypes(doc, fullConfig, classification);
 
-  const baseContent = generateBase({config: fullConfig, errorTypes});
+  const baseContent = generateBase({config: fullConfig, errorTypes, hasDateLayouts});
   files.set('base.ts', baseContent);
 
-  const clientFiles = generateClients(doc, fullConfig, classification);
+  const clientFiles = generateClients(doc, fullConfig, classification, dateAnalysis);
   for (const [fileName, content] of clientFiles) {
     files.set(fileName, content);
   }

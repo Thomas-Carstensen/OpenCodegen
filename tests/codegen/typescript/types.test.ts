@@ -1003,7 +1003,7 @@ describe('discriminator', () => {
     expect(result).toContain('export type Pet = Cat | Dog');
   });
 
-  test('uses schema name as default discriminator value when no mapping', () => {
+  test('uses the exact schema name as default discriminator value when no mapping', () => {
     const doc = createDoc({
       Animal: {
         oneOf: [
@@ -1024,7 +1024,27 @@ describe('discriminator', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    expect(result).toContain("type: 'cat'");
+    expect(result).toContain("type: 'Cat'");
+    expect(result).not.toContain("type: 'cat'");
+  });
+
+  test('an unmapped variant keeps its exact name next to mapped ones', () => {
+    const doc = createDoc({
+      Animal: {
+        oneOf: [
+          {$ref: '#/components/schemas/Cat'} as OpenAPIV3.ReferenceObject,
+          {$ref: '#/components/schemas/Dog'} as OpenAPIV3.ReferenceObject,
+        ],
+        discriminator: {propertyName: 'type', mapping: {kitty: 'Cat'}},
+      } as OpenAPIV3.SchemaObject,
+      Cat: {type: 'object', properties: {type: {type: 'string'}}},
+      Dog: {type: 'object', properties: {type: {type: 'string'}}},
+    });
+
+    const result = generateTypes(doc, defaultConfig);
+
+    expect(result).toContain("type: 'kitty'");
+    expect(result).toContain("type: 'Dog'");
   });
 
   test('discriminator property is always required', () => {

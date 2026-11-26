@@ -137,68 +137,33 @@ describe('generateBase', () => {
   });
 });
 
-describe('generateBase with dayjs', () => {
-  const dayjsConfig: CodegenConfig = {
-    ...defaultConfig,
-    dateType: 'dayjs',
-  };
+describe('generateBase date runtime', () => {
+  const withDateType = (dateType: CodegenConfig['dateType'], hasDateLayouts = true) =>
+    generateBase({config: {...defaultConfig, dateType}, hasDateLayouts});
 
-  test('includes dayjs import', () => {
-    const result = generateBase(dayjsConfig);
+  test('dateType string emits no walker, adapter, formatter or layout import', () => {
+    const result = withDateType('string');
 
-    expect(result).toContain("import dayjs from 'dayjs';");
+    expect(result).not.toContain('DateLayout');
+    expect(result).not.toContain('convertDates');
+    expect(result).not.toContain('formatDateParam');
+    expect(result).not.toContain("from './dates.js'");
+    expect(result).not.toContain("from 'dayjs'");
   });
 
-  test('generates dayjsReviver function', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('const dayjsReviver: JsonReviver');
-    expect(result).toContain('ISO_DATE_PATTERN.test(value)');
-    expect(result).toContain('return dayjs(value);');
+  test.each(['Date', 'dayjs'] as const)('dateType %s imports the layout map only when dates.ts exists', (dateType) => {
+    expect(withDateType(dateType, true)).toContain("import { dateLayouts } from './dates.js';");
+    expect(withDateType(dateType, false)).not.toContain("from './dates.js'");
+    expect(withDateType(dateType, false)).toContain('const dateLayouts: Record<string, DateLayout> = {};');
   });
 
-  test('generates dayjsReplacer function', () => {
-    const result = generateBase(dayjsConfig);
+  test('the dayjs flavour has no regex reviver or replacer, and reads the user hooks from the config', () => {
+    const result = withDateType('dayjs');
 
-    expect(result).toContain('const dayjsReplacer: JsonReplacer');
-    expect(result).toContain('dayjs.isDayjs(value)');
-    expect(result).toContain('return value.toISOString();');
-  });
-
-  test('BaseClient has private reviver/replacer properties', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('private readonly reviver: JsonReviver;');
-    expect(result).toContain('private readonly replacer: JsonReplacer;');
-  });
-
-  test('constructor initializes reviver/replacer with defaults', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('this.reviver = config.reviver ?? dayjsReviver;');
-    expect(result).toContain('this.replacer = config.replacer ?? dayjsReplacer;');
-  });
-
-  test('request method uses this.reviver for dayjs mode', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('JSON.parse(text, this.reviver)');
-    expect(result).not.toContain('this.config.reviver');
-  });
-
-  test('request method uses this.replacer for dayjs mode', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('JSON.stringify(options.body, this.replacer)');
-    expect(result).not.toContain('this.config.replacer');
-  });
-
-  test('non-dayjs mode does not include dayjs import', () => {
-    const result = generateBase(defaultConfig);
-
-    expect(result).not.toContain("import dayjs from 'dayjs'");
-    expect(result).not.toContain('dayjsReviver');
-    expect(result).not.toContain('dayjsReplacer');
+    expect(result).toContain("import dayjs, { type Dayjs } from 'dayjs';");
+    expect(result).not.toMatch(/ISO_DATE_PATTERN|dayjsReviver|dayjsReplacer|default reviver|default replacer/);
+    expect(result).toContain('JSON.parse(text, this.config.reviver)');
+    expect(result).toContain('JSON.stringify(payload, this.config.replacer)');
   });
 });
 

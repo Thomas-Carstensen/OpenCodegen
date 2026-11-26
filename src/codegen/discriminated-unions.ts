@@ -15,12 +15,19 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 const isRefObject = (value: unknown): boolean => isPlainObject(value) && typeof value.$ref === 'string';
 
 /**
- * OAS lets a mapping value be a full reference or a bare schema name. Returns the reference
- * form, or throws for anything that does not point into `components.schemas`.
+ * OAS lets a mapping value be a full reference or a bare schema name. Returns the schema name,
+ * or null for anything that does not point into `components.schemas`.
  */
+export const mappingTargetName = (value: string): string | null => {
+  if (value.startsWith(COMPONENT_SCHEMA_PREFIX)) return value.slice(COMPONENT_SCHEMA_PREFIX.length);
+  if (!value.includes('/') && !value.includes('#')) return value;
+  return null;
+};
+
+/** The reference form of a mapping value, or throws for anything that does not point into `components.schemas`. */
 const toComponentRef = (value: string, location: string): string => {
-  if (value.startsWith(COMPONENT_SCHEMA_PREFIX)) return value;
-  if (!value.includes('/') && !value.includes('#')) return `${COMPONENT_SCHEMA_PREFIX}${value}`;
+  const name = mappingTargetName(value);
+  if (name !== null) return `${COMPONENT_SCHEMA_PREFIX}${name}`;
   throw new Error(
     `Schema '${location}': discriminator mapping value "${value}" does not point into components.schemas. ` +
       `Only internal references and bare schema names are supported.`,

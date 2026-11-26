@@ -128,10 +128,14 @@ export interface CodegenConfig {
   /**
    * How to represent date and date-time fields in generated types.
    *
-   * - `'string'` - Dates are typed as `string` (safer, no parsing needed)
-   * - `'Date'` - Dates are typed as `Date` (requires parsing from JSON)
+   * - `'string'` - Dates are typed as `string` and sent as they are
+   * - `'Date'` - Dates are typed as `Date`
    * - `'dayjs'` - Dates are typed as `Dayjs` (requires `dayjs` package installed)
-   *   Automatically generates reviver/replacer for JSON serialization.
+   *
+   * With `'Date'` or `'dayjs'` the generated client converts exactly the fields the schema declares as
+   * `date` or `date-time`, in responses and request bodies, and formats date parameters as ISO strings.
+   * A `date` is a calendar day in local time. The client's `reviver` and `replacer` options still run,
+   * on the wire values.
    *
    * @default 'string'
    */

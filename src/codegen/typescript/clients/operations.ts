@@ -12,6 +12,8 @@ import {
 } from '../../operations.js';
 import {getMultipartBodyType} from './multipart.js';
 import {getRequestBodyType, getResponseType} from './type-resolution.js';
+import type {DateAnalysis} from '../dates.js';
+import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
 export {HTTP_METHODS, type HttpMethod};
 
@@ -35,6 +37,8 @@ export interface ParsedOperation {
   isMultipart?: boolean;
   /** Pre-resolved request body type string (used when isMultipart=true) */
   resolvedBodyType?: string;
+  /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
+  dates?: OperationDates;
 }
 
 /** Converts a string (hyphens, dots, etc.) to a valid JS identifier, e.g. "X-Tenant-Id" → "xTenantId". */
@@ -66,11 +70,15 @@ export const lastPathSegmentToMethodName = (path: string): string | null => {
 export const groupOperationsByTag = (operations: ParsedOperation[]): Map<string, ParsedOperation[]> =>
   sharedGroupOperationsByTag(operations);
 
-/** Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection) on top of the shared `walkOperations` walk. */
+/**
+ * Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection)
+ * on top of the shared `walkOperations` walk, plus each operation's date positions when a date analysis is given.
+ */
 export const parseOperations = (
   doc: OpenAPIV3.Document,
   config: CodegenConfig,
   generics: GenericsClassification,
+  dateAnalysis?: DateAnalysis,
 ): ParsedOperation[] => {
   const rawOperations = walkOperations(doc);
 
@@ -111,6 +119,7 @@ export const parseOperations = (
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
+      dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc),
     };
   });
 };

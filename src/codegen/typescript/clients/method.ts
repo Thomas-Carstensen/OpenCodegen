@@ -6,6 +6,7 @@ import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
 import {toSafeVarName, type ParsedOperation} from './operations.js';
+import type {ParamDateFormat} from './operation-dates.js';
 
 /** Request options that can be passed to each method. */
 export const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
@@ -28,6 +29,14 @@ const createArgNamer = (): ((preferred: string) => string) => {
   };
 };
 
+/** The wire string of one parameter value: a date through the base's `formatDateParam`, anything else through `String`. */
+const wireValue = (expr: string, date: ParamDateFormat | undefined): string =>
+  date ? `formatDateParam(${expr}, '${date.kind}')` : `String(${expr})`;
+
+/** The same, as a function expression to map an array's items with. */
+const wireMapper = (date: ParamDateFormat | undefined): string =>
+  date ? `(v) => formatDateParam(v, '${date.kind}')` : 'String';
+
 /**
  * Build the generated path expression. Each `{name}` occurrence becomes the
  * percent-encoded value, so a `/`, `?` or space in a value cannot change which resource is
@@ -39,6 +48,7 @@ const buildPathExpression = (
   operationName: string,
   pathParams: OpenAPIV3.ParameterObject[],
   argNames: Map<OpenAPIV3.ParameterObject, string>,
+  paramDates: Map<OpenAPIV3.ParameterObject, ParamDateFormat>,
 ): string => {
   const pieces = path.split(/(\{[^}]+\})/).filter((piece) => piece !== '');
   const parts = pieces.map((piece) => {
@@ -52,10 +62,11 @@ const buildPathExpression = (
     }
     const arg = argNames.get(param)!;
     const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
+    const date = paramDates.get(param);
     // OAS `simple` style: array items are comma-separated, each item encoded on its own.
     return schema && getNonNullTypes(schema).includes('array')
-      ? `${arg}.map((v) => encodeURIComponent(String(v))).join(',')`
-      : `encodeURIComponent(String(${arg}))`;
+      ? `${arg}.map((v) => encodeURIComponent(${wireValue('v', date)})).join(',')`
+      : `encodeURIComponent(${wireValue(arg, date)})`;
   });
   return parts.length > 0 ? parts.join(' + ') : "''";
 };
@@ -132,23 +143,33 @@ export const generateMethod = (
 
   args.push(`requestOptions?: ${REQUEST_OPTIONS_TYPE}`);
 
-  const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames);
+  const paramDates = op.dates?.params ?? new Map<OpenAPIV3.ParameterObject, ParamDateFormat>();
+  const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames, paramDates);
 
   // Serializes a required positional param; arrays join with comma (the only style OAS allows for headers/cookies).
   const requiredParamValueExpr = (param: OpenAPIV3.ParameterObject): string => {
     const varName = positionalNames.get(param)!;
     const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
-    return schema?.type === 'array'
-      ? `${varName}.map(String).join(',')`
-      : `String(${varName})`;
+    const date = paramDates.get(param);
+    return (date ? date.array : schema?.type === 'array')
+      ? `${varName}.map(${wireMapper(date)}).join(',')`
+      : wireValue(varName, date);
   };
+
+  // A date param inside a grouped object, read where the caller already checked it is present, so its type is narrowed.
+  const presentDateValueExpr = (accessor: string, key: string, date: ParamDateFormat): string =>
+    date.array ? `${accessor}[${key}].map(${wireMapper(date)}).join(',')` : wireValue(`${accessor}[${key}]`, date);
 
   // Serializes an optional param accessed via an object property; evaluates to a string when present, `undefined` when absent.
   const optionalParamValueExpr = (param: OpenAPIV3.ParameterObject, accessor: string): string => {
     // Quoted: this is computed access, where a bare identifier would reference an undeclared variable.
     const key = quotedKey(param.name);
     const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
+    const date = paramDates.get(param);
     const present = `${accessor}?.[${key}] !== undefined`;
+    if (date) {
+      return `${present} ? ${presentDateValueExpr(accessor, key, date)} : undefined`;
+    }
     if (schema?.type === 'array') {
       return `${present} ? (${accessor}[${key}] as unknown[]).map(String).join(',') : undefined`;
     }
@@ -167,36 +188,40 @@ export const generateMethod = (
     ...optionalCookieParams.map((p) => {
       const key = quotedKey(p.name);
       const schema = p.schema as OpenAPIV3.SchemaObject | undefined;
-      const valueExpr =
+      const date = paramDates.get(p);
+      const rawValueExpr =
         schema?.type === 'array'
           ? `(cookieParams?.[${key}] as unknown[] | undefined)?.map(String).join(',')`
           : `cookieParams?.[${key}]`;
-      return `cookieParams?.[${key}] !== undefined ? \`${p.name}=\${encodeURIComponent(String(${valueExpr}))}\` : ''`;
+      const valueExpr = date ? presentDateValueExpr('cookieParams', key, date) : `String(${rawValueExpr})`;
+      return `cookieParams?.[${key}] !== undefined ? \`${p.name}=\${encodeURIComponent(${valueExpr})}\` : ''`;
     }),
   ];
 
-  // Non-default query array styles are pre-serialized at codegen time rather than at runtime.
-  const nonDefaultQueryParams = queryParams
-    .map((p) => {
-      const join = getQueryArrayJoin(p);
-      return join !== null ? {param: p, join} : null;
-    })
-    .filter((x): x is {param: OpenAPIV3.ParameterObject; join: string} => x !== null);
+  // Non-default query array styles and date params are serialized in the method, by overriding their keys in the
+  // query object; the base only knows the OAS default (form + explode=true) and has no schema to tell a date by.
+  const queryOverride = (param: OpenAPIV3.ParameterObject): string | null => {
+    const join = getQueryArrayJoin(param);
+    const date = paramDates.get(param);
+    if (join === null && !date) return null;
+
+    // Computed access throughout — a wire name like `page-size` is not a valid identifier.
+    const key = quotedKey(param.name);
+    const value = `params[${key}]`;
+    const joined = join === null ? '' : `.join(${JSON.stringify(join)})`;
+    let serialized: string;
+    if (!date) serialized = `(${value} as unknown[]).map(String)${joined}`;
+    else if (date.array) serialized = `${value}.map(${wireMapper(date)})${joined}`;
+    else serialized = wireValue(value, date);
+
+    // Only override when the (possibly optional) param is actually present.
+    return `...(params?.[${key}] !== undefined ? { [${key}]: ${serialized} } : {})`;
+  };
 
   const requestOpts: string[] = [];
   if (paramsType) {
-    if (nonDefaultQueryParams.length > 0) {
-      const overrides = nonDefaultQueryParams.map(({param, join}) => {
-        const key = quotedKey(param.name);
-        const joinLiteral = JSON.stringify(join);
-        // Only override when the (possibly optional) param is actually present. Computed
-        // access throughout — a wire name like `page-size` is not a valid identifier.
-        return `...(params?.[${key}] !== undefined ? { [${key}]: (params[${key}] as unknown[]).map(String).join(${joinLiteral}) } : {})`;
-      });
-      requestOpts.push(`query: params ? { ...params, ${overrides.join(', ')} } : undefined`);
-    } else {
-      requestOpts.push('query: params');
-    }
+    const overrides = queryParams.map(queryOverride).filter((override) => override !== null);
+    requestOpts.push(overrides.length > 0 ? `query: params ? { ...params, ${overrides.join(', ')} } : undefined` : 'query: params');
   }
   if (bodyType) {
     requestOpts.push('body');
@@ -204,6 +229,10 @@ export const generateMethod = (
   if (op.isMultipart) {
     requestOpts.push('multipart: true');
   }
+  // Layouts are data the base's walker reads; JSON is valid TypeScript and Prettier lays it out.
+  if (op.dates?.response) requestOpts.push(`responseLayout: ${JSON.stringify(op.dates.response)}`);
+  if (op.dates?.body) requestOpts.push(`bodyLayout: ${JSON.stringify(op.dates.body)}`);
+  if (op.dates?.error) requestOpts.push(`errorLayout: ${JSON.stringify(op.dates.error)}`);
 
   // Merges spec headers + cookie header + per-request headers, in that precedence order.
   if (specHeaderLines.length > 0 || cookieLines.length > 0) {

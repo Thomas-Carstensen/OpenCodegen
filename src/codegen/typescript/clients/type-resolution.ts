@@ -184,58 +184,66 @@ export const splitTopLevelCommas = (str: string): string[] => {
   return parts;
 };
 
-/** The error response type from a response object; a `$ref`'d response is always resolved before inspecting its content. */
+type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
+
+/** The JSON schema of an error response, or undefined when it has none. A `$ref`'d response is always resolved before inspecting its content. */
+export const getErrorResponseSchema = (
+  response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
+  doc: OpenAPIV3.Document,
+): Schema | undefined => resolveIfRef<OpenAPIV3.ResponseObject>(doc, response).content?.[CONTENT_TYPE_JSON]?.schema;
+
+/** The error response type from a response object, or null when it has no JSON schema. */
 export const getErrorResponseType = (
   response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
 ): string | null => {
-  const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, response);
-  const content = responseObj.content;
-
-  if (!content) return null;
-
-  const jsonContent = content[CONTENT_TYPE_JSON];
-  if (jsonContent?.schema) {
-    return getTypeFromSchema(jsonContent.schema, config, generics);
-  }
-
-  return null;
+  const schema = getErrorResponseSchema(response, doc);
+  return schema ? getTypeFromSchema(schema, config, generics) : null;
 };
 
-/** The response type for an operation. A `$ref`'d success response is always resolved — skipping one would silently degrade the return type to `void`. */
+/** What an operation returns on success: a JSON schema, a binary body, or nothing. */
+export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'blob'} | {kind: 'void'};
+
+/**
+ * The success response an operation's method returns: the first success code, in precedence order, with JSON or
+ * binary content. A `$ref`'d success response is always resolved — skipping one would silently degrade it to `void`.
+ */
+export const findSuccessResponse = (
+  responses: OpenAPIV3.ResponsesObject | undefined,
+  doc: OpenAPIV3.Document,
+): SuccessResponse => {
+  if (!responses) return {kind: 'void'};
+
+  for (const code of SUCCESS_CODES) {
+    const rawResponse = responses[code];
+    if (!rawResponse) continue;
+
+    const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+    if (!content) {
+      if (code === '204') return {kind: 'void'};
+      continue;
+    }
+
+    const schema = content[CONTENT_TYPE_JSON]?.schema;
+    if (schema) return {kind: 'json', schema};
+    if (content[CONTENT_TYPE_OCTET_STREAM] !== undefined) return {kind: 'blob'};
+  }
+
+  return {kind: 'void'};
+};
+
+/** The response type for an operation. */
 export const getResponseType = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
 ): string => {
-  if (!responses) return 'void';
-
-  for (const code of SUCCESS_CODES) {
-    const rawResponse = responses[code];
-    if (!rawResponse) continue;
-
-    const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse);
-    const content = responseObj.content;
-
-    if (!content) {
-      if (code === '204') return 'void';
-      continue;
-    }
-
-    const jsonContent = content[CONTENT_TYPE_JSON];
-    if (jsonContent?.schema) {
-      return getTypeFromSchema(jsonContent.schema, config, generics);
-    }
-
-    if (content[CONTENT_TYPE_OCTET_STREAM] !== undefined) {
-      return 'Blob';
-    }
-  }
-
-  return 'void';
+  const success = findSuccessResponse(responses, doc);
+  if (success.kind === 'json') return getTypeFromSchema(success.schema, config, generics);
+  return success.kind === 'blob' ? 'Blob' : 'void';
 };
 
 /** The request body type for an operation, or null if none. `requestBody` is always pre-resolved by `walkOperations`, so this never sees a `ReferenceObject`. */
@@ -244,17 +252,6 @@ export const getRequestBodyType = (
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
-  if (!requestBody) return null;
-
-  const bodyObj = requestBody;
-  const content = bodyObj.content;
-
-  if (!content) return null;
-
-  const jsonContent = content[CONTENT_TYPE_JSON];
-  if (jsonContent?.schema) {
-    return getTypeFromSchema(jsonContent.schema, config, generics);
-  }
-
-  return null;
+  const schema = requestBody?.content?.[CONTENT_TYPE_JSON]?.schema;
+  return schema ? getTypeFromSchema(schema, config, generics) : null;
 };
