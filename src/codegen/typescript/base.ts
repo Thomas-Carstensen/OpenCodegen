@@ -329,7 +329,7 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     '',
     '    // Handle errors',
     '    if (!response.ok) {',
-    '      let body: unknown;',
+    `      let body: ${errorBodyType} | undefined;`,
     '      try {',
     '        body = await response.json();',
     '      } catch {',

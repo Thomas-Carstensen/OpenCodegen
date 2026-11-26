@@ -6,7 +6,7 @@ import {SUCCESS_CODES} from '../../operations.js';
 
 /** Primitives and TS built-in generics never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
 const NEVER_IMPORTED_TYPES = new Set([
-  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob',
+  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob', 'Date',
   'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
 ]);
 
@@ -91,7 +91,8 @@ export const getTypeFromSchema = (
   switch (schemaObj.type) {
     case 'string':
       if (schemaObj.format === 'date' || schemaObj.format === 'date-time') {
-        return config.dateType;
+        // `dayjs` is the package name, not a type; the type it exports is `Dayjs`.
+        return config.dateType === 'dayjs' ? 'Dayjs' : config.dateType;
       }
       return 'string';
     case 'integer':

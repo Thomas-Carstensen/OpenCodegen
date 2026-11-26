@@ -2091,6 +2091,53 @@ describe('import collection edge cases', () => {
   });
 });
 
+describe('date-typed parameters', () => {
+  const doc = createDoc({
+    '/readings': {
+      get: {
+        tags: ['Readings'],
+        parameters: [{name: 'from', in: 'query', schema: {type: 'string', format: 'date-time'}}],
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+  });
+
+  test('does not import the built-in Date from types.ts', () => {
+    // Regression: `import { Date } from './types.js'` broke compilation for dateType 'Date'.
+    const content = generateClients(doc, {...defaultConfig, dateType: 'Date'}).get('readings-client.ts')!;
+
+    expect(content).toContain('from?: Date');
+    expect(content).not.toContain("from './types.js'");
+  });
+
+  test('types dayjs params as Dayjs, imported from the dayjs package', () => {
+    const content = generateClients(doc, {...defaultConfig, dateType: 'dayjs'}).get('readings-client.ts')!;
+
+    expect(content).toContain('from?: Dayjs');
+    expect(content).toContain("import type { Dayjs } from 'dayjs';");
+    expect(content).not.toContain("from './types.js'");
+  });
+});
+
+describe('client file names', () => {
+  const fileNameFor = (tag: string): string[] => {
+    const doc = createDoc({'/x': {get: {tags: [tag], responses: {'204': {description: 'OK'}}}}});
+    return [...generateClients(doc, defaultConfig).keys()];
+  };
+
+  test('splits PascalCase tags into kebab-case words', () => {
+    expect(fileNameFor('AuditLog')).toEqual(['audit-log-client.ts']);
+  });
+
+  test('keeps a leading acronym together', () => {
+    expect(fileNameFor('HTTPServer')).toEqual(['http-server-client.ts']);
+  });
+
+  test('normalizes separators and spaces', () => {
+    expect(fileNameFor('energy_budgets v2')).toEqual(['energy-budgets-v2-client.ts']);
+  });
+});
+
 describe('operationId fallback to last path segment', () => {
   test('uses last path segment when operationId is absent', () => {
     const doc = createDoc({
@@ -2114,7 +2161,7 @@ describe('operationId fallback to last path segment', () => {
     });
 
     const files = generateClients(doc, defaultConfig);
-    const content = files.get('energybudgets-client.ts')!;
+    const content = files.get('energy-budgets-client.ts')!;
 
     expect(content).toContain('async utilityPlantYearlyPricing(');
   });

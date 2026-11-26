@@ -233,6 +233,14 @@ describe('generateBase with typed error responses', () => {
     expect(result).toContain('body?: ApiErrorBody;');
   });
 
+  test('types the error-body local as ApiErrorBody so it can be passed to ApiError', () => {
+    // Regression: `let body: unknown` failed strict compilation (TS2345) once ApiError's body was typed.
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['ProblemDetails'])});
+
+    expect(result).toContain('let body: ApiErrorBody | undefined;');
+    expect(result).not.toContain('let body: unknown;');
+  });
+
   test('imports error types from types.ts', () => {
     const errorTypes = new Set(['ProblemDetails']);
     const result = generateBase({config: defaultConfig, errorTypes});

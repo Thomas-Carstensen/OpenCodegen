@@ -13,6 +13,18 @@ export const toPascalCase = (str: string): string => {
   return camel.charAt(0).toUpperCase() + camel.slice(1);
 };
 
+/**
+ * Convert a tag or name to kebab-case for file names: word boundaries come from case
+ * changes as well as separators, so `AuditLog` → `audit-log` and `HTTPServer` → `http-server`.
+ */
+export const toKebabCase = (str: string): string =>
+  str
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
 /** Whether a string is a valid JavaScript/TypeScript identifier. */
 export const isValidIdentifier = (str: string): boolean => {
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(str);

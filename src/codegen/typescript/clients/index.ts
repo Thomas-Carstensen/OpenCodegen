@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {classifyGenerics, type GenericsClassification} from '../../generics.js';
-import {toPascalCase} from '../types.js';
+import {toKebabCase, toPascalCase} from '../types.js';
 import {isErrorCode, walkOperations} from '../../operations.js';
 import {parseOperations, groupOperationsByTag, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType} from './type-resolution.js';
@@ -102,6 +102,11 @@ export const generateClients = (
       `import { Base${suffix} } from './base.js';`,
     ];
 
+    // `Dayjs` comes from the dayjs package, not from the generated types.ts.
+    if (typesUsed.delete('Dayjs')) {
+      imports.push("import type { Dayjs } from 'dayjs';");
+    }
+
     if (typesUsed.size > 0) {
       const typeImports = Array.from(typesUsed).sort().join(', ');
       imports.push(`import { ${typeImports} } from './types.js';`);
@@ -109,7 +114,7 @@ export const generateClients = (
 
     imports.push('');
 
-    const fileName = `${tag.toLowerCase().replace(/[^a-z0-9]/g, '-')}-client.ts`;
+    const fileName = `${toKebabCase(tag)}-client.ts`;
     const content = [...imports, clientCode, ''].join('\n');
     files.set(fileName, content);
   }
