@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
-import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName} from '../../../parser/resolver.js';
+import {isRef, resolveIfRef, isNullable as checkNullable, getNonNullTypes, extractRefName, getNullableWrapperBranch} from '../../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, toPascalCase, formatPropertyName, formatJsDoc, formatEnumValue, enumKeyedRecordType} from './identifiers.js';
@@ -79,6 +79,10 @@ export const schemaToTypeString = (
   }
 
   const schemaObj = schema as OpenAPIV3.SchemaObject;
+
+  // The nullable wrapper `oneOf: [{type: 'null'}, X]` is X; generateProperty adds the nullability.
+  const wrapped = getNullableWrapperBranch(schemaObj);
+  if (wrapped) return schemaToTypeString(wrapped, ctx, parentName, propertyName);
 
   // OAS 3.1 type array (e.g. { type: ['string', 'null'] }): nullability is handled by
   // generateProperty via isNullable, so this only derives the non-null base type(s).
@@ -316,7 +320,7 @@ export const generateProperty = (opts: PropertyOptions): string => {
   const {propName, propSchema, isRequired, ctx, parentName, overrideType, forceRequired} = opts;
 
   const resolved = resolveIfRef(ctx.doc, propSchema);
-  const nullable = checkNullable(resolved);
+  const nullable = checkNullable(resolved) || getNullableWrapperBranch(resolved) !== null;
 
   const baseName = ctx.config.propertyNameStyle === 'camelCase' ? toCamelCase(propName) : propName;
   const tsName = formatPropertyName(baseName);

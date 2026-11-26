@@ -218,7 +218,7 @@ describe('generateClients', () => {
     const content = files.get('pets-client.ts')!;
 
     expect(content).toContain('Promise<Pet[]>');
-    expect(content).toContain("import { Pet } from './types.js'");
+    expect(content).toContain("import type { Pet } from './types.js'");
   });
 
   test('uses void for 204 No Content', () => {
@@ -306,7 +306,7 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain("import { CreatePetRequest, Pet } from './types.js'");
+    expect(content).toContain("import type { CreatePetRequest, Pet } from './types.js'");
   });
 
   test('includes generated header comment', () => {
@@ -791,7 +791,7 @@ describe('generics substitution', () => {
     const content = files.get('pets-client.ts')!;
 
     expect(content).toContain('Promise<Pet>');
-    expect(content).toContain("import { Pet } from './types.js'");
+    expect(content).toContain("import type { Pet } from './types.js'");
   });
 });
 
@@ -972,7 +972,7 @@ describe('application/octet-stream → Blob', () => {
     const content = files.get('files-client.ts')!;
 
     // Blob is a browser/runtime global, not a generated type
-    expect(content).not.toContain("import { Blob }");
+    expect(content).not.toContain("types.js");
   });
 
   test('existing JSON behavior is unchanged when content is application/json', () => {
@@ -998,7 +998,7 @@ describe('application/octet-stream → Blob', () => {
     const content = files.get('pets-client.ts')!;
 
     expect(content).toContain('Promise<Pet>');
-    expect(content).toContain("import { Pet } from './types.js'");
+    expect(content).toContain("import type { Pet } from './types.js'");
   });
 });
 
@@ -2088,7 +2088,7 @@ describe('import collection edge cases', () => {
 
     expect(content).toContain('Record<string, Item>');
     // Imports should include Item but never Record (it's a TS built-in)
-    expect(content).toContain('import { Item } from');
+    expect(content).toContain('import type { Item } from');
     expect(content).not.toMatch(/import\s*\{[^}]*\bRecord\b/);
   });
 
@@ -2111,7 +2111,7 @@ describe('import collection edge cases', () => {
     const content = files.get('items-client.ts')!;
 
     expect(content).toContain('kind?: ItemKind');
-    expect(content).toContain('import { ItemKind } from');
+    expect(content).toContain('import type { ItemKind } from');
   });
 
   test('imports path parameter ref types', () => {
@@ -2132,7 +2132,7 @@ describe('import collection edge cases', () => {
     const content = files.get('items-client.ts')!;
 
     expect(content).toContain('id: ItemId');
-    expect(content).toContain('import { ItemId } from');
+    expect(content).toContain('import type { ItemId } from');
   });
 });
 
@@ -2148,7 +2148,7 @@ describe('date-typed parameters', () => {
   });
 
   test('does not import the built-in Date from types.ts', () => {
-    // Regression: `import { Date } from './types.js'` broke compilation for dateType 'Date'.
+    // Regression: `import type { Date } from './types.js'` broke compilation for dateType 'Date'.
     const content = generateClients(doc, {...defaultConfig, dateType: 'Date'}).get('readings-client.ts')!;
 
     expect(content).toContain('from?: Date');
@@ -2376,7 +2376,7 @@ describe('type resolution at operation call sites', () => {
     );
     const content = generateClients(doc, {...defaultConfig, dateType: 'dayjs'}).get('files-client.ts')!;
 
-    expect(content).toContain("import { Meta } from './types.js';");
+    expect(content).toContain("import type { Meta } from './types.js';");
     expect(content).toContain("import type { Dayjs } from 'dayjs';");
   });
 });
@@ -2929,7 +2929,7 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
   test('the key type is imported from types.js', () => {
     const content = generateClients(doc, defaultConfig).get('rooms-client.ts')!;
 
-    expect(content).toContain("import { RoomCategoryKey } from './types.js'");
+    expect(content).toContain("import type { RoomCategoryKey } from './types.js'");
   });
 
   test('a broken extension at an operation stops generation with its location', () => {
@@ -2952,5 +2952,118 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
     );
 
     expect(() => generateClients(broken, defaultConfig)).toThrow(/Dictionary at 'operation getRooms\.responses\.200.*'Missing' is not in components\.schemas/);
+  });
+});
+
+describe('success response content types', () => {
+  const responseTypeFor = (content: Record<string, OpenAPIV3.MediaTypeObject> | undefined): string => {
+    const doc = createDoc(
+      {'/x': {get: {tags: ['x'], operationId: 'getX', responses: {'200': {description: 'OK', ...(content ? {content} : {})}}}}},
+      {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
+    );
+    const content_ = generateClients(doc, defaultConfig).get('x-client.ts')!;
+    return /Promise<([^>]+)> \{/.exec(content_)![1]!;
+  };
+
+  test('any declared content type that is neither JSON nor text is a Blob', () => {
+    expect(responseTypeFor({'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {schema: {type: 'string', format: 'binary'}}})).toBe('Blob');
+    expect(responseTypeFor({'application/pdf': {}})).toBe('Blob');
+    expect(responseTypeFor({'image/png': {}})).toBe('Blob');
+  });
+
+  test('JSON is the schema type whatever its case, parameters or +json suffix, and wins over text and binary', () => {
+    const pet = {schema: {$ref: '#/components/schemas/Pet'}};
+    expect(responseTypeFor({'Application/JSON; charset=utf-8': pet})).toBe('Pet');
+    expect(responseTypeFor({'application/problem+json': pet})).toBe('Pet');
+    expect(responseTypeFor({'text/plain': {schema: {type: 'string'}}, 'application/octet-stream': {}, 'application/json': pet})).toBe('Pet');
+  });
+
+  test('text/* is a string, ahead of binary', () => {
+    expect(responseTypeFor({'application/octet-stream': {}, 'text/csv': {schema: {type: 'string'}}})).toBe('string');
+  });
+
+  test('a bare 200 with no content stays void, and JSON without a schema is unknown', () => {
+    expect(responseTypeFor(undefined)).toBe('void');
+    expect(responseTypeFor({'application/json': {}})).toBe('unknown');
+  });
+
+  test('a +json error response types the error body', () => {
+    const doc = createDoc(
+      {'/x': {get: {tags: ['x'], operationId: 'getX', responses: {'400': {description: 'Bad', content: {'application/problem+json': {schema: {$ref: '#/components/schemas/Problem'}}}}}}}},
+      {Problem: {type: 'object', properties: {title: {type: 'string'}}}},
+    );
+
+    expect([...collectErrorTypes(doc, defaultConfig)]).toEqual(['Problem']);
+  });
+});
+
+describe('the nullable wrapper at an operation call site', () => {
+  const nullableRef = (key: 'oneOf' | 'anyOf'): OpenAPIV3.SchemaObject => ({[key]: [{type: 'null'}, {$ref: '#/components/schemas/Pet'}]}) as unknown as OpenAPIV3.SchemaObject;
+  const returnTypeOf = (schema: OpenAPIV3.SchemaObject): string => {
+    const doc = createDoc(
+      {'/x': {get: {tags: ['x'], operationId: 'getX', responses: {'200': {description: 'OK', content: {'application/json': {schema}}}}}}},
+      {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
+    );
+    return /Promise<(.+)> \{/.exec(generateClients(doc, defaultConfig).get('x-client.ts')!)![1]!;
+  };
+
+  test('oneOf and anyOf with one non-null branch are that branch', () => {
+    expect(returnTypeOf(nullableRef('oneOf'))).toBe('Pet');
+    expect(returnTypeOf(nullableRef('anyOf'))).toBe('Pet');
+    expect(returnTypeOf({type: 'array', items: nullableRef('oneOf')})).toBe('Pet[]');
+  });
+
+  test('a union of several non-null branches is not unwrapped', () => {
+    const union = {oneOf: [{$ref: '#/components/schemas/Pet'}, {type: 'string'}]} as OpenAPIV3.SchemaObject;
+
+    expect(returnTypeOf(union)).toBe('unknown');
+  });
+});
+
+describe('the grouped query params argument', () => {
+  const signatureFor = (parameters: OpenAPIV3.ParameterObject[]): string => {
+    const doc = createDoc({'/x': {get: {tags: ['x'], operationId: 'getX', parameters, responses: {'200': {description: 'OK'}}}}});
+    return generateClients(doc, defaultConfig).get('x-client.ts')!;
+  };
+
+  test('is required when any query parameter is, and optional when none is', () => {
+    const required = signatureFor([
+      {in: 'query', name: 'building', required: true, schema: {type: 'string'}},
+      {in: 'query', name: 'page', schema: {type: 'integer'}},
+    ]);
+    const optional = signatureFor([{in: 'query', name: 'page', schema: {type: 'integer'}}]);
+
+    expect(required).toContain('async getX(params: { building: string; page?: number }');
+    expect(optional).toContain('async getX(params?: { page?: number }');
+  });
+});
+
+describe('multipart field types', () => {
+  const multipartFor = (properties: Record<string, OpenAPIV3.SchemaObject>, schemas: Record<string, OpenAPIV3.SchemaObject> = {}): string => {
+    const doc = createDoc(
+      {'/upload': {post: {tags: ['files'], operationId: 'upload', requestBody: {content: {'multipart/form-data': {schema: {type: 'object', properties}}}}, responses: {'204': {description: 'OK'}}}}},
+      schemas,
+    );
+    return generateClients(doc, defaultConfig).get('files-client.ts')!;
+  };
+
+  test('a field that is a $ref keeps its named type and imports it, alone or as array items', () => {
+    const content = multipartFor(
+      {kind: {$ref: '#/components/schemas/Kind'} as never, kinds: {type: 'array', items: {$ref: '#/components/schemas/Kind'}}},
+      {Kind: {type: 'string', enum: ['a', 'b']}},
+    );
+
+    expect(content).toContain('kind?: Kind; kinds?: Kind[]');
+    expect(content).toContain("import type { Kind } from './types.js'");
+  });
+
+  test('OAS 3.1 nullable arrays and objects are read as arrays and objects', () => {
+    const nullableFiles = {type: ['array', 'null'], items: {type: 'string', format: 'binary'}} as unknown as OpenAPIV3.SchemaObject;
+    const nullableNested = {type: ['object', 'null'], properties: {a: {type: 'string'}}} as unknown as OpenAPIV3.SchemaObject;
+    const nullableNestedItems = {type: 'array', items: {type: ['object', 'null'], properties: {a: {type: 'string'}}}} as unknown as OpenAPIV3.SchemaObject;
+
+    expect(multipartFor({files: nullableFiles})).toContain('files?: Blob[]');
+    expect(() => multipartFor({meta: nullableNested})).toThrow(/nested object property 'meta'/);
+    expect(() => multipartFor({metas: nullableNestedItems})).toThrow(/nested object property 'metas' \(array of objects\)/);
   });
 });

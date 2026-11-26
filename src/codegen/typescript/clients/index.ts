@@ -133,7 +133,8 @@ export const generateClients = (
 
     if (typesUsed.size > 0) {
       const typeImports = Array.from(typesUsed).sort().join(', ');
-      imports.push(`import { ${typeImports} } from './types.js';`);
+      // Type-only: client files use these names as types, and a value import of one fails under `verbatimModuleSyntax`.
+      imports.push(`import type { ${typeImports} } from './types.js';`);
     }
 
     imports.push('');

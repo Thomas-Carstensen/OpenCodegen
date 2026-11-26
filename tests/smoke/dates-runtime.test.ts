@@ -244,28 +244,42 @@ describe('generated client date conversion (dateType Date)', () => {
 describe('generated clients compile under tsc --strict', () => {
   const tsc = join(import.meta.dir, '..', '..', 'node_modules', 'typescript', 'bin', 'tsc');
 
-  test.each(['string', 'Date'] as const)('dateType %p', async (dateType) => {
-    const dir = mkdtempSync(join(tmpdir(), `opencodegen-strict-${dateType}-`));
-    try {
-      const doc = JSON.parse(readFileSync(FIXTURE_SPEC, 'utf-8')) as OpenAPIV3.Document;
-      const files = generateCode(doc, {
-        source: FIXTURE_SPEC,
-        target: dir,
-        codegen: {dateType, enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'},
-      });
-      await writeGeneratedFiles(files, dir);
-      const tsconfig = {
-        compilerOptions: {target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', lib: ['ES2022', 'DOM'], strict: true, noEmit: true, skipLibCheck: true, types: []},
-        include: ['*.ts'],
-      };
-      writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
+  // `verbatimModuleSyntax` is the Vite react-ts default: a value import of a type is an error there (TS1484).
+  const settings = {
+    'strict': {},
+    'strict with verbatimModuleSyntax and isolatedModules': {verbatimModuleSyntax: true, isolatedModules: true},
+  };
 
-      const result = spawnSync(process.execPath, [tsc, '-p', join(dir, 'tsconfig.json')], {encoding: 'utf-8'});
+  describe.each(Object.entries(settings))('%s', (_name, extra) => {
+    const flavours = [
+      {dateType: 'string', nullableType: 'null'},
+      {dateType: 'Date', nullableType: 'null'},
+      {dateType: 'Date', nullableType: 'undefined'},
+    ] as const;
 
-      expect(result.stdout).toBe('');
-      expect(result.status).toBe(0);
-    } finally {
-      rmSync(dir, {recursive: true, force: true});
-    }
-  }, 120_000);
+    test.each(flavours)('%o', async ({dateType, nullableType}) => {
+      const dir = mkdtempSync(join(tmpdir(), `opencodegen-strict-${dateType}-`));
+      try {
+        const doc = JSON.parse(readFileSync(FIXTURE_SPEC, 'utf-8')) as OpenAPIV3.Document;
+        const files = generateCode(doc, {
+          source: FIXTURE_SPEC,
+          target: dir,
+          codegen: {dateType, enumType: 'constObject', propertyNameStyle: 'original', nullableType},
+        });
+        await writeGeneratedFiles(files, dir);
+        const tsconfig = {
+          compilerOptions: {target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', lib: ['ES2022', 'DOM'], strict: true, noEmit: true, skipLibCheck: true, types: [], ...extra},
+          include: ['*.ts'],
+        };
+        writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
+
+        const result = spawnSync(process.execPath, [tsc, '-p', join(dir, 'tsconfig.json')], {encoding: 'utf-8'});
+
+        expect(result.stdout).toBe('');
+        expect(result.status).toBe(0);
+      } finally {
+        rmSync(dir, {recursive: true, force: true});
+      }
+    }, 120_000);
+  });
 });

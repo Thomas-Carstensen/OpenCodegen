@@ -35,6 +35,8 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
   const dateObject = dateObjectTypeOf(config);
   const errorTypeList = Array.from(errorTypes ?? []).sort();
   const errorBodyType = errorTypeList.length > 0 ? 'ApiErrorBody' : 'unknown';
+  // Fields are typed `undefined` for their JSON `null`, so the parsed value must be `undefined` too.
+  const stripsNulls = config.nullableType === 'undefined';
 
   return [
     ...importLines(dateObject, hasDateLayouts, errorTypeList),
@@ -43,7 +45,8 @@ export const generateBase = (configOrOptions: CodegenConfig | GenerateBaseOption
     ...apiConfigLines(dateObject !== null),
     ...apiErrorLines(errorTypeList),
     ...formDataLines(),
-    ...baseClassLines(suffix, errorBodyType, dateObject !== null),
+    ...(stripsNulls ? nullStripLines() : []),
+    ...baseClassLines(suffix, errorBodyType, dateObject !== null, stripsNulls),
   ].join('\n');
 };
 
@@ -330,8 +333,14 @@ const apiErrorLines = (errorTypeList: string[]): string[] => {
   }
 
   lines.push(
+    '/** The most of the response text an `ApiError` message carries. */',
+    'const MAX_ERROR_TEXT_LENGTH = 500;',
+    '',
     '/**',
-    ' * Error thrown when an API request fails (non-2xx response).',
+    ' * Error thrown when an API request fails (non-2xx response). The message carries the response text, cut at 500',
+    ' * characters. `body` is the parsed JSON, typed as the declared error schemas; it is absent when the response was',
+    ' * not JSON, and it may be a different shape for responses the API itself did not produce, such as a 401 or 403',
+    ' * from authentication middleware.',
     ' */',
     `export class ApiError extends Error {`,
     '  /** HTTP status code */',
@@ -341,8 +350,10 @@ const apiErrorLines = (errorTypeList: string[]): string[] => {
     '  /** Parsed response body, if available */',
     `  body?: ${errorBodyType};`,
     '',
-    `  constructor(status: number, statusText: string, body?: ${errorBodyType}) {`,
-    '    super(`HTTP ${status}: ${statusText}`);',
+    `  constructor(status: number, statusText: string, body?: ${errorBodyType}, bodyText?: string) {`,
+    '    const detail = bodyText?.trim() ?? "";',
+    '    const shown = detail.length > MAX_ERROR_TEXT_LENGTH ? `${detail.slice(0, MAX_ERROR_TEXT_LENGTH)}...` : detail;',
+    '    super(shown ? `HTTP ${status}: ${statusText} - ${shown}` : `HTTP ${status}: ${statusText}`);',
     '    this.name = "ApiError";',
     '    this.status = status;',
     '    this.statusText = statusText;',
@@ -390,11 +401,28 @@ const formDataLines = (): string[] => [
   '',
 ];
 
+/** With `nullableType: 'undefined'` a parsed body holds no `null`: the types say `undefined`, so the values do too. */
+const nullStripLines = (): string[] => [
+  '/**',
+  ' * Turns every JSON `null` into `undefined`. Runs on freshly parsed JSON, which holds only plain objects, arrays and',
+  ' * primitives, and before dates become objects, so no date object is ever walked into.',
+  ' */',
+  'const nullsToUndefined = (value: unknown): unknown => {',
+  '  if (value === null) return undefined;',
+  '  if (Array.isArray(value)) return value.map(nullsToUndefined);',
+  "  if (typeof value === 'object') {",
+  '    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, nullsToUndefined(item)]));',
+  '  }',
+  '  return value;',
+  '};',
+  '',
+];
+
 /**
  * The base class and its `request()`. With dates as objects, `request()` also takes the layouts a generated method
  * passes: the body is converted before it is serialized, and the parsed success and error bodies after parsing.
  */
-const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: boolean): string[] => {
+const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: boolean, stripsNulls: boolean): string[] => {
   // Without date conversion the body is sent as the caller passed it.
   const body = convertsDates ? 'payload' : 'options.body';
   const isMultipart = convertsDates
@@ -501,28 +529,34 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     '      signal: options?.signal,',
     '    });',
     '',
-    '    // Handle errors',
+    '    // Handle errors. The text is kept for the error message; the body is its parsed JSON, when it is JSON.',
     '    if (!response.ok) {',
+    '      const errorText = await response.text().catch(() => "");',
     `      let body: ${errorBodyType} | undefined;`,
     '      try {',
-    '        body = await response.json();',
+    `        body = ${stripsNulls ? `nullsToUndefined(JSON.parse(errorText)) as ${errorBodyType}` : 'JSON.parse(errorText)'};`,
     '      } catch {',
     '        // Ignore JSON parse errors for error responses',
     '      }',
     ...(convertsDates
       ? ['      if (options?.errorLayout) body = readDates(options.errorLayout, body);']
       : []),
-    '      throw new ApiError(response.status, response.statusText, body);',
+    '      throw new ApiError(response.status, response.statusText, body, errorText);',
     '    }',
     '',
-    '    // Handle empty responses (204 No Content)',
-    '    if (response.status === 204) {',
+    '    // A success without a body: 204 No Content, or any 2xx that declares an empty one.',
+    "    if (response.status === 204 || response.headers.get('content-length') === '0') {",
     '      return undefined as T;',
     '    }',
     '',
-    '    // Handle binary responses',
-    "    const contentType = response.headers.get('content-type') ?? '';",
-    "    if (contentType.startsWith('application/octet-stream')) {",
+    '    // The response content type picks how the body is read: text/* is a string, JSON (or no content type) is parsed,',
+    '    // anything else is binary.',
+    "    const contentType = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();",
+    "    if (contentType.startsWith('text/')) {",
+    '      const text = await response.text();',
+    "      return (text === '' ? undefined : text) as T;",
+    '    }',
+    "    if (contentType !== '' && contentType !== 'application/json' && !contentType.endsWith('+json')) {",
     '      return response.blob() as unknown as T;',
     '    }',
     '',
@@ -530,13 +564,15 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
       ? [
           '    // Parse JSON with the optional reviver, which sees wire values, then convert the dates.',
           '    const text = await response.text();',
-          '    const parsed = JSON.parse(text, this.config.reviver);',
+          "    if (text.trim() === '') return undefined as T;",
+          `    const parsed = ${stripsNulls ? 'nullsToUndefined(JSON.parse(text, this.config.reviver))' : 'JSON.parse(text, this.config.reviver)'};`,
           '    return (options?.responseLayout ? readDates(options.responseLayout, parsed) : parsed) as T;',
         ]
       : [
           '    // Parse JSON response with optional reviver',
           '    const text = await response.text();',
-          '    return JSON.parse(text, this.config.reviver) as T;',
+          "    if (text.trim() === '') return undefined as T;",
+          `    return ${stripsNulls ? 'nullsToUndefined(JSON.parse(text, this.config.reviver))' : 'JSON.parse(text, this.config.reviver)'} as T;`,
         ]),
     '  }',
     '}',

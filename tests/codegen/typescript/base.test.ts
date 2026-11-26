@@ -78,13 +78,13 @@ describe('generateBase', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('if (!response.ok) {');
-    expect(result).toContain('throw new ApiError(response.status, response.statusText, body);');
+    expect(result).toContain('throw new ApiError(response.status, response.statusText, body, errorText);');
   });
 
-  test('request method handles 204 No Content', () => {
+  test('request method handles 204 No Content and an empty body', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('if (response.status === 204) {');
+    expect(result).toContain("response.status === 204 || response.headers.get('content-length') === '0'");
     expect(result).toContain('return undefined as T;');
   });
 
@@ -265,11 +265,12 @@ describe('generateBase query array serialization (OAS form+explode=true default)
 });
 
 describe('generateBase binary response handling', () => {
-  test('request method branches on application/octet-stream content-type', () => {
+  test('request method reads any non-JSON, non-text content type as a blob', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain("response.headers.get('content-type')");
-    expect(result).toContain("contentType.startsWith('application/octet-stream')");
+    expect(result).toContain("contentType.startsWith('text/')");
+    expect(result).toContain("!contentType.endsWith('+json')");
     expect(result).toContain('return response.blob() as unknown as T;');
   });
 

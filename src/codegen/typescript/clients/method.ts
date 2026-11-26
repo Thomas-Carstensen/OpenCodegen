@@ -91,7 +91,7 @@ export const generateMethod = (
   const optionalCookieParams = cookieParams.filter((p) => !p.required);
 
   // Fixed argument order (breaking change if reordered): path params, required header params,
-  // required cookie params, body, params?, headerParams?, cookieParams?, requestOptions? (always last).
+  // required cookie params, body, params (required when any query param is), headerParams?, cookieParams?, requestOptions? (always last).
   const args: string[] = [];
   const argName = createArgNamer();
 
@@ -118,9 +118,11 @@ export const generateMethod = (
     args.push(`body: ${bodyType}`);
   }
 
+  // The grouped query object is only optional when every query parameter is: a required one the caller can leave out
+  // compiles and is rejected by the server instead.
   const paramsType = generateParamsType(op.parameters, config, generics);
   if (paramsType) {
-    args.push(`params?: ${paramsType}`);
+    args.push(`params${queryParams.some((p) => p.required) ? '' : '?'}: ${paramsType}`);
   }
 
   if (optionalHeaderParams.length > 0) {

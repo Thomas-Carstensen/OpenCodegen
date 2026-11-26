@@ -1927,3 +1927,24 @@ describe('a dictionary declared with only additionalProperties', () => {
     expect(generateTypes(doc, defaultConfig)).toContain('counts?: Record<string, number>');
   });
 });
+
+describe('the nullable wrapper (oneOf/anyOf with a null branch)', () => {
+  const docWith = (key: 'oneOf' | 'anyOf', branches: unknown[]): OpenAPIV3.Document =>
+    createDoc({
+      Pet: {type: 'object', properties: {owner: {[key]: branches} as unknown as OpenAPIV3.SchemaObject}, required: ['owner']},
+      Owner: {type: 'object', properties: {name: {type: 'string'}}},
+    });
+
+  test.each(['oneOf', 'anyOf'] as const)('%s with one non-null branch is that branch, nullable per nullableType', (key) => {
+    const doc = docWith(key, [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]);
+
+    expect(generateTypes(doc, {nullableType: 'null'})).toContain('owner: Owner | null');
+    expect(generateTypes(doc, {nullableType: 'undefined'})).toContain('owner: Owner | undefined');
+  });
+
+  test('a union of several non-null branches is unchanged', () => {
+    const doc = docWith('oneOf', [{type: 'null'}, {$ref: '#/components/schemas/Owner'}, {type: 'string'}]);
+
+    expect(generateTypes(doc, {})).toContain('owner: unknown | Owner | string');
+  });
+});

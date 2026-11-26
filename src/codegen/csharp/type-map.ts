@@ -5,6 +5,7 @@ import {
   isNullable as checkNullable,
   getNonNullTypes,
   extractRefName,
+  getNullableWrapperBranch,
 } from '../../parser/resolver.js';
 import {classifyGenerics, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
@@ -78,15 +79,6 @@ const inlineEnumName = (parentName: string, propertyName: string): string => `${
 const describeLocation = (parentName?: string, propertyName?: string): string =>
   parentName && propertyName ? `${parentName}.${propertyName}` : parentName ?? propertyName ?? '<unnamed schema>';
 
-/** True for the OAS 3.1 explicit-null-branch shape: `{type: "null"}` (bare or as a singleton array). */
-const isNullBranch = (schema: SchemaOrRef): boolean => {
-  if (isRef(schema)) return false;
-  const t = (schema as unknown as {type?: string | string[]}).type;
-  if (t === 'null') return true;
-  if (Array.isArray(t) && t.length === 1 && t[0] === 'null') return true;
-  return false;
-};
-
 /** Result of nullability resolution: whether the schema is nullable, and the effective
  *  schema to resolve a type from (the unwrapped non-null branch, never the wrapper). */
 export interface NullableResolution {
@@ -110,16 +102,8 @@ export const resolveCsharpNullability = (
     return {nullable: true, effective: schema};
   }
 
-  if (!isRef(schema)) {
-    const variants = schema.oneOf ?? schema.anyOf;
-    if (variants && variants.length > 1) {
-      const nonNull = variants.filter((v) => !isNullBranch(v));
-      const hasNullBranch = nonNull.length < variants.length;
-      if (hasNullBranch && nonNull.length === 1) {
-        return {nullable: true, effective: nonNull[0]!};
-      }
-    }
-  }
+  const wrapped = getNullableWrapperBranch(schema);
+  if (wrapped) return {nullable: true, effective: wrapped};
 
   return {nullable: false, effective: schema};
 };

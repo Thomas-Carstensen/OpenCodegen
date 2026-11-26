@@ -1,4 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
+import {isRef, extractRefName} from '../parser/resolver.js';
 
 /** A schema object as this pass sees it: possibly a discriminated union, possibly anything else. */
 interface UnionCandidate {
@@ -22,6 +23,44 @@ export const mappingTargetName = (value: string): string | null => {
   if (value.startsWith(COMPONENT_SCHEMA_PREFIX)) return value.slice(COMPONENT_SCHEMA_PREFIX.length);
   if (!value.includes('/') && !value.includes('#')) return value;
   return null;
+};
+
+/** A `oneOf`/`anyOf` with a discriminator, read as the wire values that select each variant. */
+export interface DiscriminatedUnion {
+  property: string;
+  /** Wire value to variant schema name, in mapping order, then the implicitly mapped variants. */
+  branches: Map<string, string>;
+  /** Names of the variants listed in `oneOf`/`anyOf` as references. */
+  referencedVariants: Set<string>;
+}
+
+/**
+ * Reads a discriminated union, or returns null when the schema is not one. An explicit mapping
+ * wins; a referenced variant it does not cover is selected by its exact schema name, which is
+ * OpenAPI's implicit mapping rule.
+ */
+export const readDiscriminatedUnion = (schema: OpenAPIV3.SchemaObject): DiscriminatedUnion | null => {
+  const variants = schema.oneOf ?? schema.anyOf;
+  const property = schema.discriminator?.propertyName;
+  if (!variants || !property) return null;
+
+  const branches = new Map<string, string>();
+  for (const [value, target] of Object.entries(schema.discriminator?.mapping ?? {})) {
+    const name = mappingTargetName(target);
+    if (name) branches.set(value, name);
+  }
+
+  const mapped = new Set(branches.values());
+  const referencedVariants = new Set<string>();
+  for (const variant of variants) {
+    if (!isRef(variant)) continue;
+    const name = extractRefName(variant.$ref);
+    if (!name) continue;
+    referencedVariants.add(name);
+    if (!mapped.has(name)) branches.set(name, name);
+  }
+
+  return {property, branches, referencedVariants};
 };
 
 /** The reference form of a mapping value, or throws for anything that does not point into `components.schemas`. */

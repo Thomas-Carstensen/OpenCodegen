@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName} from '../../parser/resolver.js';
-import {readDiscriminatedUnion} from '../typescript/types/discriminator.js';
+import {readDiscriminatedUnion} from '../discriminated-unions.js';
 import {formatCsharpStringLiteral, sanitizeIdentifier} from './identifiers.js';
 
 /** One branch of a discriminated oneOf/anyOf: a $ref variant plus its wire discriminator value. */

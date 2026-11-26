@@ -47,9 +47,12 @@ Run `npx opencodegen --help` for flag details (custom config path, verbose outpu
 src/generated/
 ├── base.ts           # BaseClient, ApiConfig, ApiError
 ├── types.ts          # All interfaces
+├── dates.ts          # Where each schema holds dates (only with dateType 'Date' or 'dayjs')
 ├── pets-client.ts    # PetsClient extends BaseClient
 └── store-client.ts   # StoreClient extends BaseClient
 ```
+
+Client file names are the tag in kebab-case plus `-client`, so the tag `AuditLog` produces `audit-log-client.ts` and the class `AuditLogClient`.
 
 Use it:
 
@@ -163,7 +166,7 @@ client.<operationId>(
   ...pathParams,            // required, positional, in path order
   ...requiredHeaderParams,  // required headers/cookies, positional
   body,                     // if the operation has a request body
-  params,                   // optional object — query parameters
+  params,                   // object — query parameters, required when any query parameter is required
   headerParams,             // optional object — optional headers
   cookieParams,             // optional object — optional cookies
   requestOptions,           // optional — { headers?, signal? }
@@ -183,6 +186,24 @@ const pet = await client.updatePet(
   { signal: ctrl.signal },                // requestOptions
 );
 ```
+
+A query object is only optional when every query parameter in it is. For `GET /consumption` with a required `building` query parameter, the signature is `getConsumption(params: { building: string }, requestOptions?)`, so leaving the argument out is a compile error instead of a 400 from the server.
+
+## Responses and errors
+
+A method returns the parsed body directly. The response `content-type` picks how it is read, the same way the C# target does:
+
+| Declared content type | Return type | Read as |
+|---|---|---|
+| `application/json`, or any `+json` (case and parameters ignored) | the schema's type | parsed JSON, through your `reviver` |
+| `text/*` | `string` | text |
+| anything else (`application/pdf`, `.xlsx`, `image/png`, `application/octet-stream`, ...) | `Blob` | binary |
+
+A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends.
+
+**A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
+
+A non-2xx response throws `ApiError` with `status`, `statusText` and a message that ends with the response text, cut at 500 characters: `HTTP 400: Bad Request - {"title":"Name is required"}`. `body` is the response parsed as JSON and typed as the union of the declared error schemas. **`body` is absent when the response was not JSON, and it can have a different shape for responses your API did not produce**, such as a 401 or 403 from authentication middleware or a 502 from a proxy. Check `status` first, and fall back to `message` when `body` is not what you expect.
 
 ## Dates
 
@@ -207,6 +228,46 @@ const client = new EventsClient({
 });
 ```
 
+## RTK Query
+
+The generated clients are plain classes, so they fit RTK Query through `fakeBaseQuery` and a `queryFn` per endpoint. Pass `api.signal` so RTK can cancel the request, and map `ApiError` to `{ status, data }`, which is the shape RTK Query uses for errors:
+
+```ts
+import { createApi, fakeBaseQuery, type FetchBaseQueryError } from '@reduxjs/toolkit/query/react';
+import { ApiError } from './generated/base.js';
+import { PetsClient } from './generated/pets-client.js';
+import type { Pet } from './generated/types.js';
+import { apiConfig } from './api.js';
+
+const pets = new PetsClient(apiConfig);
+
+const toRtkError = (err: unknown): FetchBaseQueryError =>
+  err instanceof ApiError
+    ? { status: err.status, data: err.body ?? err.message }
+    : { status: 'FETCH_ERROR', error: String(err) };
+
+export const petsApi = createApi({
+  reducerPath: 'petsApi',
+  baseQuery: fakeBaseQuery<FetchBaseQueryError>(),
+  endpoints: (build) => ({
+    getPet: build.query<Pet, number>({
+      queryFn: async (id, api) => {
+        try {
+          return { data: await pets.getPet(id, { signal: api.signal }) };
+        } catch (err) {
+          return { error: toRtkError(err) };
+        }
+      },
+    }),
+  }),
+});
+```
+
+**Dates and the Redux store.** With `dateType: 'Date'` or `'dayjs'`, the responses RTK Query caches hold `Date` or `Dayjs` objects. They are not serializable, so Redux Toolkit's serializable-state check warns about them in development. There are two ways out:
+
+- Use `dateType: 'string'` and convert dates where you display them.
+- Keep the date objects and configure the check, for example `serializableCheck: { ignoredActionPaths: ['payload', 'meta.baseQueryMeta'], ignoredPaths: [petsApi.reducerPath] }` in the `getDefaultMiddleware` options of `configureStore`, or turn the check off for the slice.
+
 ## Config options
 
 | Option | Type | Default | Description |
@@ -220,11 +281,19 @@ const client = new EventsClient({
 | `codegen.int64Type` | `'number' \| 'bigint' \| 'string'` | `'number'` | How to type `format: int64` |
 | `codegen.clientSuffix` | `'Client' \| 'Api'` | `'Client'` | Suffix on generated class names |
 
+### Nullable fields
+
+With `nullableType: 'null'` a nullable field is typed `string | null` and a JSON `null` arrives as `null`.
+
+With `nullableType: 'undefined'` a nullable field is typed `string | undefined` (or `x?: string`), and the client makes the runtime value match: every JSON `null` in a parsed success or error body becomes `undefined`. Your `reviver` still sees the raw wire values first, and the date conversion still runs. Only response bodies are converted. Request bodies are sent as you pass them, and `JSON.stringify` leaves out `undefined` properties.
+
+The ASP.NET nullable-reference shape (`oneOf: [{ type: 'null' }, { $ref: X }]`, also with `anyOf`) is read as a nullable `X`. A union of several non-null branches stays a union.
+
 ## Features
 
 - OpenAPI 3.0 and 3.1 support (including `$dynamicRef` generics, `prefixItems`, `const`, type-array nullability)
 - `allOf` inheritance, `oneOf`/`anyOf` unions, `discriminator` tagged unions
-- Multipart / `FormData` uploads, binary (`Blob`) responses
+- Multipart / `FormData` uploads, responses read by content type (JSON, `text/*` as `string`, anything else as `Blob`)
 - Async dynamic headers (e.g. token refresh), per-request header overrides, `AbortSignal` cancellation
 - Typed error responses (`ApiErrorBody`) and `ApiError` class
 - Optional schema-aware `Date` or `dayjs` conversion of response, request and parameter dates (see [Dates](#dates))
@@ -232,7 +301,11 @@ const client = new EventsClient({
 
 ## Working with .NET specs
 
-**Method names from `operationId`.** Methods are named after the spec's `operationId`. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased — `/api/Dalux/GetMeters` becomes `getMeters`.
+**Method names from `operationId`.** Methods are named after the spec's `operationId`. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. When the fallback gives two operations in one client the same name, generation stops with an error naming both, and setting operation ids is the fix.
+
+**File downloads need a declared content type.** An operation whose 200 response has no `content` in the spec is generated as `void` (TypeScript) or a plain `Task` (C#), so there is nothing to read a file from. Declare the content type on the server, see [Responses and errors](#responses-and-errors).
+
+**Enum-keyed dictionaries (`x-dictionary-key`).** A dictionary schema carrying `"x-dictionary-key": "#/components/schemas/<Enum>"`, where the enum is an integer enum with `x-enum-varnames`, is typed with that enum's member names as keys: `Partial<Record<<Enum>Key, V>>` in TypeScript and `Dictionary<Enum, V>` in C#.
 
 **Integer enum names (`x-enum-varnames`).** OpenCodegen uses the [`x-enum-varnames`](https://github.com/OpenAPITools/openapi-generator/blob/master/docs/templating.md#enum) extension to name integer enum members. Without it, members fall back to synthetic `_0`, `_1`, ... names.
 
@@ -348,9 +421,51 @@ builder.Services.AddHttpClient<StoreClient>(client =>
 
 Then inject `PetsClient`/`StoreClient` directly wherever you need them. Auth, retries, and header injection are `DelegatingHandler`s wired onto the same typed-client registration (`.AddHttpMessageHandler<...>()`) — the generated client deliberately doesn't reinvent that seam.
 
+#### Authentication
+
+Auth belongs on the `HttpClient`, not on the generated client. Add a `DelegatingHandler` to the typed client. Microsoft.Identity.Web ships one for Entra ID (`AddMicrosoftIdentityMessageHandler`), or write your own:
+
+```csharp
+public sealed class BearerTokenHandler(ITokenSource tokens) : DelegatingHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await tokens.GetTokenAsync(ct));
+        return await base.SendAsync(request, ct);
+    }
+}
+
+builder.Services.AddTransient<BearerTokenHandler>();
+builder.Services.AddHttpClient<PetsClient>(client => client.BaseAddress = new Uri("https://api.example.com"))
+    .AddHttpMessageHandler<BearerTokenHandler>();
+```
+
+#### Base address with a path prefix
+
+`HttpClient.BaseAddress` may include a path prefix such as `https://api.example.com/v1`. Generated paths are appended to it, so `GET /pets` goes to `/v1/pets`, with or without a trailing slash on the base address.
+
+#### Custom `JsonSerializerOptions`
+
+Each generated client takes an optional `JsonSerializerOptions` as its second constructor argument. With `AddHttpClient<T>` the typed client is built through dependency injection, so registering a `JsonSerializerOptions` is enough for it to be used:
+
+```csharp
+builder.Services.AddSingleton(new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true });
+builder.Services.AddHttpClient<PetsClient>(client => client.BaseAddress = new Uri("https://api.example.com"));
+```
+
+The client copies the options and adds `NumberHandling.AllowReadingFromString` to the copy, so your instance is never changed. Enum converters ride on `[JsonConverter]` attributes in the generated code, so your options need no converter registration. ASP.NET's own `JsonOptions` (`ConfigureHttpJsonOptions`) is a different object and is not picked up.
+
+#### Testing code that uses a client
+
+The generated clients have no interfaces, they are `sealed`, and their methods are not virtual. To test code that calls one, either mock `HttpMessageHandler` and pass an `HttpClient` built on it to the real client, or put an interface of your own in front of it and mock that. Because every generated class is `partial`, the client can implement your interface from a file in your project, with no wrapper class: `public partial class PetsClient : IPetsClient { }`.
+
+#### Coming from NSwag
+
+Generated DTOs use `required` members and `init` accessors. Code that creates a DTO with `new Pet()` and assigns properties later no longer compiles: set every `required` property in the object initializer, or use `setterStyle: 'set'` for mutable properties. A `required` property is a compile-time rule only. It does not make the property non-null, and the JSON deserializer fills it from the response.
+
 #### Binary responses
 
-An operation with a binary response (`image/*`, `application/pdf`, `application/octet-stream`, ...) returns `FileResponse` — dispose it once you're done reading `Stream`:
+An operation with a binary response (`image/*`, `application/pdf`, `application/octet-stream`, `.xlsx`, ...) returns `FileResponse` — dispose it once you're done reading `Stream`. A `text/*` response returns `string`, and JSON (`application/json` or `+json`) returns the schema's type. The spec has to declare the content type, because a 200 with no `content` is generated as a plain `Task`:
 
 ```csharp
 using var photo = await pets.DownloadPetPhotoAsync(123);
@@ -379,7 +494,8 @@ Several TypeScript knobs don't exist here because C# already has one exact answe
 - `$dynamicRef`/`$dynamicAnchor` generics → real C# generic types (`PagedResult<T>`)
 - Integer enums honor `x-enum-varnames`; string enums get a generated `JsonConverter` so non-identifier wire values (`"in-progress"`, `"n/a"`) still round-trip
 - Binary requests/responses (`Stream` / `FileResponse`), multipart uploads (nested objects rejected — same reasoning as the TS `FormData` limitation)
-- `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas
+- `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas. The message ends with the response text, cut at 500 characters, and `ResponseBody` holds the raw text. `Body` on `ApiException<TError>` is null when the response is not that schema's JSON, which is the case for responses the API did not produce, such as a 401 or 403 from authentication middleware.
+- Every generated class is `partial` (clients, DTOs and `BaseClient`), so you can extend one from a separate file in your project
 - Inline object schemas with no name in `components.schemas` are synthesized into their own type (`Asset.data` → `AssetData`) rather than rejected
 
 ### C# limitations
@@ -388,7 +504,7 @@ Rejected with a named error, not silently dropped or under-typed — **stricter 
 
 - **Undiscriminated `oneOf`/`anyOf`** (no `discriminator`, more than one branch) — C# has no union type and OpenCodegen doesn't generate a union-wrapper. Add a `discriminator` or restructure the schema.
 - **`deepObject` query style**, **nested objects inside a multipart field**, **`application/x-www-form-urlencoded` bodies**, **`text/event-stream` responses** — same cuts as the TS target makes (or a new C#-only guard for the same shape).
-- **A top-level schema with no object/enum/`allOf`/discriminated shape** (a bare primitive/array alias, or a bare `$ref`, directly in `components.schemas`) — C# has no type-alias equivalent. Give it a home as a property of a named object instead.
+- **A top-level schema with no object/enum/`allOf`/discriminated shape** (an array alias, or a bare `$ref`, directly in `components.schemas`) — C# has no type-alias equivalent. Give it a home as a property of a named object instead. A bare primitive alias (`type: string`) or an any-JSON `{}` schema is not an error: it is substituted wherever it is referenced (`JsonElement` for `{}`).
 - A synthesized inline-type name that collides with an existing schema or another synthesized name.
 
 Also inherited from the base parser: external file `$ref` / URL `$ref` are unsupported, and Swagger 2.0 is rejected with a conversion hint — same as the TypeScript target.

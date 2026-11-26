@@ -1,4 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
+import {bareMediaType as bare, isJsonContentType, isTextContentType} from '../content-types.js';
 
 /**
  * The four content-type families the C# generator distinguishes: `json` -> typed `T`
@@ -20,12 +21,9 @@ const MULTIPART_FORM_DATA = 'multipart/form-data';
 const FORM_URLENCODED = 'application/x-www-form-urlencoded';
 const EVENT_STREAM = 'text/event-stream';
 
-/** Bare media type, lower-cased, with any parameters stripped (`application/json; charset=utf-8`). */
-const bare = (contentType: string): string => contentType.split(';')[0]!.trim().toLowerCase();
-
-/** JSON family: `application/json` or any `+json` suffix, whatever its case or parameters. */
-export const isJson = (contentType: string): boolean => bare(contentType) === 'application/json' || bare(contentType).endsWith('+json');
-const isText = (contentType: string): boolean => bare(contentType).startsWith('text/');
+/** JSON family, as every generator reads it; see `../content-types.ts`. */
+export const isJson = isJsonContentType;
+const isText = isTextContentType;
 
 /** `application/x-www-form-urlencoded` and `text/event-stream` are rejected in both directions, unconditionally. */
 const rejectUnconditionally = (contentType: string, operationId: string, direction: ContentDirection): void => {

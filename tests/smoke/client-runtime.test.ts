@@ -1,0 +1,232 @@
+import {describe, test, expect, beforeAll, afterAll, afterEach} from 'bun:test';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import type {OpenAPIV3} from 'openapi-types';
+import {generateCode, writeGeneratedFiles} from '../../src/codegen/index.js';
+import type {CodegenConfig, OpenCodegenConfig} from '../../src/config/schema.js';
+
+// Generates a client from a small inline spec through the real write path, imports it and drives it against a stubbed
+// fetch: how a response is read by its content type, what an empty body returns, what `nullableType: 'undefined'` does
+// to a parsed null, and what an error's message carries. Generated text cannot show any of this running.
+
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const spec: OpenAPIV3.Document = {
+  openapi: '3.0.3',
+  info: {title: 'Runtime', version: '1'},
+  paths: {
+    '/sheet': {get: {tags: ['things'], operationId: 'getSheet', responses: {'200': {description: 'OK', content: {[XLSX]: {schema: {type: 'string', format: 'binary'}}}}}}},
+    '/note': {get: {tags: ['things'], operationId: 'getNote', responses: {'200': {description: 'OK', content: {'text/plain': {schema: {type: 'string'}}}}}}},
+    '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
+    '/pet': {
+      get: {
+        tags: ['things'],
+        operationId: 'getPet',
+        responses: {
+          '200': {description: 'OK', content: {'application/json; charset=utf-8': {schema: {$ref: '#/components/schemas/Pet'}}}},
+          '400': {description: 'Bad', content: {'application/problem+json': {schema: {$ref: '#/components/schemas/Problem'}}}},
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Pet: {
+        type: 'object',
+        properties: {
+          name: {type: 'string', nullable: true},
+          tags: {type: 'array', items: {type: 'string', nullable: true}},
+          owner: {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]},
+          born: {type: 'string', format: 'date-time', nullable: true},
+        },
+      },
+      Owner: {type: 'object', properties: {name: {type: 'string', nullable: true}}},
+      Problem: {type: 'object', properties: {title: {type: 'string', nullable: true}, at: {type: 'string', format: 'date-time'}}},
+    },
+  },
+};
+
+interface ThingsClient {
+  getSheet(): Promise<Blob | undefined>;
+  getNote(): Promise<string | undefined>;
+  ping(): Promise<undefined>;
+  getPet(): Promise<Record<string, unknown>>;
+}
+type ThingsClientClass = new (config: {baseUrl: string; reviver?: (key: string, value: unknown) => unknown}) => ThingsClient;
+
+interface CaughtError extends Error {
+  status: number;
+  body?: Record<string, unknown>;
+}
+
+const realFetch = globalThis.fetch;
+
+/** Answers every request with one response. */
+const stubFetch = (body: BodyInit | null, init: ResponseInit): void => {
+  globalThis.fetch = (async () => new Response(body, init)) as unknown as typeof fetch;
+};
+
+const stubJson = (body: unknown, status = 200, contentType = 'application/json'): void =>
+  stubFetch(JSON.stringify(body), {status, statusText: status === 400 ? 'Bad Request' : 'OK', headers: {'content-type': contentType}});
+
+const workDirs: string[] = [];
+
+const generateClient = async (codegen: Partial<CodegenConfig>): Promise<ThingsClientClass> => {
+  const dir = mkdtempSync(join(tmpdir(), 'opencodegen-runtime-'));
+  workDirs.push(dir);
+  const config: OpenCodegenConfig = {
+    source: 'spec',
+    target: dir,
+    codegen: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null', ...codegen},
+  };
+  await writeGeneratedFiles(generateCode(structuredClone(spec), config), dir);
+  const module = (await import(join(dir, 'things-client.ts'))) as {ThingsClient: ThingsClientClass};
+  return module.ThingsClient;
+};
+
+const caught = async (call: Promise<unknown>): Promise<CaughtError> => (await call.catch((error: unknown) => error)) as CaughtError;
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+afterAll(() => {
+  for (const dir of workDirs) rmSync(dir, {recursive: true, force: true});
+});
+
+describe('reading a success response by its content type', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  });
+
+  test('a declared binary type such as .xlsx is returned as a Blob, not parsed as JSON', async () => {
+    stubFetch(new Uint8Array([80, 75, 3, 4]), {headers: {'content-type': XLSX}});
+
+    const sheet = (await client.getSheet()) as Blob;
+
+    expect(sheet).toBeInstanceOf(Blob);
+    expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
+  });
+
+  test('text/* is returned as a string, and an empty one as undefined', async () => {
+    stubFetch('hello', {headers: {'content-type': 'text/plain; charset=utf-8'}});
+    const note = await client.getNote();
+
+    stubFetch('', {headers: {'content-type': 'text/plain'}});
+    const empty = await client.getNote();
+
+    expect(note).toBe('hello');
+    expect(empty).toBeUndefined();
+  });
+
+  test('a 2xx without a body returns undefined whether it sends content-length 0, an empty JSON body or no content type', async () => {
+    stubFetch(null, {status: 200, headers: {'content-length': '0'}});
+    const noContent = await client.ping();
+
+    stubFetch('', {status: 200, headers: {'content-type': 'application/json'}});
+    const emptyJson = await client.ping();
+
+    stubFetch('', {status: 200});
+    const bare = await client.ping();
+
+    expect([noContent, emptyJson, bare]).toEqual([undefined, undefined, undefined]);
+  });
+
+  test('a JSON content type with parameters, or a +json suffix, is parsed', async () => {
+    stubJson({name: 'rex'}, 200, 'application/json; charset=utf-8');
+    const plain = await client.getPet();
+
+    stubJson({name: 'tom'}, 200, 'application/vnd.api+json');
+    const suffixed = await client.getPet();
+
+    expect([plain.name, suffixed.name]).toEqual(['rex', 'tom']);
+  });
+});
+
+describe('nullableType', () => {
+  const wire = {name: null, tags: ['a', null], owner: {name: null}, born: '2026-11-26T10:30:00Z'};
+
+  test("'undefined' turns every parsed null into undefined, in success and error bodies", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({baseUrl: 'https://api.test'});
+
+    stubJson(wire);
+    const pet = await client.getPet();
+    stubJson({title: null, at: 'x'}, 400, 'application/problem+json');
+    const error = await caught(client.getPet());
+
+    expect(pet.name).toBeUndefined();
+    expect(pet.tags).toEqual(['a', undefined]);
+    expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
+    expect(error.body!.title).toBeUndefined();
+  });
+
+  test("'null' leaves a parsed null as it is", async () => {
+    const client = new (await generateClient({nullableType: 'null'}))({baseUrl: 'https://api.test'});
+
+    stubJson(wire);
+    const pet = await client.getPet();
+
+    expect(pet.name).toBeNull();
+    expect(pet.tags).toEqual(['a', null]);
+  });
+
+  test("'undefined' still lets the reviver see the raw null, and still converts dates", async () => {
+    const seen: unknown[] = [];
+    const client = new (await generateClient({nullableType: 'undefined', dateType: 'Date'}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => {
+        if (key === 'name') seen.push(value);
+        return value;
+      },
+    });
+
+    stubJson(wire);
+    const pet = await client.getPet();
+
+    // `name` is read on the pet and on its owner.
+    expect(seen).toEqual([null, null]);
+    expect(pet.name).toBeUndefined();
+    expect(pet.born).toBeInstanceOf(Date);
+  });
+});
+
+describe('an error carries the server text', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  });
+
+  test('the message ends with the response text and the typed body is still parsed', async () => {
+    stubJson({title: 'Name is required'}, 400, 'application/problem+json');
+
+    const error = await caught(client.getPet());
+
+    expect(error.message).toBe('HTTP 400: Bad Request - {"title":"Name is required"}');
+    expect(error.status).toBe(400);
+    expect(error.body).toEqual({title: 'Name is required'});
+  });
+
+  test('a response that is not JSON still puts its text in the message and leaves the body absent', async () => {
+    stubFetch('<html>upstream down</html>', {status: 502, statusText: 'Bad Gateway', headers: {'content-type': 'text/html'}});
+
+    const error = await caught(client.getPet());
+
+    expect(error.message).toBe('HTTP 502: Bad Gateway - <html>upstream down</html>');
+    expect(error.body).toBeUndefined();
+  });
+
+  test('the text is cut at 500 characters, and an empty body leaves the message as it was', async () => {
+    stubFetch('x'.repeat(2000), {status: 500, statusText: 'Server Error'});
+    const long = await caught(client.getPet());
+
+    stubFetch('', {status: 401, statusText: 'Unauthorized'});
+    const empty = await caught(client.getPet());
+
+    expect(long.message).toBe(`HTTP 500: Server Error - ${'x'.repeat(500)}...`);
+    expect(empty.message).toBe('HTTP 401: Unauthorized');
+  });
+});

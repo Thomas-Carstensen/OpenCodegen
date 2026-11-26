@@ -19,6 +19,28 @@ export const isNullable = (schema: OpenAPIV3.SchemaObject): boolean => {
   return false;
 };
 
+type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
+
+/** `{type: 'null'}`, or its type-array form. A `$ref` is never a null branch. */
+export const isNullBranch = (schema: SchemaOrRef): boolean => {
+  if (isRef(schema)) return false;
+  const type = (schema as unknown as SchemaWith31Type).type;
+  return Array.isArray(type) ? type.length > 0 && type.every((t) => t === 'null') : type === 'null';
+};
+
+/**
+ * The branch of the ASP.NET nullable wrapper (`oneOf`/`anyOf`: `[{type: 'null'}, X]`, a `$ref` cannot carry a type
+ * array, so this is how a nullable reference is written), or null when the schema is not that shape: exactly one
+ * non-null branch next to at least one null branch. A union of several non-null branches is a real union.
+ */
+export const getNullableWrapperBranch = (schema: SchemaOrRef): SchemaOrRef | null => {
+  if (isRef(schema)) return null;
+  const variants = schema.oneOf ?? schema.anyOf;
+  if (!variants || variants.length < 2) return null;
+  const nonNull = variants.filter((variant) => !isNullBranch(variant));
+  return nonNull.length === 1 && nonNull.length < variants.length ? nonNull[0]! : null;
+};
+
 /** Non-null members of a schema's `type` field (empty array if `type` is undefined). */
 export const getNonNullTypes = (schema: OpenAPIV3.SchemaObject): string[] => {
   const s = schema as unknown as SchemaWith31Type;

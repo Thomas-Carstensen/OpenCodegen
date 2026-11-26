@@ -1,6 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {resolveIfRef} from '../../../parser/resolver.js';
+import {getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
 import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
@@ -48,39 +48,46 @@ export const getMultipartBodyType = (
   const propParts: string[] = [];
   const fieldTypes: string[] = [];
 
+  // `getNonNullTypes` rather than `type === 'array'`: OAS 3.1 writes a nullable array as `type: ['array', 'null']`.
+  const arrayItemsOf = (schema: OpenAPIV3.SchemaObject): OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | undefined =>
+    getNonNullTypes(schema).includes('array') ? (schema as OpenAPIV3.ArraySchemaObject).items : undefined;
+
+  // Objects without a `properties` list are not nested objects, so they stay unflagged.
+  const isNestedObject = (schema: OpenAPIV3.SchemaObject): boolean =>
+    getNonNullTypes(schema).includes('object') && schema.format !== 'binary' && schema.properties !== undefined;
+
+  // A field that is a `$ref` keeps its name (an enum stays the enum, not its `string`); `fieldTypeOf` is that rule.
+  const fieldTypeOf = (field: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject): string => {
+    const resolvedField = resolveIfRef<OpenAPIV3.SchemaObject>(doc, field);
+    return resolvedField.format === 'binary' ? 'Blob' : getTypeFromSchema(field, config, generics);
+  };
+
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
     const resolvedPropSchema = resolveIfRef<OpenAPIV3.SchemaObject>(doc, propSchema);
 
-    if (
-      resolvedPropSchema.type === 'object' &&
-      resolvedPropSchema.format !== 'binary' &&
-      resolvedPropSchema.properties
-    ) {
+    if (isNestedObject(resolvedPropSchema)) {
       throw new Error(
-        `Multipart upload endpoint ${operationId} has nested object property '${propName}'.\n` +
+        `Multipart upload endpoint ${operationId} has nested object property '${propName}'.
+` +
           `  FormData cannot represent nested objects; flatten the schema or use application/json instead.`,
       );
     }
 
-    let tsType: string;
-    if (resolvedPropSchema.format === 'binary') {
-      tsType = 'Blob';
-    } else {
-      tsType = getTypeFromSchema(resolvedPropSchema, config, generics);
-    }
+    let tsType = fieldTypeOf(propSchema);
 
-    if (resolvedPropSchema.type === 'array' && resolvedPropSchema.items) {
-      const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, resolvedPropSchema.items);
+    const items = arrayItemsOf(resolvedPropSchema);
+    if (items) {
+      const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, items);
 
-      if (resolvedItems.type === 'object' && resolvedItems.format !== 'binary' && resolvedItems.properties) {
+      if (isNestedObject(resolvedItems)) {
         throw new Error(
-          `Multipart upload endpoint ${operationId} has nested object property '${propName}' (array of objects).\n` +
+          `Multipart upload endpoint ${operationId} has nested object property '${propName}' (array of objects).
+` +
             `  FormData cannot represent nested objects; flatten the schema or use application/json instead.`,
         );
       }
 
-      const itemType = resolvedItems.format === 'binary' ? 'Blob' : getTypeFromSchema(resolvedItems, config, generics);
-      tsType = `${itemType}[]`;
+      tsType = `${fieldTypeOf(items)}[]`;
     }
 
     const opt = required.has(propName) ? '' : '?';

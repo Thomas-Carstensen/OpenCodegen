@@ -1,8 +1,9 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
+import {isRef, extractRefName, getNonNullTypes, getNullableWrapperBranch, resolveIfRef} from '../../../parser/resolver.js';
 import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
 import {SUCCESS_CODES} from '../../operations.js';
+import {findJsonContent, isTextContentType} from '../../content-types.js';
 import {readDictionaryKeyEnum} from '../../schema-extensions.js';
 import {enumKeyedRecordType} from '../types.js';
 
@@ -11,9 +12,6 @@ const NEVER_IMPORTED_TYPES = new Set([
   'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob', 'Date',
   'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
 ]);
-
-const CONTENT_TYPE_JSON = 'application/json';
-const CONTENT_TYPE_OCTET_STREAM = 'application/octet-stream';
 
 /** Resolves an instantiation (named or inline) to a TypeScript type string like "Template<X, Y>", recursing each binding through `getTypeFromSchema`. */
 export const resolveInstantiation = (
@@ -71,6 +69,10 @@ export const getTypeFromSchema = (
   }
 
   const schemaObj = schema as OpenAPIV3.SchemaObject;
+
+  // The nullable wrapper `oneOf: [{type: 'null'}, X]` is X, as a 3.1 `type: [.., 'null']` is its non-null type here.
+  const wrapped = getNullableWrapperBranch(schemaObj);
+  if (wrapped) return getTypeFromSchema(wrapped, config, generics);
 
   // OAS 3.1 type array (e.g. { type: ['string', 'null'] })
   if (Array.isArray((schemaObj as unknown as {type?: unknown}).type)) {
@@ -197,7 +199,7 @@ type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 export const getErrorResponseSchema = (
   response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
   doc: OpenAPIV3.Document,
-): Schema | undefined => resolveIfRef<OpenAPIV3.ResponseObject>(doc, response).content?.[CONTENT_TYPE_JSON]?.schema;
+): Schema | undefined => findJsonContent(resolveIfRef<OpenAPIV3.ResponseObject>(doc, response).content)?.schema;
 
 /** The error response type from a response object, or null when it has no JSON schema. */
 export const getErrorResponseType = (
@@ -210,12 +212,15 @@ export const getErrorResponseType = (
   return schema ? getTypeFromSchema(schema, config, generics) : null;
 };
 
-/** What an operation returns on success: a JSON schema, a binary body, or nothing. */
-export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'blob'} | {kind: 'void'};
+/** What an operation returns on success: a JSON schema, text, a binary body, or nothing. */
+export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
 
 /**
- * The success response an operation's method returns: the first success code, in precedence order, with JSON or
- * binary content. A `$ref`'d success response is always resolved — skipping one would silently degrade it to `void`.
+ * The success response an operation's method returns: the first success code, in precedence order, with declared
+ * content. The content type picks the family, in the same fixed precedence as the C# generator: JSON (`application/json`
+ * or `+json`) is the schema's type, then `text/*` is a `string`, and any other declared content type is a `Blob`.
+ * A JSON response with no schema is `unknown`. A `$ref`'d success response is always resolved, as skipping one would
+ * silently degrade it to `void`.
  */
 export const findSuccessResponse = (
   responses: OpenAPIV3.ResponsesObject | undefined,
@@ -228,14 +233,16 @@ export const findSuccessResponse = (
     if (!rawResponse) continue;
 
     const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
-    if (!content) {
+    const contentTypes = Object.keys(content ?? {});
+    if (contentTypes.length === 0) {
       if (code === '204') return {kind: 'void'};
       continue;
     }
 
-    const schema = content[CONTENT_TYPE_JSON]?.schema;
-    if (schema) return {kind: 'json', schema};
-    if (content[CONTENT_TYPE_OCTET_STREAM] !== undefined) return {kind: 'blob'};
+    const json = findJsonContent(content);
+    if (json) return {kind: 'json', schema: json.schema ?? {}};
+    if (contentTypes.some(isTextContentType)) return {kind: 'text'};
+    return {kind: 'blob'};
   }
 
   return {kind: 'void'};
@@ -249,8 +256,16 @@ export const getResponseType = (
   doc: OpenAPIV3.Document,
 ): string => {
   const success = findSuccessResponse(responses, doc);
-  if (success.kind === 'json') return getTypeFromSchema(success.schema, config, generics);
-  return success.kind === 'blob' ? 'Blob' : 'void';
+  switch (success.kind) {
+    case 'json':
+      return getTypeFromSchema(success.schema, config, generics);
+    case 'text':
+      return 'string';
+    case 'blob':
+      return 'Blob';
+    case 'void':
+      return 'void';
+  }
 };
 
 /** The request body type for an operation, or null if none. `requestBody` is always pre-resolved by `walkOperations`, so this never sees a `ReferenceObject`. */
@@ -259,6 +274,6 @@ export const getRequestBodyType = (
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
-  const schema = requestBody?.content?.[CONTENT_TYPE_JSON]?.schema;
+  const schema = requestBody?.content?.['application/json']?.schema;
   return schema ? getTypeFromSchema(schema, config, generics) : null;
 };

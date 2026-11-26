@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
+import {isRef, extractRefName, getNonNullTypes, isNullBranch} from '../../parser/resolver.js';
 import {tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
-import {readDiscriminatedUnion} from './types/discriminator.js';
+import {readDiscriminatedUnion} from '../discriminated-unions.js';
 
 /** The two string formats the type emitter turns into a date object. */
 export type DateKind = 'date' | 'date-time';
@@ -105,13 +105,6 @@ const containsDateFormat = (node: unknown): boolean => {
   if (!node || typeof node !== 'object') return false;
   if (isDateKind((node as {format?: string}).format)) return true;
   return Object.values(node).some(containsDateFormat);
-};
-
-/** `{type: 'null'}`, or its type-array form. */
-const isNullBranch = (schema: Schema): boolean => {
-  if (isRef(schema)) return false;
-  const type = (schema as Schema31).type;
-  return Array.isArray(type) ? type.length > 0 && type.every((t) => t === 'null') : type === 'null';
 };
 
 const mergeReach = (parts: Reach[]): Reach => ({
