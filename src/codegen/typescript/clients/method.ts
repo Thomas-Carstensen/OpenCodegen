@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase, formatPropertyName, quotedKey} from '../types.js';
+import {getNonNullTypes} from '../../../parser/resolver.js';
+import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier} from '../types.js';
 import type {GenericsClassification} from '../../generics.js';
 import {getTypeFromSchema} from './type-resolution.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
@@ -8,6 +9,56 @@ import {toSafeVarName, type ParsedOperation} from './operations.js';
 
 /** Request options that can be passed to each method. */
 export const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
+
+/** Argument names every generated method declares itself, after the spec's positional params. */
+const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions']);
+
+/**
+ * Hands out positional argument names in signature order. A name that matches one of the
+ * method's own arguments or an earlier positional one gets a `Param` suffix (`Param2`, ...),
+ * since a duplicate parameter name is a compile error in the generated client.
+ */
+const createArgNamer = (): ((preferred: string) => string) => {
+  const taken = new Set(RESERVED_ARG_NAMES);
+  return (preferred) => {
+    let name = taken.has(preferred) ? `${preferred}Param` : preferred;
+    for (let n = 2; taken.has(name); n++) name = `${preferred}Param${n}`;
+    taken.add(name);
+    return name;
+  };
+};
+
+/**
+ * Build the generated path expression. Each `{name}` occurrence becomes the
+ * percent-encoded value, so a `/`, `?` or space in a value cannot change which resource is
+ * requested. Literal pieces are emitted as JSON string literals, so no spec text can end up
+ * interpreted inside a template literal.
+ */
+const buildPathExpression = (
+  path: string,
+  operationName: string,
+  pathParams: OpenAPIV3.ParameterObject[],
+  argNames: Map<OpenAPIV3.ParameterObject, string>,
+): string => {
+  const pieces = path.split(/(\{[^}]+\})/).filter((piece) => piece !== '');
+  const parts = pieces.map((piece) => {
+    const template = /^\{([^}]+)\}$/.exec(piece);
+    if (!template) return JSON.stringify(piece);
+    const param = pathParams.find((p) => p.name === template[1]);
+    if (!param) {
+      throw new Error(
+        `Operation '${operationName}': path "${path}" uses {${template[1]}}, but no path parameter with that name is declared.`,
+      );
+    }
+    const arg = argNames.get(param)!;
+    const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
+    // OAS `simple` style: array items are comma-separated, each item encoded on its own.
+    return schema && getNonNullTypes(schema).includes('array')
+      ? `${arg}.map((v) => encodeURIComponent(String(v))).join(',')`
+      : `encodeURIComponent(String(${arg}))`;
+  });
+  return parts.length > 0 ? parts.join(' + ') : "''";
+};
 
 /** Generates a single client method for an operation. */
 export const generateMethod = (
@@ -31,22 +82,23 @@ export const generateMethod = (
   // Fixed argument order (breaking change if reordered): path params, required header params,
   // required cookie params, body, params?, headerParams?, cookieParams?, requestOptions? (always last).
   const args: string[] = [];
+  const argName = createArgNamer();
+
+  // Positional args, keyed by the parameter object so the body below uses the same claimed name.
+  const positionalNames = new Map<OpenAPIV3.ParameterObject, string>();
 
   for (const param of pathParams) {
     const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
-    const name = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
+    const preferred = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
+    const name = argName(isValidIdentifier(preferred) ? preferred : toSafeVarName(param.name));
+    positionalNames.set(param, name);
     args.push(`${name}: ${type}`);
   }
 
-  for (const param of requiredHeaderParams) {
+  for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
     const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
-    const name = toSafeVarName(param.name);
-    args.push(`${name}: ${type}`);
-  }
-
-  for (const param of requiredCookieParams) {
-    const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
-    const name = toSafeVarName(param.name);
+    const name = argName(toSafeVarName(param.name));
+    positionalNames.set(param, name);
     args.push(`${name}: ${type}`);
   }
 
@@ -80,17 +132,11 @@ export const generateMethod = (
 
   args.push(`requestOptions?: ${REQUEST_OPTIONS_TYPE}`);
 
-  let pathExpr = op.path;
-  for (const param of pathParams) {
-    const name = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
-    pathExpr = pathExpr.replace(`{${param.name}}`, `\${${name}}`);
-  }
-
-  const pathString = pathParams.length > 0 ? `\`${pathExpr}\`` : `'${op.path}'`;
+  const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames);
 
   // Serializes a required positional param; arrays join with comma (the only style OAS allows for headers/cookies).
   const requiredParamValueExpr = (param: OpenAPIV3.ParameterObject): string => {
-    const varName = toSafeVarName(param.name);
+    const varName = positionalNames.get(param)!;
     const schema = param.schema as OpenAPIV3.SchemaObject | undefined;
     return schema?.type === 'array'
       ? `${varName}.map(String).join(',')`
@@ -191,7 +237,7 @@ export const generateMethod = (
   }
 
   for (const param of pathParams) {
-    const name = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
+    const name = positionalNames.get(param)!;
     const desc = param.description ? ` - ${param.description}` : '';
     jsDocLines.push(`   * @param ${name}${desc}`);
     // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
@@ -214,14 +260,8 @@ export const generateMethod = (
     jsDocLines.push('   * @param params - Query parameters');
   }
 
-  for (const param of requiredHeaderParams) {
-    const varName = toSafeVarName(param.name);
-    const desc = param.description ? ` - ${param.description}` : '';
-    jsDocLines.push(`   * @param ${varName}${desc}`);
-  }
-
-  for (const param of requiredCookieParams) {
-    const varName = toSafeVarName(param.name);
+  for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
+    const varName = positionalNames.get(param)!;
     const desc = param.description ? ` - ${param.description}` : '';
     jsDocLines.push(`   * @param ${varName}${desc}`);
   }

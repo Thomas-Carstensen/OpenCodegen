@@ -126,7 +126,7 @@ describe('generateClients', () => {
     const content = files.get('pets-client.ts')!;
 
     expect(content).toContain('async getPet(petId: number, requestOptions?:');
-    expect(content).toContain('`/pets/${petId}`');
+    expect(content).toContain(`"/pets/" + encodeURIComponent(String(petId))`);
   });
 
   test('handles query parameters', () => {
@@ -1267,7 +1267,7 @@ describe('query array style/explode serialization', () => {
 });
 
 describe('path and header array behavior (pinning existing behavior)', () => {
-  test('path array param is interpolated via template literal (String([1,2,3]) = "1,2,3")', () => {
+  test('path array param encodes each item and joins with commas (OAS simple style)', () => {
     const doc = createDoc({
       '/items/{ids}': {
         get: {
@@ -1289,7 +1289,7 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain('`/items/${ids}`');
+    expect(content).toContain(`"/items/" + ids.map((v) => encodeURIComponent(String(v))).join(',')`);
     expect(content).toContain('ids: number[]');
   });
 
@@ -1317,6 +1317,51 @@ describe('path and header array behavior (pinning existing behavior)', () => {
 
     expect(content).toContain("'X-Ids':");
     expect(content).toContain(".map(String).join(',')");
+  });
+});
+
+describe('path parameter encoding and naming', () => {
+  const pathParam = (name: string): OpenAPIV3.ParameterObject => ({name, in: 'path', required: true, schema: {type: 'string'}});
+
+  test('encodes every occurrence of a repeated path parameter', () => {
+    const doc = createDoc({
+      '/files/{name}/copies/{name}': {get: {tags: ['Files'], operationId: 'copy', parameters: [pathParam('name')], responses: {'204': {description: 'OK'}}}},
+    });
+    const content = generateClients(doc, defaultConfig).get('files-client.ts')!;
+
+    expect(content).toContain(`"/files/" + encodeURIComponent(String(name)) + "/copies/" + encodeURIComponent(String(name))`);
+  });
+
+  test('throws when the path uses a template no parameter declares', () => {
+    const doc = createDoc({'/files/{name}': {get: {tags: ['Files'], operationId: 'get', responses: {'204': {description: 'OK'}}}}});
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(/uses \{name\}, but no path parameter/);
+  });
+
+  test('renames a path parameter that clashes with a generated argument', () => {
+    const doc = createDoc({
+      '/things/{body}': {
+        put: {
+          tags: ['Things'],
+          operationId: 'put',
+          parameters: [pathParam('body')],
+          requestBody: {content: {'application/json': {schema: {type: 'string'}}}},
+          responses: {'204': {description: 'OK'}},
+        },
+      },
+    });
+    const content = generateClients(doc, defaultConfig).get('things-client.ts')!;
+
+    expect(content).toContain('async put(bodyParam: string, body: string');
+    expect(content).toContain('encodeURIComponent(String(bodyParam))');
+  });
+
+  test('turns a path parameter name that is not an identifier into a safe argument name', () => {
+    const doc = createDoc({'/pets/{pet-id}': {get: {tags: ['Pets'], operationId: 'get', parameters: [pathParam('pet-id')], responses: {'204': {description: 'OK'}}}}});
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain('async get(petId: string');
+    expect(content).toContain('encodeURIComponent(String(petId))');
   });
 });
 
@@ -1352,7 +1397,7 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const content = files.get('widgets-client.ts')!;
 
     expect(content).toContain('getWidget(widgetId: number');
-    expect(content).toContain('`/widgets/${widgetId}`');
+    expect(content).toContain(`"/widgets/" + encodeURIComponent(String(widgetId))`);
   });
 
   test('an operation-level $ref query parameter is serialized', () => {
@@ -2193,10 +2238,12 @@ describe('operationId fallback to last path segment', () => {
     expect(content).not.toContain('async getMeters(');
   });
 
+  const idPathParam: OpenAPIV3.ParameterObject = {name: 'id', in: 'path', required: true, schema: {type: 'string'}};
+
   test('skips template segments and uses last non-template', () => {
     const doc = createDoc({
       '/api/users/{id}/orders': {
-        get: {tags: ['users'], responses: {'200': {description: 'OK'}}},
+        get: {tags: ['users'], parameters: [idPathParam], responses: {'200': {description: 'OK'}}},
       },
     });
 
@@ -2209,7 +2256,7 @@ describe('operationId fallback to last path segment', () => {
   test('falls back to method+slug for template-only paths', () => {
     const doc = createDoc({
       '/{id}': {
-        get: {tags: ['root'], responses: {'200': {description: 'OK'}}},
+        get: {tags: ['root'], parameters: [idPathParam], responses: {'200': {description: 'OK'}}},
       },
     });
 
