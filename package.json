@@ -1,6 +1,6 @@
 {
   "name": "opencodegen",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Generate typed API clients from OpenAPI specifications",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,7 +22,8 @@
     "build:cli": "bun build src/cli/index.ts --outfile dist/cli/index.js --target node",
     "build:lib": "bun build src/index.ts --outfile dist/index.js --target node",
     "build:types": "tsc --emitDeclarationOnly",
-    "build": "bun run build:cli && bun run build:lib && bun run build:types",
+    "clean": "bun -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\"",
+    "build": "bun run clean && bun run build:cli && bun run build:lib && bun run build:types",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "test:smoke": "bun run build && bun test tests/smoke",
@@ -33,6 +34,8 @@
     "openapi",
     "codegen",
     "typescript",
+    "csharp",
+    "dotnet",
     "api-client"
   ],
   "author": "Thomas Carstensen (https://github.com/Thomas-Carstensen)",

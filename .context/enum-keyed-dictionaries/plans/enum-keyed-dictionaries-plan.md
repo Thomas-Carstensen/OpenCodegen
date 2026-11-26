@@ -1,5 +1,7 @@
 ---
-status: active
+status: done
+done: 2026-11-26
+branch: feature/0.4.0-release
 ---
 # Enum-Keyed Dictionaries Plan
 

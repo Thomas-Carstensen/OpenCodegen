@@ -1,5 +1,7 @@
 ---
-status: active
+status: done
+done: 2026-11-26
+branch: feature/0.4.0-release
 ---
 # Schema-Aware Dates Plan
 
@@ -28,8 +30,10 @@ Chunk 1 lands before chunk 2, because chunk 2 consumes the analysis's answers fo
 
 ## Execution
 
-- **Chunk 1: date layout analysis and the layout file** (stages 2 and 3, apart from the base import). Implementer agent. Done when every Behaviour item under stage 2 holds, stage 3's "written only when needed" holds for the file itself, the discriminator fix is in with its tests, and `bun run typecheck` and `bun test` pass. Tree green.
-- **Chunk 2: runtime, client methods and the dayjs cleanup** (stages 3's base import and default-output items, 4, 5, 6 and 7). Implementer agent. Done when every Behaviour item under those stages holds, the runtime test of the generated client passes, and these pass: `bun run typecheck`, `bun test`, `bun run test:smoke`, and a real consumer spec compiled with `tsc --strict` for `dateType` `'string'`, `'Date'` and `'dayjs'`. Tree green.
+- [done] **Chunk 1: date layout analysis and the layout file** Files: `src/codegen/typescript/dates.ts` (new), `src/codegen/index.ts`, `src/codegen/typescript/types/discriminator.ts`, `src/codegen/discriminated-unions.ts`, `tests/codegen/typescript/dates.test.ts` (new), `tests/fixtures/dates-spec.json` (new), `tests/codegen/typescript/types.test.ts`. Committed together with chunk 2, because the generated layout file imports the layout type that chunk 2 adds to the base.
+  Stages 2 and 3, apart from the base import. Implementer agent. Done when every Behaviour item under stage 2 holds, stage 3's "written only when needed" holds for the file itself, the discriminator fix is in with its tests, and `bun run typecheck` and `bun test` pass. Tree green.
+- [done] **Chunk 2: runtime, client methods and the dayjs cleanup** Files: `src/codegen/typescript/base.ts`, `src/codegen/typescript/clients/operation-dates.ts` (new), `src/codegen/typescript/clients/type-resolution.ts`, `src/codegen/typescript/clients/operations.ts`, `src/codegen/typescript/clients/method.ts`, `src/codegen/typescript/clients/index.ts`, `src/codegen/index.ts`, `src/config/schema.ts`, `tests/smoke/dates-runtime.test.ts` (new), `tests/fixtures/dates-spec.json`, `tests/fixtures/petstore.json`, `tests/codegen/typescript/base.test.ts`, `tests/codegen/typescript/clients.test.ts`, `README.md`. Both chunks committed in `7b4fc01`.
+  Stages 3's base import and default-output items, 4, 5, 6 and 7). Implementer agent. Done when every Behaviour item under those stages holds, the runtime test of the generated client passes, and these pass: `bun run typecheck`, `bun test`, `bun run test:smoke`, and a real consumer spec compiled with `tsc --strict` for `dateType` `'string'`, `'Date'` and `'dayjs'`. Tree green.
 
 ## Files and names
 
@@ -49,3 +53,19 @@ Chunk 1 lands before chunk 2, because chunk 2 consumes the analysis's answers fo
 - The existing error-schema collection for which schemas an operation can throw.
 
 ## Decisions while coding
+
+- **An `allOf` gets its own layout form listing member layouts** (recorded as a spec deviation). Rejected: merging member layouts into one object.
+- **The generated layout file imports the layout type from the base, type-only.** Rejected: defining the type in the layout file, which the spec places in the base.
+- **Date kinds are bare strings, the other forms carry a `kind` tag, generic arguments hold `null` where nothing converts, and property keys are wire names**, so `propertyNameStyle` does not affect layouts.
+- **A generic template stays in the map when it has its own dates or uses a type parameter.** A reference to it is kept only when the template's own dates or a used argument reach a date.
+- **The analysis gives `allOf`, `oneOf` and `anyOf` priority over `type: 'object'` everywhere**, while the type emitter does so only for named schemas. For inline schemas the layout can therefore convert fields the generated type does not declare. Rejected: copying the emitter's inconsistency.
+- **Unmodelled shapes** are a date format under `prefixItems`, `not`, `if`/`then`/`else`, `patternProperties`, `dependentSchemas`, `contains`, `propertyNames`, `unevaluatedProperties` or `unevaluatedItems`, or an inline member of a discriminated union, which no wire value can select.
+- **Operation-level schemas are analysed when the client generator asks,** so an error in an inline operation schema surfaces during client generation. Rejected: a second up-front walk over every operation.
+- **Side fix:** discriminator mapping values written as bare schema names were ignored by literal narrowing. The type emitter and the analysis now share one reader of the wire-value table.
+- **Per-operation date resolution lives in its own client module,** because the method emitter has no document to resolve referenced responses. Rejected: computing it in the method emitter, and the name `clients/dates.ts`, which would share a name with the analysis module.
+- **Date parameters are found through the analysis,** looking through references to named date schemas, so they get the same nullability handling as fields. Rejected: re-reading `format` on the parameter schema.
+- **An invalid date parameter throws a `RangeError` before the request is sent,** for both kinds. Rejected: sending `NaN-NaN-NaN` for a `date`.
+- **The native `date` parser accepts a `YYYY-MM-DD` prefix,** so a `date` field carrying a full timestamp keeps the server's calendar day.
+- **Error bodies keep being parsed without the user reviver,** as before, and only the layout walk is added.
+- **The base generator is split into section builders.** It had grown past 370 lines. The `'string'` output was diffed byte for byte against the previous generator for six configurations.
+- **The `test:smoke` fixture declared no `id` path parameter** for `/pets/{id}`, which the path-encoding fix now rejects. The fixture was corrected.
