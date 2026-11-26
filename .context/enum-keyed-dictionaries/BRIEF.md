@@ -6,7 +6,7 @@ by: Thomas Carstensen
 
 ## What it is
 
-Dictionaries whose schema carries `x-dictionary-key: "#/components/schemas/<Enum>"` get typed keys: `Partial<Record<<Enum>Key, V>>` in TypeScript and `Dictionary<Enum, V>` in C#. Only integer enums with `x-enum-varnames` are accepted as keys.
+Dictionaries whose schema carries `x-dictionary-key: "#/components/schemas/<Enum>"` get typed keys: `Partial<Record<<Enum>Key, V>>` in TypeScript, with a generated `<Enum>Key` type, and `Dictionary<Enum, V>` in C#. Only integer enums with `x-enum-varnames` are accepted as keys.
 
 ## Why
 
@@ -14,8 +14,9 @@ Dictionaries whose schema carries `x-dictionary-key: "#/components/schemas/<Enum
 
 ## Where it stands
 
-Spec `specs/enum-keyed-dictionaries-design.md` is active, after a cold read and a critic review. Not built yet. The consumer's API side is already built to the contract and emits the extension in 7 places. Part of the 0.4.0 release on branch `feature/0.4.0-release`.
+Built and verified on branch `feature/0.4.0-release`, waiting for the 0.4.0 release. Plan `plans/enum-keyed-dictionaries-plan.md` is done. The consumer's API emits the extension in 7 places, and its generated output types all of them in both languages and compiles.
 
 ## Live decisions & open questions
 
 - The contract is a cross-repo agreement with the consumer's API, so a change to it needs that repo's transformer changed too.
+- String-enum keys are refused until a consumer needs them (see `backlog.md`).

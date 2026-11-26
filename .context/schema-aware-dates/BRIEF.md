@@ -6,7 +6,7 @@ by: Thomas Carstensen
 
 ## What it is
 
-The TypeScript generator converts `date` and `date-time` values into `Date` or `Dayjs` exactly where the schema declares them, in responses, request bodies and parameters, driven by a generated layout map and one runtime walker.
+The TypeScript generator converts `date` and `date-time` values into `Date` or `Dayjs` exactly where the schema declares them, in responses, request bodies and parameters, driven by a generated layout map (`dates.ts`) and one runtime walker in the generated `base.ts`.
 
 ## Why
 
@@ -14,8 +14,10 @@ A consumer's frontend is replacing NSwag with this generator and relies on real 
 
 ## Where it stands
 
-Spec `specs/schema-aware-dates-design.md` is active, after a cold read and a critic review. Not built yet. Part of the 0.4.0 release on branch `feature/0.4.0-release`.
+Built and verified on branch `feature/0.4.0-release`, waiting for the 0.4.0 release. Spec `specs/schema-aware-dates-design.md` and plan `plans/schema-aware-dates-plan.md` (status done) record what was built, including two dated deviations to the layout grammar. Verified by `tests/codegen/typescript/dates.test.ts`, the runtime tests `tests/smoke/dates-runtime.test.ts` and `client-runtime.test.ts`, and by a real consumer's generated client against a stubbed `fetch` (paged audit log arrives as `Date`, look-alike strings stay strings, date filters go out as ISO).
 
 ## Live decisions & open questions
 
-- Unverified: `dayjs('2026-11-26')` parses as local midnight. To be checked in a scratch directory before building the dayjs adapter.
+- A `date` is a local calendar day in both directions. A `date-time` is an instant.
+- An unresolvable union or unmodelled shape that reaches a date stops generation. `dateType: 'string'` is the way out.
+- The date analysis is a third reading of schemas next to the two TypeScript resolvers. A shared normalisation step that all three consume is in the repo backlog (`CLAUDE.md`, Open Backlog).
