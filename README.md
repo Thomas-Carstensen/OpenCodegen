@@ -212,7 +212,18 @@ A 2xx response with no body, whether `204`, `content-length: 0` or an empty body
 
 **A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded, and generation prints a warning listing every such operation. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
 
-A non-2xx response throws `ApiError` with `status`, `statusText`, `headers` (the response `Headers`, so you can read `WWW-Authenticate` or `Retry-After`) and a message that ends with the response text, cut at 500 characters: `HTTP 400: Bad Request - {"title":"Name is required"}`. Over HTTP/2 browsers give an empty `statusText`, and the message then reads `HTTP 401`, still followed by ` - <text>` when there is a body. `body` is the response parsed as JSON and typed as the union of the declared error schemas. **`body` is absent when the response was not JSON, and it can have a different shape for responses your API did not produce**, such as a 401 or 403 from authentication middleware or a 502 from a proxy. Check `status` first, and fall back to `message` when `body` is not what you expect.
+A non-2xx response throws `ApiError` with `status`, `statusText`, `headers` (the response `Headers`, so you can read `WWW-Authenticate` or `Retry-After`) and a message that ends with the response text, cut at 500 characters: `HTTP 400: Bad Request - {"title":"Name is required"}`. Over HTTP/2 browsers give an empty `statusText`, and the message then reads `HTTP 401`, still followed by ` - <text>` when there is a body. `body` is the response parsed as JSON and typed as the union of the declared error schemas. **`body` is absent when the response was not JSON, and it can have a different shape for responses your API did not produce**, such as a 401 or 403 from authentication middleware or a 502 from a proxy. Check `status` first, and fall back to `bodyText`, the whole response text, when `body` is not what you expect.
+
+**An ASP.NET validation 400 is usually not in the spec.** `[ApiController]` answers invalid input with a problem-details body (`title`, `errors`) before your action runs, so `body` holds that shape whatever its type says. Read it from `bodyText`:
+
+```typescript
+} catch (err) {
+  if (err instanceof ApiError && err.status === 400 && err.bodyText) {
+    const problem = JSON.parse(err.bodyText) as { title?: string; errors?: Record<string, string[]> };
+    console.error(problem.title, problem.errors);
+  }
+}
+```
 
 ## Dates
 
@@ -420,6 +431,19 @@ catch (ApiException ex)
 }
 ```
 
+An ASP.NET validation 400 (`title`, `errors`) is usually not a declared error schema, so `Body` is null for it. Read it with `ReadBodyAs<T>()` and a type of your own. It uses the same web defaults as the client, so camelCase JSON binds to PascalCase properties. `ApiException<TError>` is an `ApiException`, so put this catch first:
+
+```csharp
+public sealed record ValidationProblem(string? Title, Dictionary<string, string[]>? Errors);
+
+catch (ApiException ex) when (ex.StatusCode == 400)
+{
+    var problem = ex.ReadBodyAs<ValidationProblem>();
+    foreach (var (field, messages) in problem?.Errors ?? new())
+        Console.WriteLine($"{field}: {string.Join(", ", messages)}");
+}
+```
+
 #### With `IHttpClientFactory` (recommended for real apps)
 
 Register each generated client as a typed client in `Program.cs` — this is what the constructor shape (`HttpClient` in, no `baseUrl`) is designed for:
@@ -519,7 +543,7 @@ Several TypeScript knobs don't exist here because C# already has one exact answe
 - `$dynamicRef`/`$dynamicAnchor` generics → real C# generic types (`PagedResult<T>`)
 - Integer enums honor `x-enum-varnames`; string enums get a generated `JsonConverter` so non-identifier wire values (`"in-progress"`, `"n/a"`) still round-trip
 - Binary requests/responses (`Stream` / `FileResponse`), multipart uploads (nested objects rejected — same reasoning as the TS `FormData` limitation)
-- `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas. The message ends with the response text, cut at 500 characters, and `ResponseBody` holds the raw text. `Body` on `ApiException<TError>` is null when the response is not that schema's JSON, which is the case for responses the API did not produce, such as a 401 or 403 from authentication middleware.
+- `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas. The message ends with the response text, cut at 500 characters, and `ResponseBody` holds the raw text. `Body` on `ApiException<TError>` is null when the response is not that schema's JSON, which is the case for responses the API did not produce, such as a 401 or 403 from authentication middleware, and for an ASP.NET validation 400. `ReadBodyAs<T>()` reads `ResponseBody` with the client's web defaults.
 - Every generated class is `partial` (clients, DTOs and `BaseClient`), so you can extend one from a separate file in your project
 - Inline object schemas with no name in `components.schemas` are synthesized into their own type (`Asset.data` → `AssetData`) rather than rejected
 

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A warning for success responses that declare no content.** Such an operation returns `void` or `Task`, so a body the server does send, such as a PDF, is unreachable. Generation lists every such operation and says to declare the content type in the spec.
 - **Downloads keep their file name in TypeScript.** When a binary response carries `Content-Disposition` with a file name, the client returns a `File` (a `Blob` with `.name`), preferring `filename*`. Browsers only expose that header cross-origin when the server lists it in `Access-Control-Expose-Headers`.
 - **`ApiError.headers`** exposes the response headers in TypeScript, so a caller can read `WWW-Authenticate` or `Retry-After`.
+- **`ApiError.bodyText`** keeps the whole response text in TypeScript, so a body the spec does not declare, such as an ASP.NET validation 400, can still be read. The README shows how in both languages.
 - **Binary request bodies in TypeScript.** A request body with a non-JSON, non-text content type, such as `application/octet-stream`, is a `Blob` parameter sent as-is. It used to be dropped.
 - **README sections** on RTK Query, file responses, method names, error bodies and using the C# client (auth, base addresses, serializer options, testing, migrating from NSwag).
 
