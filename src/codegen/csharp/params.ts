@@ -92,17 +92,19 @@ export const wireExprNullable = (value: string, wire: WireValue): string => {
     case 'string-enum':
       return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
     case 'scalar':
-      if (wire.format === 'object') return `Convert.ToString(${value}, CultureInfo.InvariantCulture)`;
+      // `Convert.ToString(null, ...)` is "", not null, which would send an omitted parameter as `name=`.
+      if (wire.format === 'object') return `(${value} is null ? null : Convert.ToString(${value}, CultureInfo.InvariantCulture))`;
       if (wire.format === 'boolean') return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
       return `${value}?${scalarCall(wire.format)}`;
   }
 };
 
-/** Lambda rendering one array element to its wire string, honouring the element type's nullability. */
-const elementLambda = (wire: ParamWire): string =>
-  wire.itemNullable
-    ? `x => ${wireExprNullable('x', wire.value)} ?? string.Empty`
-    : `x => ${wireExprNonNull('x', wire.value, false)}`;
+/** Expression rendering one array element `x` to its wire string, honouring the element type's nullability. */
+const elementExpr = (wire: ParamWire): string =>
+  wire.itemNullable ? `${wireExprNullable('x', wire.value)} ?? string.Empty` : wireExprNonNull('x', wire.value, false);
+
+/** Lambda rendering one array element to its wire string. */
+const elementLambda = (wire: ParamWire): string => `x => ${elementExpr(wire)}`;
 
 /** `string.Join(sep, items.Select(...))` expression; `value` must be non-null here. */
 const arrayJoinExpr = (varName: string, sep: string, wire: ParamWire): string =>
@@ -113,7 +115,7 @@ const arraySelectExpr = (varName: string, nullable: boolean, wire: ParamWire): s
   `${varName}${nullable ? '?' : ''}.Select(${elementLambda(wire)})`;
 
 /**
- * Wire-string expression for a header/cookie/path value that is already past its null guard:
+ * Wire-string expression for a header or cookie value that is already past its null guard:
  * arrays comma-join (the only style OAS allows there), scalars render directly.
  *
  * @param declaredNullable - Whether the parameter's *emitted C# type* is nullable.
@@ -124,6 +126,20 @@ export const paramWireExpr = (
   declaredNullable: boolean,
   wire: ParamWire,
 ): string => (isArraySchema(param.resolvedSchema) ? arrayJoinExpr(varName, ',', wire) : wireExprNonNull(varName, wire.value, declaredNullable));
+
+/**
+ * Percent-encoded path segment for a value past its null guard. An array's items are encoded one by one and joined
+ * with a literal comma (OAS `simple` style), so a comma inside an item stays distinguishable from the separator.
+ */
+export const pathSegmentExpr = (
+  param: RawParameter,
+  varName: string,
+  declaredNullable: boolean,
+  wire: ParamWire,
+): string =>
+  isArraySchema(param.resolvedSchema)
+    ? `string.Join(",", ${varName}.Select(x => Uri.EscapeDataString(${elementExpr(wire)})))`
+    : `Uri.EscapeDataString(${wireExprNonNull(varName, wire.value, declaredNullable)})`;
 
 /**
  * Build the statement appending one query parameter to the `query` list-builder. Always

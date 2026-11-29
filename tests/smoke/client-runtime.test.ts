@@ -38,6 +38,18 @@ const spec: OpenAPIV3.Document = {
       },
     },
     '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
+    '/pets/{new}': {
+      patch: {
+        tags: ['things'],
+        operationId: 'patchPet',
+        parameters: [{name: 'new', in: 'path', required: true, schema: {type: 'string'}}],
+        requestBody: {
+          required: true,
+          content: {'application/json-patch+json': {schema: {type: 'array', items: {type: 'object', properties: {op: {type: 'string'}}}}}},
+        },
+        responses: {'204': {description: 'OK'}},
+      },
+    },
     '/pet': {
       get: {
         tags: ['things'],
@@ -72,9 +84,14 @@ interface ThingsClient {
   ping(): Promise<undefined>;
   search(params?: {q?: string; ids?: number[]}): Promise<undefined>;
   upload(body: Blob): Promise<undefined>;
+  patchPet(newParam: string, body: Array<{op?: string}>, requestOptions?: {headers?: Record<string, string>}): Promise<undefined>;
   getPet(): Promise<Record<string, unknown>>;
 }
-type ThingsClientClass = new (config: {baseUrl: string; reviver?: (key: string, value: unknown) => unknown}) => ThingsClient;
+type ThingsClientClass = new (config: {
+  baseUrl: string;
+  headers?: Record<string, string>;
+  reviver?: (key: string, value: unknown) => unknown;
+}) => ThingsClient;
 
 interface CaughtError extends Error {
   status: number;
@@ -133,6 +150,23 @@ describe('reading a success response by its content type', () => {
     expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
   });
 
+  test.each([
+    ['no content type', {}],
+    ['a JSON content type', {'content-type': 'application/json'}],
+  ])('a declared binary response served with %s is still a Blob', async (_label, headers) => {
+    stubFetch(new Uint8Array([123, 125]), {headers});
+
+    const sheet = await client.getSheet();
+
+    expect(sheet).toBeInstanceOf(Blob);
+  });
+
+  test('a declared text response served as JSON is still the text', async () => {
+    stubFetch('"quoted"', {headers: {'content-type': 'application/json'}});
+
+    expect(await client.getNote()).toBe('"quoted"');
+  });
+
   describe('a binary response with a Content-Disposition file name', () => {
     const download = async (contentDisposition: string | null): Promise<Blob> => {
       const headers: Record<string, string> = {'content-type': XLSX};
@@ -185,15 +219,28 @@ describe('reading a success response by its content type', () => {
     });
   });
 
-  test('text/* is returned as a string, and an empty one as undefined', async () => {
+  test('text/* is returned as a string, and an empty one as the empty string its type promises', async () => {
     stubFetch('hello', {headers: {'content-type': 'text/plain; charset=utf-8'}});
     const note = await client.getNote();
 
     stubFetch('', {headers: {'content-type': 'text/plain'}});
     const empty = await client.getNote();
 
+    stubFetch(null, {status: 204});
+    const noContent = await client.getNote();
+
     expect(note).toBe('hello');
-    expect(empty).toBeUndefined();
+    expect(empty).toBe('');
+    expect(noContent).toBe('');
+  });
+
+  test('an empty declared file is an empty Blob, not undefined', async () => {
+    stubFetch(null, {status: 200, headers: {'content-length': '0'}});
+
+    const sheet = await client.getSheet();
+
+    expect(sheet).toBeInstanceOf(Blob);
+    expect(sheet!.size).toBe(0);
   });
 
   test('a 2xx without a body returns undefined whether it sends content-length 0, an empty JSON body or no content type', async () => {
@@ -322,6 +369,70 @@ describe('a binary request body', () => {
     expect(sent!.body).toBe(file);
     expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('image/png');
   });
+
+  test('without a type of its own, is sent with the declared content type', async () => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.upload(new Blob([new Uint8Array([1])]));
+
+    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('application/octet-stream');
+  });
+});
+
+describe('a JSON request body with a declared content type', () => {
+  const sendPatch = async (requestOptions?: {headers: Record<string, string>}) => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    let requested = '';
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      sent = init;
+      requested = String(url);
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.patchPet('a,b', [{op: 'replace'}], requestOptions);
+    return {contentType: (sent!.headers as Record<string, string>)['Content-Type'], requested};
+  };
+
+  test('is sent as declared, through a path parameter named like a reserved word', async () => {
+    const {contentType, requested} = await sendPatch();
+    expect(contentType).toBe('application/json-patch+json');
+    expect(requested).toBe('https://api.test/pets/a%2Cb');
+  });
+
+  test('keeps a Content-Type the caller set', async () => {
+    const {contentType} = await sendPatch({headers: {'Content-Type': 'application/merge-patch+json'}});
+    expect(contentType).toBe('application/merge-patch+json');
+  });
+});
+
+describe('a Content-Type set in the config', () => {
+  const sentHeaders = async (call: (client: ThingsClient) => Promise<unknown>): Promise<Record<string, string>> => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test', headers: {'content-type': 'application/json'}});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+    await call(client);
+    return sent!.headers as Record<string, string>;
+  };
+
+  test('gives way to a declared JSON type, leaving one Content-Type header', async () => {
+    const headers = await sentHeaders((client) => client.patchPet('a', [{op: 'replace'}]));
+    expect(Object.keys(headers).filter((name) => name.toLowerCase() === 'content-type')).toEqual(['Content-Type']);
+    expect(headers['Content-Type']).toBe('application/json-patch+json');
+  });
+
+  test("gives way to a Blob's own type", async () => {
+    const headers = await sentHeaders((client) => client.upload(new Blob([new Uint8Array([1])], {type: 'image/png'})));
+    expect(headers['Content-Type']).toBe('image/png');
+  });
 });
 
 describe('an error carries the server text', () => {
@@ -339,6 +450,18 @@ describe('an error carries the server text', () => {
     expect(error.message).toBe('HTTP 400: Bad Request - {"title":"Name is required"}');
     expect(error.status).toBe(400);
     expect(error.body).toEqual({title: 'Name is required'});
+  });
+
+  test('the error body goes through the reviver, as a success body does', async () => {
+    const shouting = new (await generateClient({}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => (key === 'title' && typeof value === 'string' ? value.toUpperCase() : value),
+    });
+    stubJson({title: 'Name is required'}, 400, 'application/problem+json');
+
+    const error = await caught(shouting.getPet());
+
+    expect(error.body).toEqual({title: 'NAME IS REQUIRED'});
   });
 
   test('a response that is not JSON still puts its text in the message and leaves the body absent', async () => {

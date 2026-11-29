@@ -49,9 +49,45 @@ export interface RawOperation {
 export const stripTagPrefix = (operationId: string, tag: string): string => {
   const prefixLength = tag.length + 1;
   if (operationId.length <= prefixLength) return operationId;
-  return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase()
-    ? operationId.slice(prefixLength)
-    : operationId;
+  const remainder = operationId.slice(prefixLength);
+  // A remainder starting with a digit (`Reports_2024Summary`) or holding no letter or digit at all (`Pets__`) is no
+  // method name; the full id is (`reports2024Summary`, `pets`).
+  if (/^[0-9]/.test(remainder) || !/[a-zA-Z0-9]/.test(remainder)) return operationId;
+  return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase() ? remainder : operationId;
+};
+
+/**
+ * The method names of one client's operations, in order: the name `resolveName` gives each stripped operationId,
+ * except where stripping is what causes a clash. A stripped name that is a member of the generated base class
+ * (`Messages_Send` would hide C#'s `SendAsync`), or that two operations of the client share (`Pets_Get` and `Get`),
+ * falls back to the full id's name. Stripping is a convenience and never turns a working spec into a failing one;
+ * a clash the full ids have too is left for `assertUniqueMethodNames` to report.
+ */
+export const methodNamesForTag = <T extends Pick<RawOperation, 'operationId' | 'untagged'>>(
+  ops: T[],
+  tag: string,
+  resolveName: (op: T, operationId: string | undefined) => string,
+  baseMembers: ReadonlySet<string>,
+): string[] => {
+  const full = ops.map((op) => resolveName(op, op.operationId));
+  const names = ops.map((op, i) => {
+    const name = resolveName(op, operationIdForTag(op, tag));
+    return baseMembers.has(name) ? full[i]! : name;
+  });
+  // A fallback can clash with another operation's stripped name (`Pets_List` -> `petsList` next to `Pets_PetsList`),
+  // so repeat until stable. Each operation falls back at most once, so this ends.
+  for (let changed = true; changed; ) {
+    changed = false;
+    const uses = new Map<string, number>();
+    for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
+    names.forEach((name, i) => {
+      if (uses.get(name)! > 1 && name !== full[i]) {
+        names[i] = full[i]!;
+        changed = true;
+      }
+    });
+  }
+  return names;
 };
 
 /**
@@ -168,10 +204,11 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
  * The operations whose generated method returns nothing although a 200-203 response is declared without `content`.
  * A 204 is bodyless by definition and never counts. Any success response that does declare content makes the method
  * return it, so the operation is not listed. A server that sends a body here (a PDF, say) has it dropped unseen,
- * which only the spec can fix, so generation reports these rather than guessing.
+ * which only the spec can fix, so generation reports these rather than guessing. A HEAD response never has a body.
  */
 export const findBodylessSuccessOperations = (doc: OpenAPIV3.Document, operations: RawOperation[]): RawOperation[] =>
   operations.filter((op) => {
+    if (op.method === 'head') return false;
     let declaresEmptySuccess = false;
     for (const code of SUCCESS_CODES) {
       const rawResponse = op.responses?.[code];
@@ -247,7 +284,7 @@ export const assertUniqueMethodNames = (
       throw new Error(
         `Client '${clientName}': operation '${op.method.toUpperCase()} ${op.path}' resolves to the method name ` +
           `'${op.name}', which is a member of the generated base class '${baseClassName}'. ` +
-          `Add an operationId to it in the OpenAPI spec so it gets a different name.`,
+          `Give it a different operationId in the OpenAPI spec.`,
       );
     }
     const first = seen.get(op.name);

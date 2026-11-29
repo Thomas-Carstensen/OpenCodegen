@@ -235,15 +235,8 @@ export const findSuccessResponse = (
   return {kind: 'void'};
 };
 
-/** The response type for an operation. */
-export const getResponseType = (
-  responses: OpenAPIV3.ResponsesObject | undefined,
-  config: CodegenConfig,
-  generics: GenericsClassification,
-  doc: OpenAPIV3.Document,
-  operationName: string,
-): string => {
-  const success = findSuccessResponse(responses, doc, operationName);
+/** The response type for an operation's success response (from `findSuccessResponse`). */
+export const getResponseType = (success: SuccessResponse, config: CodegenConfig, generics: GenericsClassification): string => {
   switch (success.kind) {
     case 'json':
       return getTypeFromSchema(success.schema, config, generics);

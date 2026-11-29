@@ -37,6 +37,18 @@ export interface ResolvedContentType {
   mediaType: OpenAPIV3.MediaTypeObject;
 }
 
+/**
+ * The declared request content type a client must send itself, because its default would be wrong: a JSON-family
+ * type other than plain `application/json` (`application/json-patch+json` is answered with 415 when sent as
+ * `application/json`), or a concrete binary type. A wildcard (`image/*`, `application/*+json`) names no type to
+ * send, so the client's default goes. Undefined otherwise.
+ */
+export const declaredRequestContentType = (body: ResolvedContentType | null): string | undefined => {
+  if (!body || body.contentType.includes('*')) return undefined;
+  if (body.family === 'json') return bareMediaType(body.contentType) === 'application/json' ? undefined : body.contentType;
+  return body.family === 'binary' ? body.contentType : undefined;
+};
+
 const MULTIPART_FORM_DATA = 'multipart/form-data';
 const FORM_URLENCODED = 'application/x-www-form-urlencoded';
 const EVENT_STREAM = 'text/event-stream';
@@ -96,7 +108,9 @@ export const resolveContentType = (
   const candidates = supportedContentEntries(content, operationId, direction);
   if (candidates.length === 0) return null;
 
-  const jsonEntry = candidates.find(([contentType]) => isJsonContentType(contentType));
+  // A concrete JSON type is preferred to a wildcard one (ASP.NET lists `application/*+json` beside `application/json`).
+  const jsonEntries = candidates.filter(([contentType]) => isJsonContentType(contentType));
+  const jsonEntry = jsonEntries.find(([contentType]) => !contentType.includes('*')) ?? jsonEntries[0];
   if (jsonEntry) {
     return {contentType: jsonEntry[0], family: 'json', mediaType: jsonEntry[1]};
   }

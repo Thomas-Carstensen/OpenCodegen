@@ -2,17 +2,18 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, isValidIdentifier} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
+import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
 import {
   lastPathSegment,
-  operationIdForTag,
+  methodNamesForTag,
   templateFallbackName,
   type HttpMethod,
   type RawOperation,
   type RawParameter,
 } from '../../operations.js';
-import {resolveContentType} from '../../content-types.js';
+import {declaredRequestContentType, resolveContentType} from '../../content-types.js';
 import {getMultipartBodyType} from './multipart.js';
-import {getRequestBodyType, getResponseType} from './type-resolution.js';
+import {findSuccessResponse, getRequestBodyType, getResponseType} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
@@ -20,7 +21,7 @@ import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 export interface ParsedOperation {
   method: HttpMethod;
   path: string;
-  /** The generated method name. Each client renames it for its own tag with `nameOperationForTag`. */
+  /** The generated method name. Each client renames it for its own tag with `nameOperationsForTag`. */
   operationId: string;
   /** The shared walk's operation this was parsed from, for the per-tag renaming. */
   source: RawOperation;
@@ -40,6 +41,10 @@ export interface ParsedOperation {
   resolvedBodyType?: string;
   /** Each multipart field's type string; the imports come from these, as `resolvedBodyType` is an inline object type. */
   multipartFieldTypes?: string[];
+  /** The request content type the client sends itself (see `declaredRequestContentType`). */
+  bodyContentType?: string;
+  /** How `request()` reads a success body declared as text or binary, whatever content type the server sends. */
+  responseKind?: 'text' | 'blob';
   /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
   dates?: OperationDates;
 }
@@ -77,7 +82,9 @@ const lastPathSegmentToMethodName = (path: string): string | null => {
  */
 export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, operationId: string | undefined): string => {
   const rawName = operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-  const name = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+  const safe = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+  // `toSafeVarName` keeps a leading digit (`2024Summary`), which no JS method name may start with.
+  const name = /^[0-9]/.test(safe) ? `_${safe}` : safe;
   if (!name) {
     throw new Error(
       `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
@@ -87,11 +94,16 @@ export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, op
   return name;
 };
 
-/** The operation as the client of `tag` names it: its method name drops that client's `{Tag}_` prefix. */
-export const nameOperationForTag = (op: ParsedOperation, tag: string): ParsedOperation => ({
-  ...op,
-  operationId: resolveMethodName(op.source, operationIdForTag(op.source, tag)),
-});
+/** One client's operations as that client names them: each method name drops the `{Tag}_` prefix (see `methodNamesForTag`). */
+export const nameOperationsForTag = (ops: ParsedOperation[], tag: string): ParsedOperation[] => {
+  const names = methodNamesForTag(
+    ops.map((op) => op.source),
+    tag,
+    (source, operationId) => resolveMethodName(source, operationId),
+    TS_BASE_CLIENT_MEMBERS,
+  );
+  return ops.map((op, i) => ({...op, operationId: names[i]!}));
+};
 
 /**
  * Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection)
@@ -120,7 +132,8 @@ export const parseOperations = (
     // Resolved once here — reused by both generateMethod and generateClientClass.
     const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, generics);
 
-    const responseType = getResponseType(raw.responses, config, generics, doc, operationId);
+    const success = findSuccessResponse(raw.responses, doc, operationId);
+    const responseType = getResponseType(success, config, generics);
 
     return {
       method: raw.method,
@@ -137,6 +150,8 @@ export const parseOperations = (
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
       multipartFieldTypes: multipartBodyType?.fieldTypes,
+      bodyContentType: declaredRequestContentType(body),
+      responseKind: success.kind === 'text' || success.kind === 'blob' ? success.kind : undefined,
       dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc, body),
     };
   });

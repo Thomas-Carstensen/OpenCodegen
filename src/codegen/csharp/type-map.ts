@@ -50,6 +50,12 @@ export interface CsharpGenerationContext {
   genericTemplates: Set<string>;
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
   templateAnchors: Map<string, string[]>;
+  /**
+   * `METHOD /path` of the operation whose method is being generated, set by `generateCsharpMethod`. A synthesized
+   * name's origin includes it, so two operations whose names fall back to the same method name (`/orders/create` and
+   * `/invoices/create` both give `CreateAsync`) collide instead of silently sharing the first one's inline type.
+   */
+  operationScope?: string;
 }
 
 /** Build a fresh context (classification pre-computed once per generation run). */
@@ -161,10 +167,11 @@ const claimSynthesizedName = (
   kind: SynthesizedKind,
   ctx: CsharpGenerationContext,
 ): boolean => {
+  const origin = ctx.operationScope ? `${ctx.operationScope} (${location})` : location;
   const schemaCollision = ctx.sanitizedSchemaNames.get(sanitized);
   if (schemaCollision) {
     throw new Error(
-      `Inline ${kind} schema at '${location}' would synthesize the C# type name '${sanitized}', which collides ` +
+      `Inline ${kind} schema at '${origin}' would synthesize the C# type name '${sanitized}', which collides ` +
         `with the existing components.schemas entry '${schemaCollision}'. Rename the conflicting property, or ` +
         `rename '${schemaCollision}', to avoid the collision — OpenCodegen will not silently disambiguate it.`,
     );
@@ -172,17 +179,21 @@ const claimSynthesizedName = (
 
   const claimed = ctx.synthesizedNames.get(sanitized);
   if (claimed === undefined) {
-    ctx.synthesizedNames.set(sanitized, {kind, location});
+    ctx.synthesizedNames.set(sanitized, {kind, location: origin});
     return false;
   }
 
   // Same kind AND same origin -> this is a re-resolution of one schema, not a clash.
-  if (claimed.kind === kind && claimed.location === location) return true;
+  if (claimed.kind === kind && claimed.location === origin) return true;
 
+  // Inside an operation the name comes from the method name, which only an operationId can change.
+  const remedy = ctx.operationScope
+    ? 'Give each operation its own operationId in the OpenAPI spec'
+    : 'Rename one of the conflicting properties';
   throw new Error(
-    `Inline ${kind} schema at '${location}' would synthesize the C# type name '${sanitized}', which collides ` +
-      `with the type already synthesized from '${claimed.location}'. Rename one of the conflicting ` +
-      `properties — OpenCodegen will not silently disambiguate it.`,
+    `Inline ${kind} schema at '${origin}' would synthesize the C# type name '${sanitized}', which collides ` +
+      `with the type already synthesized from '${claimed.location}'. ${remedy} — OpenCodegen will not silently ` +
+      `disambiguate it.`,
   );
 };
 

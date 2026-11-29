@@ -2954,13 +2954,36 @@ describe('operationId naming: camelCase, and the {Tag}_ prefix stripped', () => 
     expect(content).toContain('async getMeters(');
   });
 
-  test('two ids that collide once stripped throw, naming both operations and the name', () => {
+  test('two ids that collide only once stripped keep their full names', () => {
+    const content = clientFor([
+      {id: 'AuditLog_Query', path: '/a'},
+      {id: 'query', path: '/b'},
+    ]).get('audit-log-client.ts')!;
+    expect(content).toContain('async auditLogQuery(');
+    expect(content).toContain('async query(');
+  });
+
+  test('two ids that collide in full too throw, naming both operations and the name', () => {
     expect(() =>
       clientFor([
-        {id: 'AuditLog_Query', path: '/a'},
-        {id: 'query', path: '/b'},
+        {id: 'query', path: '/a'},
+        {id: 'Query', path: '/b'},
       ]),
     ).toThrow(/GET \/a.*GET \/b.*'query'/);
+  });
+
+  test('a full name that clashes with another stripped name falls back too, until every name is distinct', () => {
+    const content = clientFor(
+      [
+        {id: 'Pets_List', path: '/a'},
+        {id: 'List', path: '/b'},
+        {id: 'Pets_PetsList', path: '/c'},
+      ],
+      'Pets',
+    ).get('pets-client.ts')!;
+    expect(content).toContain('async petsList(');
+    expect(content).toContain('async list(');
+    expect(content).toContain('async petsPetsList(');
   });
 });
 

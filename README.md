@@ -191,7 +191,7 @@ A query object is only optional when every query parameter in it is. For `GET /c
 
 ## Responses and errors
 
-A method returns the parsed body directly. The response `content-type` picks how it is read, the same way the C# target does:
+A method returns the parsed body directly. The content type declared in the spec picks the return type, and a body declared as text or binary is read that way whatever `content-type` the server sends, the same way the C# target does:
 
 | Declared content type | Return type | Read as |
 |---|---|---|
@@ -208,7 +208,7 @@ const fileName = sheet instanceof File ? sheet.name : 'report.xlsx';
 
 In a browser, a cross-origin response only exposes `Content-Disposition` to scripts when the server lists it in `Access-Control-Expose-Headers`, otherwise you always get a plain `Blob`. In ASP.NET Core, add it to the CORS policy with `WithExposedHeaders("Content-Disposition")`.
 
-A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends.
+A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends. A method typed `string` or `Blob` returns an empty string or an empty `Blob` instead, as its type promises.
 
 **A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded, and generation prints a warning listing every such operation. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type.
 
@@ -220,7 +220,7 @@ With `dateType: 'string'` (the default) dates stay ISO strings in both direction
 
 With `dateType: 'Date'` or `'dayjs'` the client converts dates for you, exactly where the schema says a value is a date:
 
-- **Responses.** Every field declared `format: date-time` or `format: date` arrives as a `Date` (or `Dayjs`), including through `$ref`s, arrays, dictionaries, `allOf`, discriminated unions and generic types such as `PagedResult<AuditEntry>`. A plain string field stays a string even when its content looks like a date, and `null` stays `null`. An error body is converted too when all of the operation's error responses share one schema.
+- **Responses.** Every field declared `format: date-time` or `format: date` arrives as a `Date` (or `Dayjs`), including through `$ref`s, arrays, dictionaries, `allOf`, discriminated unions and generic types such as `PagedResult<AuditEntry>`. A plain string field stays a string even when its content looks like a date, and `null` stays `null` (or becomes `undefined` with `nullableType: 'undefined'`). An error body is converted too when all of the operation's error responses share one schema.
 - **Request bodies.** `date-time` values are written by their own `toJSON` as ISO timestamps. `date` values are written as `YYYY-MM-DD`. The client converts a copy, so the object you pass in is never modified.
 - **Parameters.** Date values in the path, query, headers and cookies are sent as ISO strings (`toISOString()` for `date-time`, `YYYY-MM-DD` for `date`), including inside the optional parameter objects and in arrays.
 
@@ -312,7 +312,7 @@ The ASP.NET nullable-reference shape (`oneOf: [{ type: 'null' }, { $ref: X }]`, 
 
 ## Working with .NET specs
 
-**Method names from `operationId`.** Methods are named after the spec's `operationId`, always camelCased in TypeScript (`GetFaculties` becomes `getFaculties`, `get-faculties` too) and PascalCased with an `Async` suffix in C#. If the id starts with the name of the tag the operation is generated under followed by `_`, compared ignoring case, that prefix is dropped: `AuditLog_Query` in the `AuditLog` client becomes `query` (`QueryAsync` in C#). Nothing is dropped when nothing would remain, and an untagged operation (it goes to the default client) keeps its full id. **For ASP.NET, use `{Controller}_{Action}` operation ids**, which is what NSwag emits. They are unique across the whole document, as OpenAPI requires, and still give short method names inside each client. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. When two operations in one client end up with the same name, whether from the fallback or because stripping the prefix made two ids equal, generation stops with an error naming both, and giving them distinct operation ids is the fix.
+**Method names from `operationId`.** Methods are named after the spec's `operationId`, always camelCased in TypeScript (`GetFaculties` becomes `getFaculties`, `get-faculties` too) and PascalCased with an `Async` suffix in C#. If the id starts with the name of the tag the operation is generated under followed by `_`, compared ignoring case, that prefix is dropped: `AuditLog_Query` in the `AuditLog` client becomes `query` (`QueryAsync` in C#). Nothing is dropped when no usable name would remain (nothing, punctuation only, or a leading digit), and an untagged operation (it goes to the default client) keeps its full id. **For ASP.NET, use `{Controller}_{Action}` operation ids**, which is what NSwag emits. They are unique across the whole document, as OpenAPI requires, and still give short method names inside each client. When it's absent (common in NSwag / `Microsoft.AspNetCore.OpenApi` output), the name falls back to the last non-template path segment, camelCased, so `/api/Dalux/GetMeters` becomes `getMeters`. That fallback can be bare: `/api/Reports/query` becomes `query` and `/api/Energy/summary` becomes `summary`. Set operation ids on the server for better names, for example `.WithName("GetEnergySummary")` on a minimal API endpoint. Stripping never makes generation fail: when the short name would equal another operation's name in the same client, or a member of the generated base class (`Messages_Send` and C#'s `SendAsync`), the operation keeps its full-id name (`MessagesSendAsync`). When two operations still end up with the same name, from the path fallback or from ids that are equal in full, generation stops with an error naming both, and giving them distinct operation ids is the fix.
 
 **File downloads need a declared content type.** An operation whose 200 response has no `content` in the spec is generated as `void` (TypeScript) or a plain `Task` (C#), so there is nothing to read a file from. Declare the content type on the server, see [Responses and errors](#responses-and-errors).
 
@@ -528,7 +528,8 @@ Several TypeScript knobs don't exist here because C# already has one exact answe
 Rejected with a named error, not silently dropped or under-typed — **stricter than the TypeScript target's handling of the same shapes today**, which is a known, intentional asymmetry (fixing the TS side is a separate, unscheduled item):
 
 - **Undiscriminated `oneOf`/`anyOf`** (no `discriminator`, more than one branch) — C# has no union type and OpenCodegen doesn't generate a union-wrapper. Add a `discriminator` or restructure the schema.
-- **`deepObject` query style**, **nested objects inside a multipart field**, **`application/x-www-form-urlencoded` bodies**, **`text/event-stream` responses** — same cuts as the TS target makes (or a new C#-only guard for the same shape).
+- **`deepObject` query style** and **nested objects inside a multipart field**, the same cuts the TS target makes.
+- **`application/x-www-form-urlencoded` and `text/event-stream`**, in either direction, but only when nothing supported is offered next to them. ASP.NET often lists several content types for one body, and a JSON type beside one of these is used.
 - **A top-level schema with no object/enum/`allOf`/discriminated shape** (an array alias, or a bare `$ref`, directly in `components.schemas`) — C# has no type-alias equivalent. Give it a home as a property of a named object instead. A bare primitive alias (`type: string`) or an any-JSON `{}` schema is not an error: it is substituted wherever it is referenced (`JsonElement` for `{}`).
 - A synthesized inline-type name that collides with an existing schema or another synthesized name.
 

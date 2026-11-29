@@ -71,7 +71,7 @@ describe('generateBase', () => {
 
     expect(result).toContain('body?: unknown;');
     expect(result).toContain('JSON.stringify(options.body, this.config.replacer)');
-    expect(result).toContain("headers['Content-Type'] = 'application/json'");
+    expect(result).toContain("replaceContentType(options?.contentType ?? 'application/json')");
   });
 
   test('request method throws ApiError on non-2xx', () => {
@@ -333,7 +333,7 @@ describe('generateBase multipart FormData support', () => {
 
     expect(result).toContain('options?.multipart && options.body !== undefined');
     expect(result).toContain('new FormData()');
-    expect(result).toContain('Do NOT set Content-Type');
+    expect(result).toContain('if (!callerSetContentType) replaceContentType(undefined);');
   });
 
   test('multipart branch does not call JSON.stringify for body', () => {
@@ -349,7 +349,7 @@ describe('generateBase multipart FormData support', () => {
   test('JSON path still sets Content-Type for non-multipart requests', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain("headers['Content-Type'] = 'application/json'");
+    expect(result).toContain("replaceContentType(options?.contentType ?? 'application/json')");
   });
 });
 

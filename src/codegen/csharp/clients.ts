@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CSharpCodegenConfig} from '../../config/schema.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
-import {assertUniqueMethodNames, groupOperationsByTag, operationIdForTag, resolveClientFileNames, type RawOperation} from '../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, methodNamesForTag, resolveClientFileNames, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
@@ -71,15 +71,21 @@ const generateClientFile = (
   cursor: InlineTypeCursor,
 ): string => {
   // An operation with several tags is generated in each client, and its `{Tag}_` prefix is the one of this client.
-  const operations = tagOperations.map((op) => ({...op, operationId: operationIdForTag(op, tag)}));
+  const methodNames = methodNamesForTag(
+    tagOperations,
+    tag,
+    (op, operationId) => resolveCsharpMethodName({...op, operationId}),
+    CSHARP_BASE_CLIENT_MEMBERS,
+  );
+  const operations = tagOperations.map((op, i) => ({op, methodName: methodNames[i]!}));
   const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
   assertUniqueMethodNames(
     className,
-    operations.map((op) => ({name: resolveCsharpMethodName(op), method: op.method, path: op.path})),
+    operations.map(({op, methodName}) => ({name: methodName, method: op.method, path: op.path})),
     CSHARP_BASE_CLIENT_MEMBERS,
     'BaseClient',
   );
-  const methods = operations.map((op) => generateCsharpMethod(op, ctx));
+  const methods = operations.map(({op, methodName}) => generateCsharpMethod(op, ctx, methodName));
   // Must run after the methods above — inline bodies are discovered while generating them.
   const inlineDeclarations = drainNewInlineDeclarations(ctx, config, cursor);
 

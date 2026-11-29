@@ -2,12 +2,12 @@ import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName, getNonNullTypes, isNestedObjectSchema, resolveIfRef, schemaRef} from '../../parser/resolver.js';
 import {SUCCESS_CODES, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation, type RawParameter} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
-import {isJsonContentType, resolveContentType} from '../content-types.js';
+import {declaredRequestContentType, isJsonContentType, resolveContentType} from '../content-types.js';
 import {
   buildCookiePartLines,
   buildHeaderAppendLines,
   buildQueryAppendLines,
-  paramWireExpr,
+  pathSegmentExpr,
   wireExprNonNull,
   wireExprNullable,
 } from './params.js';
@@ -75,8 +75,9 @@ type ResponseShape =
 /**
  * Resolve the PascalCase, `Async`-suffixed method name for an operation, always PascalCased
  * (real and fallback names alike) since method names must be conventionally-cased C#
- * identifiers regardless of the spec's own casing. The `operationId` is the one the caller
- * already stripped of its client's `{Tag}_` prefix (see `operationIdForTag`).
+ * identifiers regardless of the spec's own casing. Called on the declared operation for the
+ * names of its inline types, and on a copy stripped of the client's `{Tag}_` prefix (see
+ * `operationIdForTag`) for the emitted method name.
  */
 export const resolveCsharpMethodName = (raw: RawOperation): string => {
   const rawName = raw.operationId ?? lastPathSegment(raw.path) ?? templateFallbackName(raw.method, raw.path);
@@ -287,7 +288,7 @@ interface ParamEmission extends EmittedType {
 /**
  * The C# expression for a path template: literal pieces as escaped string literals, each
  * `{name}` (every occurrence) as the invariantly formatted, percent-encoded value. A value is
- * escaped whole, so `a/b?c` can't change the URL's structure.
+ * escaped whole (an array item by item), so `a/b?c` can't change the URL's structure.
  */
 const buildPathExpression = (
   operation: RawOperation,
@@ -307,7 +308,7 @@ const buildPathExpression = (
       );
     }
     const e = emissionOf(param);
-    return `Uri.EscapeDataString(${paramWireExpr(param, e.varName, e.nullable, e.wire)})`;
+    return pathSegmentExpr(param, e.varName, e.nullable, e.wire);
   });
   return exprs.length > 0 ? exprs.join(' + ') : '""';
 };
@@ -325,9 +326,27 @@ const HTTP_METHOD_PROPERTY: Record<string, string> = {
 /**
  * Generate one C# client method from a raw operation. The parameter list is flattened
  * (no grouped options objects, unlike the TS generator).
+ *
+ * @param raw - The operation as declared. Its inline types and diagnostics are named from its full operationId,
+ *   which is unique document-wide.
+ * @param methodName - The emitted method name. `clients.ts` derives it after stripping the client's `{Tag}_`
+ *   prefix, so two clients can share one (`Orders_Create` and `Invoices_Create` are both `CreateAsync`).
  */
-export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext): string => {
-  const methodName = resolveCsharpMethodName(raw);
+export const generateCsharpMethod = (
+  raw: RawOperation,
+  ctx: CsharpGenerationContext,
+  methodName: string = resolveCsharpMethodName(raw),
+): string => {
+  ctx.operationScope = `${raw.method.toUpperCase()} ${raw.path}`;
+  try {
+    return buildCsharpMethod(raw, ctx, methodName);
+  } finally {
+    ctx.operationScope = undefined;
+  }
+};
+
+const buildCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext, methodName: string): string => {
+  const operationName = resolveCsharpMethodName(raw);
 
   const pathParams = raw.parameters.filter((p) => p.in === 'path');
   const queryParams = raw.parameters.filter((p) => p.in === 'query');
@@ -353,25 +372,25 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
     if (cached) return cached;
 
     const emitted: EmittedType = p.schema
-      ? resolveRequiredNullableType(p.schema, ctx, p.required === true, methodName, p.name)
+      ? resolveRequiredNullableType(p.schema, ctx, p.required === true, operationName, p.name)
       : {type: 'object?', nullable: true};
     const resolved: ParamEmission = {
       ...emitted,
       varName: claimName(p.name),
-      wire: resolveParamWire(p.schema, ctx, methodName, p.name),
+      wire: resolveParamWire(p.schema, ctx, operationName, p.name),
     };
     emissions.set(p, resolved);
     return resolved;
   };
 
   // --- Response & error shape -------------------------------------------------------
-  const responseShape = resolveResponseShape(raw.responses, ctx, methodName);
+  const responseShape = resolveResponseShape(raw.responses, ctx, operationName);
   const errorType = resolveErrorType(raw.responses, ctx);
   const returnType = responseShape.kind === 'bodyless' ? 'Task' : `Task<${responseTypeString(responseShape)}>`;
 
   // --- Request body ------------------------------------------------------------------
   const requestBody = raw.requestBody;
-  const contentResolution = requestBody ? resolveContentType(requestBody.content, methodName, 'request') : null;
+  const contentResolution = requestBody ? resolveContentType(requestBody.content, operationName, 'request') : null;
   const bodyRequired = requestBody?.required === true;
   let multipartFields: MultipartField[] = [];
   let jsonBody: EmittedType | null = null;
@@ -389,14 +408,14 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
   if (contentResolution?.family === 'json') {
     const schema = contentResolution.mediaType.schema;
     jsonBody = schema
-      ? resolveRequiredNullableType(schema, ctx, bodyRequired, methodName, 'Body')
+      ? resolveRequiredNullableType(schema, ctx, bodyRequired, operationName, 'Body')
       : {type: 'object?', nullable: true};
     argList.push(formatParam(jsonBody, 'body', bodyRequired));
   } else if (contentResolution?.family === 'binary') {
     binaryBody = true;
     argList.push(formatParam({type: bodyRequired ? 'Stream' : 'Stream?', nullable: !bodyRequired}, 'body', bodyRequired));
   } else if (contentResolution?.family === 'multipart') {
-    multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, methodName, claimName);
+    multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, operationName, claimName);
     for (const f of multipartFields) argList.push(formatParam({type: f.csType, nullable: f.nullable}, f.varName, f.required));
   }
 
@@ -423,7 +442,7 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
 
   if (queryParams.length > 0) {
     lines.push('var query = new List<string>();');
-    const buildQuery = (e: ParamEmission, p: RawParameter) => buildQueryAppendLines(p, e.varName, methodName, e.nullable, e.wire);
+    const buildQuery = (e: ParamEmission, p: RawParameter) => buildQueryAppendLines(p, e.varName, operationName, e.nullable, e.wire);
     lines.push(...paramLines(buildQuery, requiredQueryParams), ...paramLines(buildQuery, optionalQueryParams));
     lines.push('path = BuildPath(path, query);');
   }
@@ -440,11 +459,16 @@ export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationCon
     lines.push('if (cookieParts.Count > 0) request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", cookieParts));');
   }
 
+  // `JsonContent` defaults to `application/json` and `StreamContent` sends no type, so a declared type that says more is set.
+  const declaredType = declaredRequestContentType(contentResolution);
+  const mediaTypeExpr = declaredType && `System.Net.Http.Headers.MediaTypeHeaderValue.Parse(${formatCsharpStringLiteral(declaredType)})`;
   if (jsonBody !== null) {
-    const create = 'JsonContent.Create(body, options: JsonOptions)';
+    const create = mediaTypeExpr
+      ? `JsonContent.Create(body, ${mediaTypeExpr}, JsonOptions)`
+      : 'JsonContent.Create(body, options: JsonOptions)';
     lines.push(jsonBody.nullable ? `if (body is not null) request.Content = ${create};` : `request.Content = ${create};`);
   } else if (binaryBody) {
-    const content = 'new StreamContent(body)';
+    const content = mediaTypeExpr ? `new StreamContent(body) { Headers = { ContentType = ${mediaTypeExpr} } }` : 'new StreamContent(body)';
     lines.push(!bodyRequired ? `if (body is not null) request.Content = ${content};` : `request.Content = ${content};`);
   } else if (multipartFields.length > 0) {
     lines.push('using var form = new MultipartFormDataContent();');

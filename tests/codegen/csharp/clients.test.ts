@@ -656,7 +656,28 @@ describe('walkOperations: $ref request bodies (bug fix regression coverage)', ()
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('UploadWidgetAvatarAsync(int id, Stream body');
-    expect(code).toContain('request.Content = new StreamContent(body);');
+    expect(code).toContain(
+      'request.Content = new StreamContent(body) { Headers = { ContentType = ' +
+        'System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/octet-stream") } };',
+    );
+  });
+
+  const bodyMethod = (contentType: string, schema: OpenAPIV3.SchemaObject): string => {
+    const doc = createDoc({
+      '/w': {post: {operationId: 'send', requestBody: {required: true, content: {[contentType]: {schema}}}, responses: {'204': {description: 'OK'}}}},
+    });
+    return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
+  };
+
+  test('a JSON body declared with another JSON type is sent with that type, plain JSON keeps the default', () => {
+    expect(bodyMethod('application/json-patch+json', {type: 'array', items: {type: 'string'}})).toContain(
+      'JsonContent.Create(body, System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/json-patch+json"), JsonOptions)',
+    );
+    expect(bodyMethod('application/json; charset=utf-8', {type: 'string'})).toContain('JsonContent.Create(body, options: JsonOptions)');
+  });
+
+  test('a binary body declared with a wildcard type sets no content type', () => {
+    expect(bodyMethod('image/*', {type: 'string', format: 'binary'})).toContain('request.Content = new StreamContent(body);');
   });
 
   test('an unresolvable $ref request body throws', () => {
@@ -1135,6 +1156,13 @@ describe('wire formatting of parameters', () => {
     expect(nullable).toContain('ids.Select(x => x?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)');
   });
 
+  test('an omitted optional any-JSON query parameter is null, so it is left out rather than sent as name=', () => {
+    const code = methodFor([{name: 'filter', in: 'query', required: false, schema: {}}]);
+    expect(code).toContain(
+      'AppendQueryParam(query, "filter", (filter is null ? null : Convert.ToString(filter, CultureInfo.InvariantCulture)));',
+    );
+  });
+
   test('a nullable value-type header is unwrapped with .Value after its null guard', () => {
     const code = methodFor([{name: 'X-Count', in: 'header', required: false, schema: {type: 'integer'}}]);
     expect(code).toContain('if (xCount is not null) request.Headers.TryAddWithoutValidation("X-Count", xCount.Value.ToString(CultureInfo.InvariantCulture));');
@@ -1187,6 +1215,11 @@ describe('path templates', () => {
   test('a path value is percent-encoded as one unit, so it cannot change the URL structure', () => {
     const code = methodFor('/files/{name}', [{name: 'name', in: 'path', required: true, schema: {type: 'string'}}]);
     expect(code).toContain('var path = "/files/" + Uri.EscapeDataString(name.ToString());');
+  });
+
+  test('an array path value is encoded item by item and joined with a literal comma', () => {
+    const code = methodFor('/t/{ids}', [{name: 'ids', in: 'path', required: true, schema: {type: 'array', items: {type: 'string'}}}]);
+    expect(code).toContain('var path = "/t/" + string.Join(",", ids.Select(x => Uri.EscapeDataString(x.ToString())));');
   });
 
   test('every occurrence of a repeated path parameter is replaced', () => {
@@ -1246,13 +1279,67 @@ describe('operationId naming: the {Tag}_ prefix stripped', () => {
     expect(files.get('AdminClient.cs')!).toContain(' PetsListAsync(');
   });
 
-  test('two ids that collide once stripped throw, naming both operations and the name', () => {
+  test('two ids that collide only once stripped keep their full names', () => {
+    const content = clientFor([
+      {id: 'AuditLog_Query', path: '/a'},
+      {id: 'query', path: '/b'},
+    ]).get('AuditLogClient.cs')!;
+    expect(content).toContain(' AuditLogQueryAsync(');
+    expect(content).toContain(' QueryAsync(');
+  });
+
+  test('two ids that collide in full too throw, naming both operations and the name', () => {
     expect(() =>
       clientFor([
-        {id: 'AuditLog_Query', path: '/a'},
-        {id: 'query', path: '/b'},
+        {id: 'query', path: '/a'},
+        {id: 'Query', path: '/b'},
       ]),
     ).toThrow(/GET \/a.*GET \/b.*'QueryAsync'/);
+  });
+
+  const inlineBodyPost = (operationId: string | undefined, tags: string[], field: string) => ({
+    post: {
+      tags,
+      operationId,
+      requestBody: {
+        required: true,
+        content: {'application/json': {schema: {type: 'object' as const, properties: {[field]: {type: 'string' as const}}}}},
+      },
+      responses: {'200': {description: 'OK'}},
+    },
+  });
+
+  test('two clients sharing an action name each keep their own inline body type', () => {
+    const files = generateCsharpClients(
+      createDoc({
+        '/orders': inlineBodyPost('Orders_Create', ['Orders'], 'orderNo'),
+        '/invoices': inlineBodyPost('Invoices_Create', ['Invoices'], 'invoiceNo'),
+      }),
+      defaultConfig,
+    );
+    const orders = files.get('OrdersClient.cs')!;
+    const invoices = files.get('InvoicesClient.cs')!;
+    expect(orders).toContain(' CreateAsync(OrdersCreateAsyncBody body');
+    expect(orders).toContain('public string? OrderNo');
+    expect(invoices).toContain(' CreateAsync(InvoicesCreateAsyncBody body');
+    expect(invoices).toContain('public string? InvoiceNo');
+  });
+
+  test('an operation with two tags and an inline body declares the type once', () => {
+    const files = generateCsharpClients(createDoc({'/orders': inlineBodyPost('Orders_Create', ['Orders', 'Admin'], 'orderNo')}), defaultConfig);
+    const declarations = [...files.values()].join('\n').match(/class OrdersCreateAsyncBody\b/g);
+    expect(declarations).toHaveLength(1);
+    expect(files.get('AdminClient.cs')!).toContain(' OrdersCreateAsync(OrdersCreateAsyncBody body');
+  });
+
+  test('two clients whose fallback names match throw on an inline type instead of sharing it', () => {
+    const doc = createDoc({
+      '/orders/create': inlineBodyPost(undefined, ['Orders'], 'orderNo'),
+      '/invoices/create': inlineBodyPost(undefined, ['Invoices'], 'invoiceNo'),
+    });
+    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(
+      /POST \/invoices\/create.*'CreateAsyncBody'.*POST \/orders\/create.*own operationId/,
+    );
   });
 });
 

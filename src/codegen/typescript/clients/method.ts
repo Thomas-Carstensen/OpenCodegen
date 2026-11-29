@@ -16,12 +16,23 @@ const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: Abort
 const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions', 'cookieHeader']);
 
 /**
+ * Words JavaScript forbids as a parameter name in strict code, which class bodies and modules always are. A path
+ * parameter named `new` or `class` would otherwise be emitted as an argument and fail to parse.
+ */
+const JS_RESERVED_WORDS = [
+  'arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
+  'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
+  'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
+  'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+];
+
+/**
  * Hands out positional argument names in signature order. A name that matches one of the
- * method's own arguments or an earlier positional one gets a `Param` suffix (`Param2`, ...),
- * since a duplicate parameter name is a compile error in the generated client.
+ * method's own arguments, a reserved word or an earlier positional one gets a `Param` suffix
+ * (`Param2`, ...), since either is a compile error in the generated client.
  */
 const createArgNamer = (): ((preferred: string) => string) => {
-  const taken = new Set(RESERVED_ARG_NAMES);
+  const taken = new Set([...RESERVED_ARG_NAMES, ...JS_RESERVED_WORDS]);
   return (preferred) => {
     let name = taken.has(preferred) ? `${preferred}Param` : preferred;
     for (let n = 2; taken.has(name); n++) name = `${preferred}Param${n}`;
@@ -227,6 +238,12 @@ export const generateMethod = (
   }
   if (op.isMultipart) {
     requestOpts.push('multipart: true');
+  }
+  if (op.bodyContentType) {
+    requestOpts.push(`contentType: ${JSON.stringify(op.bodyContentType)}`);
+  }
+  if (op.responseKind) {
+    requestOpts.push(`responseKind: '${op.responseKind}'`);
   }
   // Layouts are data the base's walker reads, declared once at module level by the pool.
   if (op.dates?.response) requestOpts.push(`responseLayout: ${layouts.reference(op.dates.response)}`);

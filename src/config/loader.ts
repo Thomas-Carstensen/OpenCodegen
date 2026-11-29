@@ -18,7 +18,7 @@ export const validateConfig = (config: object, configPath: string): OpenCodegenC
   }
 
   if (typeof fields.codegen !== 'object' || fields.codegen === null || Array.isArray(fields.codegen)) {
-    throw new Error(`${where}: missing \`codegen\` object. Use \`codegen: {}\` to accept every default.`);
+    throw new Error(`${where}: missing \`codegen\` object. Add one with the options the README lists for your language.`);
   }
 
   const invalid = findInvalidChoice(

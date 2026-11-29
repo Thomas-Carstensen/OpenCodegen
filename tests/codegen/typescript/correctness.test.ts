@@ -25,6 +25,14 @@ describe('request body content types', () => {
     },
   );
 
+  test('a concrete JSON type is sent in preference to a wildcard one, which is never sent', () => {
+    const schema = {schema: {type: 'string'}};
+    const preferred = client(post('make', {'application/*+json': schema, 'application/merge-patch+json': schema}));
+    expect(preferred).toContain('contentType: "application/merge-patch+json"');
+
+    expect(client(post('make', {'application/*+json': schema}))).not.toContain('contentType:');
+  });
+
   test('a binary body becomes a Blob parameter', () => {
     const code = client(post('upload', {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}));
 
@@ -112,6 +120,29 @@ describe('method names against the generated base class', () => {
     const doc = createDoc({'/c': {get: {tags: ['C'], operationId, responses: OK}}});
 
     expect(() => client(doc)).toThrow(new RegExp(`GET /c.*'${operationId}'.*BaseClient.*operationId`, 's'));
+  });
+
+  test('a {Tag}_ prefix is kept when stripping it would give a base member name', () => {
+    const doc = createDoc({'/c': {get: {tags: ['Approvals'], operationId: 'Approvals_Request', responses: OK}}});
+
+    expect(client(doc)).toContain('async approvalsRequest(');
+  });
+
+  test('a {Tag}_ prefix is kept when what remains has no letter or digit', () => {
+    const doc = createDoc({'/p': {get: {tags: ['Pets'], operationId: 'Pets_-', responses: OK}}});
+
+    expect(client(doc)).toContain('async pets(');
+  });
+
+  test('a method name never starts with a digit: the prefix is kept, and a bare id gets an underscore', () => {
+    const doc = createDoc({
+      '/a': {get: {tags: ['Reports'], operationId: 'Reports_2024Summary', responses: OK}},
+      '/b': {get: {tags: ['Reports'], operationId: '2025Totals', responses: OK}},
+    });
+
+    const code = client(doc);
+    expect(code).toContain('async reports2024Summary(');
+    expect(code).toContain('async _2025Totals(');
   });
 
   test('every member the emitted base class declares is in TS_BASE_CLIENT_MEMBERS', () => {

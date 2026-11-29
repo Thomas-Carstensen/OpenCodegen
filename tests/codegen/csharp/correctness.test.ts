@@ -36,6 +36,24 @@ describe('method names against BaseClient', () => {
     expect(() => generateCsharpClients(doc, config)).toThrow(/POST \/messages\/send.*'SendAsync'.*BaseClient.*operationId/s);
   });
 
+  test('a {Tag}_ prefix is kept when stripping it would give a base member name', () => {
+    const doc = createDoc({'/messages/send': {post: {tags: ['Messages'], operationId: 'Messages_Send', responses: OK}}});
+
+    expect(generateCsharpClients(doc, config).get('MessagesClient.cs')!).toContain(' MessagesSendAsync(');
+  });
+
+  test('a {Tag}_ prefix is kept when what remains has no letter or digit', () => {
+    const doc = createDoc({'/p': {get: {tags: ['Pets'], operationId: 'Pets__', responses: OK}}});
+
+    expect(generateCsharpClients(doc, config).get('PetsClient.cs')!).toContain(' PetsAsync(');
+  });
+
+  test('a {Tag}_ prefix is kept when what remains starts with a digit', () => {
+    const doc = createDoc({'/r': {get: {tags: ['Reports'], operationId: 'Reports_2024Summary', responses: OK}}});
+
+    expect(generateCsharpClients(doc, config).get('ReportsClient.cs')!).toContain(' Reports2024SummaryAsync(');
+  });
+
   test('every member the emitted BaseClient declares is in CSHARP_BASE_CLIENT_MEMBERS', () => {
     const base = generateCsharpBase(config);
     const body = base.slice(base.indexOf('public abstract partial class BaseClient'));
