@@ -1,30 +1,34 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, isValidIdentifier} from '../types.js';
-import type {GenericsClassification} from '../../generics.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
+import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
 import {
-  HTTP_METHODS,
-  groupOperationsByTag as sharedGroupOperationsByTag,
   lastPathSegment,
+  methodNamesForTag,
   templateFallbackName,
-  walkOperations,
   type HttpMethod,
+  type RawOperation,
+  type RawParameter,
 } from '../../operations.js';
+import {declaredRequestContentType, resolveContentType} from '../../content-types.js';
 import {getMultipartBodyType} from './multipart.js';
-import {getRequestBodyType, getResponseType} from './type-resolution.js';
-
-export {HTTP_METHODS, type HttpMethod};
+import {findSuccessResponse, getRequestBodyType, getResponseType} from './type-resolution.js';
+import type {DateAnalysis} from '../dates.js';
+import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
 /** A parsed operation with all info needed to generate its client method. */
 export interface ParsedOperation {
   method: HttpMethod;
   path: string;
+  /** The generated method name. Each client renames it for its own tag with `nameOperationsForTag`. */
   operationId: string;
+  /** The shared walk's operation this was parsed from, for the per-tag renaming. */
+  source: RawOperation;
   tags: string[];
-  parameters: OpenAPIV3.ParameterObject[];
+  parameters: RawParameter[];
   requestBody?: OpenAPIV3.RequestBodyObject;
   responseType: string;
-  hasRequestBody: boolean;
   /** Operation summary (short description) */
   summary?: string;
   /** Operation description (detailed) */
@@ -35,6 +39,14 @@ export interface ParsedOperation {
   isMultipart?: boolean;
   /** Pre-resolved request body type string (used when isMultipart=true) */
   resolvedBodyType?: string;
+  /** Each multipart field's type string; the imports come from these, as `resolvedBodyType` is an inline object type. */
+  multipartFieldTypes?: string[];
+  /** The request content type the client sends itself (see `declaredRequestContentType`). */
+  bodyContentType?: string;
+  /** How `request()` reads a success body declared as text or binary, whatever content type the server sends. */
+  responseKind?: 'text' | 'blob';
+  /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
+  dates?: OperationDates;
 }
 
 /** Converts a string (hyphens, dots, etc.) to a valid JS identifier, e.g. "X-Tenant-Id" → "xTenantId". */
@@ -53,7 +65,7 @@ export const toSafeVarName = (name: string): string => {
  * C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so that segment is the action name.
  * Null when no usable segment exists (e.g. "/" or template-only paths).
  */
-export const lastPathSegmentToMethodName = (path: string): string | null => {
+const lastPathSegmentToMethodName = (path: string): string | null => {
   const last = lastPathSegment(path);
   if (last === null) return null;
   if (/[-_]/.test(last)) {
@@ -62,55 +74,85 @@ export const lastPathSegmentToMethodName = (path: string): string | null => {
   return last.charAt(0).toLowerCase() + last.slice(1);
 };
 
-/** Thin re-export of the shared `groupOperationsByTag`, kept here so existing imports of `./operations.js` keep working. */
-export const groupOperationsByTag = (operations: ParsedOperation[]): Map<string, ParsedOperation[]> =>
-  sharedGroupOperationsByTag(operations);
+/**
+ * The camelCased method name for an operation, given the operationId to use (already stripped of its client's `{Tag}_`
+ * prefix; `undefined` when the spec declares none). A declared id is always camelCased, so `GetFaculties` and
+ * `get-faculties` both give `getFaculties`. Without one the name falls back to the last path segment, which is
+ * passed through when it is already a valid identifier and sanitized otherwise.
+ */
+export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, operationId: string | undefined): string => {
+  const rawName = operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
+  const safe = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+  // `toSafeVarName` keeps a leading digit (`2024Summary`), which no JS method name may start with.
+  const name = /^[0-9]/.test(safe) ? `_${safe}` : safe;
+  if (!name) {
+    throw new Error(
+      `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
+        `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
+    );
+  }
+  return name;
+};
 
-/** Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection) on top of the shared `walkOperations` walk. */
+/** One client's operations as that client names them: each method name drops the `{Tag}_` prefix (see `methodNamesForTag`). */
+export const nameOperationsForTag = (ops: ParsedOperation[], tag: string): ParsedOperation[] => {
+  const names = methodNamesForTag(
+    ops.map((op) => op.source),
+    tag,
+    (source, operationId) => resolveMethodName(source, operationId),
+    TS_BASE_CLIENT_MEMBERS,
+  );
+  return ops.map((op, i) => ({...op, operationId: names[i]!}));
+};
+
+/**
+ * Parses all operations, layering TypeScript type strings (`responseType`, `resolvedBodyType`, multipart detection)
+ * on top of the shared walk in `analysis.operations`, plus each operation's date positions when a date analysis is given.
+ */
 export const parseOperations = (
   doc: OpenAPIV3.Document,
   config: CodegenConfig,
-  generics: GenericsClassification,
+  analysis: DocumentAnalysis,
+  dateAnalysis: DateAnalysis | undefined,
 ): ParsedOperation[] => {
-  const rawOperations = walkOperations(doc);
+  const {generics} = analysis;
 
-  return rawOperations.map((raw) => {
-    // Sanitized only when needed: `pets.list` / `get-pet` are legal operationIds but not legal
-    // JS method names, and emitting one verbatim fails later as a Prettier "invalid syntax"
-    // error pointing at generated code instead of at the spec. An already-valid identifier
-    // (including the method+slug path fallback) passes through untouched.
-    const rawName =
-      raw.operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-    const operationId = isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
-    if (!operationId) {
-      throw new Error(
-        `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
-          `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
-      );
-    }
+  return analysis.operations.map((raw) => {
+    // Named without a tag here, which is what diagnostics use; each client renames it for its own tag.
+    // `pets.list` / `get-pet` are legal operationIds but not legal JS method names, so a declared id is always
+    // camelCased rather than emitted verbatim (which would fail later as a Prettier "invalid syntax" error).
+    const operationId = resolveMethodName(raw, raw.operationId);
 
-    const multipartBodyType = getMultipartBodyType(raw.requestBody, operationId, config, generics, doc);
+    // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
+    const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
+    const multipartBodyType =
+      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, generics, doc) : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = isMultipart ? multipartBodyType : getRequestBodyType(raw.requestBody, config, generics);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, generics);
 
-    const responseType = getResponseType(raw.responses, config, generics, doc);
+    const success = findSuccessResponse(raw.responses, doc, operationId);
+    const responseType = getResponseType(success, config, generics);
 
     return {
       method: raw.method,
       path: raw.path,
       operationId,
+      source: raw,
       tags: raw.tags,
       parameters: raw.parameters,
       requestBody: raw.requestBody,
       responseType,
-      hasRequestBody: raw.requestBody !== undefined,
       summary: raw.summary,
       description: raw.description,
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
+      multipartFieldTypes: multipartBodyType?.fieldTypes,
+      bodyContentType: declaredRequestContentType(body),
+      responseKind: success.kind === 'text' || success.kind === 'blob' ? success.kind : undefined,
+      dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc, body),
     };
   });
 };

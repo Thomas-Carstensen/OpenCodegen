@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateBase} from '../../../src/codegen/typescript/base.js';
+import {generateBase} from '../../helpers/generators.js';
 
 const defaultConfig: CodegenConfig = {
   dateType: 'string',
@@ -16,6 +16,22 @@ describe('generateBase', () => {
     expect(result).toContain('export class BaseClient {');
     expect(result).toContain('protected config: ApiConfig;');
     expect(result).toContain('protected async request<T>(');
+  });
+
+  test('imports only the names inside non-identifier error types, keeping the full strings in ApiErrorBody', () => {
+    const errorTypes = new Set(['Foo[]', 'string', 'Record<string, Bar>', 'PagedResult<Baz>']);
+    const result = generateBase({config: defaultConfig, errorTypes});
+
+    expect(result).toContain("import type { Bar, Baz, Foo, PagedResult } from './types.js';");
+    expect(result).toContain('export type ApiErrorBody = ');
+    expect(result).toContain('PagedResult<Baz>');
+  });
+
+  test('omits the types import when every error type is a built-in', () => {
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['string'])});
+
+    expect(result).not.toContain("from './types.js'");
+    expect(result).toContain('export type ApiErrorBody = string;');
   });
 
   test('generates BaseApi class when clientSuffix is Api', () => {
@@ -47,7 +63,7 @@ describe('generateBase', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('query?: Record<string, unknown>;');
-    expect(result).toContain('url.searchParams.set(key, String(value))');
+    expect(result).toContain('search.set(key, String(value))');
   });
 
   test('request method handles body', () => {
@@ -55,20 +71,20 @@ describe('generateBase', () => {
 
     expect(result).toContain('body?: unknown;');
     expect(result).toContain('JSON.stringify(options.body, this.config.replacer)');
-    expect(result).toContain("headers['Content-Type'] = 'application/json'");
+    expect(result).toContain("replaceContentType(options?.contentType ?? 'application/json')");
   });
 
   test('request method throws ApiError on non-2xx', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain('if (!response.ok) {');
-    expect(result).toContain('throw new ApiError(response.status, response.statusText, body);');
+    expect(result).toContain('throw new ApiError(response.status, response.statusText, response.headers, body, errorText);');
   });
 
-  test('request method handles 204 No Content', () => {
+  test('request method handles 204 No Content and an empty body', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('if (response.status === 204) {');
+    expect(result).toContain("response.status === 204 || response.headers.get('content-length') === '0'");
     expect(result).toContain('return undefined as T;');
   });
 
@@ -137,68 +153,33 @@ describe('generateBase', () => {
   });
 });
 
-describe('generateBase with dayjs', () => {
-  const dayjsConfig: CodegenConfig = {
-    ...defaultConfig,
-    dateType: 'dayjs',
-  };
+describe('generateBase date runtime', () => {
+  const withDateType = (dateType: CodegenConfig['dateType'], hasDateLayouts = true) =>
+    generateBase({config: {...defaultConfig, dateType}, hasDateLayouts});
 
-  test('includes dayjs import', () => {
-    const result = generateBase(dayjsConfig);
+  test('dateType string emits no walker, adapter, formatter or layout import', () => {
+    const result = withDateType('string');
 
-    expect(result).toContain("import dayjs from 'dayjs';");
+    expect(result).not.toContain('DateLayout');
+    expect(result).not.toContain('convertDates');
+    expect(result).not.toContain('formatDateParam');
+    expect(result).not.toContain("from './dates.js'");
+    expect(result).not.toContain("from 'dayjs'");
   });
 
-  test('generates dayjsReviver function', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('const dayjsReviver: JsonReviver');
-    expect(result).toContain('ISO_DATE_PATTERN.test(value)');
-    expect(result).toContain('return dayjs(value);');
+  test.each(['Date', 'dayjs'] as const)('dateType %s imports the layout map only when dates.ts exists', (dateType) => {
+    expect(withDateType(dateType, true)).toContain("import { dateLayouts } from './dates.js';");
+    expect(withDateType(dateType, false)).not.toContain("from './dates.js'");
+    expect(withDateType(dateType, false)).toContain('const dateLayouts: Record<string, DateLayout> = {};');
   });
 
-  test('generates dayjsReplacer function', () => {
-    const result = generateBase(dayjsConfig);
+  test('the dayjs flavour has no regex reviver or replacer, and reads the user hooks from the config', () => {
+    const result = withDateType('dayjs');
 
-    expect(result).toContain('const dayjsReplacer: JsonReplacer');
-    expect(result).toContain('dayjs.isDayjs(value)');
-    expect(result).toContain('return value.toISOString();');
-  });
-
-  test('BaseClient has private reviver/replacer properties', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('private readonly reviver: JsonReviver;');
-    expect(result).toContain('private readonly replacer: JsonReplacer;');
-  });
-
-  test('constructor initializes reviver/replacer with defaults', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('this.reviver = config.reviver ?? dayjsReviver;');
-    expect(result).toContain('this.replacer = config.replacer ?? dayjsReplacer;');
-  });
-
-  test('request method uses this.reviver for dayjs mode', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('JSON.parse(text, this.reviver)');
-    expect(result).not.toContain('this.config.reviver');
-  });
-
-  test('request method uses this.replacer for dayjs mode', () => {
-    const result = generateBase(dayjsConfig);
-
-    expect(result).toContain('JSON.stringify(options.body, this.replacer)');
-    expect(result).not.toContain('this.config.replacer');
-  });
-
-  test('non-dayjs mode does not include dayjs import', () => {
-    const result = generateBase(defaultConfig);
-
-    expect(result).not.toContain("import dayjs from 'dayjs'");
-    expect(result).not.toContain('dayjsReviver');
-    expect(result).not.toContain('dayjsReplacer');
+    expect(result).toContain("import dayjs, { type Dayjs } from 'dayjs';");
+    expect(result).not.toMatch(/ISO_DATE_PATTERN|dayjsReviver|dayjsReplacer|default reviver|default replacer/);
+    expect(result).toContain('JSON.parse(text, this.config.reviver)');
+    expect(result).toContain('JSON.stringify(payload, this.config.replacer)');
   });
 });
 
@@ -233,6 +214,14 @@ describe('generateBase with typed error responses', () => {
     expect(result).toContain('body?: ApiErrorBody;');
   });
 
+  test('types the error-body local as ApiErrorBody so it can be passed to ApiError', () => {
+    // Regression: `let body: unknown` failed strict compilation (TS2345) once ApiError's body was typed.
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['ProblemDetails'])});
+
+    expect(result).toContain('let body: ApiErrorBody | undefined;');
+    expect(result).not.toContain('let body: unknown;');
+  });
+
   test('imports error types from types.ts', () => {
     const errorTypes = new Set(['ProblemDetails']);
     const result = generateBase({config: defaultConfig, errorTypes});
@@ -259,13 +248,13 @@ describe('generateBase query array serialization (OAS form+explode=true default)
   test('generated request() uses append for array values (form+explode=true default)', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('url.searchParams.append(key, String(item))');
+    expect(result).toContain('search.append(key, String(item))');
   });
 
   test('generated request() still uses set for non-array scalar values', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('url.searchParams.set(key, String(value))');
+    expect(result).toContain('search.set(key, String(value))');
   });
 
   test('generated request() skips null/undefined items in array', () => {
@@ -276,12 +265,13 @@ describe('generateBase query array serialization (OAS form+explode=true default)
 });
 
 describe('generateBase binary response handling', () => {
-  test('request method branches on application/octet-stream content-type', () => {
+  test('request method reads any non-JSON, non-text content type as a blob', () => {
     const result = generateBase(defaultConfig);
 
     expect(result).toContain("response.headers.get('content-type')");
-    expect(result).toContain("contentType.startsWith('application/octet-stream')");
-    expect(result).toContain('return response.blob() as unknown as T;');
+    expect(result).toContain("contentType.startsWith('text/')");
+    expect(result).toContain("!contentType.endsWith('+json')");
+    expect(result).toContain('await response.blob()');
   });
 
   test('JSON parse path still present after binary branch', () => {
@@ -343,7 +333,7 @@ describe('generateBase multipart FormData support', () => {
 
     expect(result).toContain('options?.multipart && options.body !== undefined');
     expect(result).toContain('new FormData()');
-    expect(result).toContain('Do NOT set Content-Type');
+    expect(result).toContain('if (!callerSetContentType) replaceContentType(undefined);');
   });
 
   test('multipart branch does not call JSON.stringify for body', () => {
@@ -359,7 +349,7 @@ describe('generateBase multipart FormData support', () => {
   test('JSON path still sets Content-Type for non-multipart requests', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain("headers['Content-Type'] = 'application/json'");
+    expect(result).toContain("replaceContentType(options?.contentType ?? 'application/json')");
   });
 });
 
@@ -373,6 +363,5 @@ describe('baseUrl path prefixes', () => {
     });
 
     expect(output).not.toContain('new URL(path, this.config.baseUrl)');
-    expect(output).toContain('new URL(`${base}${path}`)');
   });
 });

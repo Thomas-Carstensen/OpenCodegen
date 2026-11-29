@@ -10,6 +10,8 @@ export interface InlineEnum {
   name: string;
   values: (string | number | null)[];
   varNames?: string[];
+  /** The `Parent.property` the enum was synthesized from, for collision errors and to tell a re-resolution from a clash. */
+  location: string;
 }
 
 /** Pairs a value with its identifier key — from `varNames` when provided, else derived via `enumValueToKey`. */

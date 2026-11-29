@@ -1,10 +1,11 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {classifyGenerics, type GenericsClassification} from '../generics.js';
-import {groupOperationsByTag, walkOperations, type RawOperation} from '../operations.js';
+import type {CSharpCodegenConfig} from '../../config/schema.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
+import {assertUniqueMethodNames, groupOperationsByTag, methodNamesForTag, resolveClientFileNames, type RawOperation} from '../operations.js';
 import {sanitizeIdentifier} from './identifiers.js';
 import {generateCsharpEnum} from './enums.js';
-import {generateCsharpMethod} from './method.js';
+import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
+import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
 import {generateInlineObjectType} from './types.js';
 import {createCsharpContext, type CsharpGenerationContext} from './type-map.js';
 
@@ -64,13 +65,27 @@ const USINGS = [
 /** Generate one `{Tag}Client.cs` file's content. */
 const generateClientFile = (
   tag: string,
-  operations: RawOperation[],
+  tagOperations: RawOperation[],
   ctx: CsharpGenerationContext,
   config: Required<CSharpCodegenConfig>,
   cursor: InlineTypeCursor,
 ): string => {
+  // An operation with several tags is generated in each client, and its `{Tag}_` prefix is the one of this client.
+  const methodNames = methodNamesForTag(
+    tagOperations,
+    tag,
+    (op, operationId) => resolveCsharpMethodName({...op, operationId}),
+    CSHARP_BASE_CLIENT_MEMBERS,
+  );
+  const operations = tagOperations.map((op, i) => ({op, methodName: methodNames[i]!}));
   const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
-  const methods = operations.map((op) => generateCsharpMethod(op, ctx));
+  assertUniqueMethodNames(
+    className,
+    operations.map(({op, methodName}) => ({name: methodName, method: op.method, path: op.path})),
+    CSHARP_BASE_CLIENT_MEMBERS,
+    'BaseClient',
+  );
+  const methods = operations.map(({op, methodName}) => generateCsharpMethod(op, ctx, methodName));
   // Must run after the methods above — inline bodies are discovered while generating them.
   const inlineDeclarations = drainNewInlineDeclarations(ctx, config, cursor);
 
@@ -85,7 +100,7 @@ const generateClientFile = (
     '',
     `namespace ${config.namespace};`,
     '',
-    `public sealed class ${className} : BaseClient`,
+    `public sealed partial class ${className} : BaseClient`,
     '{',
     `    public ${className}(HttpClient httpClient, JsonSerializerOptions? options = null)`,
     '        : base(httpClient, options)',
@@ -115,24 +130,22 @@ const generateClientFile = (
 /**
  * Generate all `{Tag}Client.cs` files from an OpenAPI document, one entry per tag.
  *
- * @param classification - Pre-computed generics classification; pass the result already
- *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
+ * @param analysis - The document analysis `generateCode` already ran: its generics classification and its walked
+ *   operations, so neither `classifyGenerics`'s warnings nor the walk are repeated.
  */
 export const generateCsharpClients = (
   doc: OpenAPIV3.Document,
-  config: CSharpCodegenConfig,
-  classification?: GenericsClassification,
+  fullConfig: Required<CSharpCodegenConfig>,
+  analysis: DocumentAnalysis,
 ): Map<string, string> => {
-  const fullConfig = applyCSharpCodegenDefaults(config);
-  const ctx = createCsharpContext(doc, classification ?? classifyGenerics(doc));
-
-  const operations = walkOperations(doc);
-  const grouped = groupOperationsByTag(operations);
+  const ctx = createCsharpContext(doc, analysis.generics);
+  const grouped = groupOperationsByTag(analysis.operations);
 
   const cursor: InlineTypeCursor = {objects: 0, enums: 0};
   const files = new Map<string, string>();
+  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${sanitizeIdentifier(tag)}${fullConfig.clientSuffix}.cs`);
   for (const [tag, ops] of grouped) {
-    const fileName = `${sanitizeIdentifier(tag)}${fullConfig.clientSuffix}.cs`;
+    const fileName = fileNames.get(tag)!;
     files.set(fileName, generateClientFile(tag, ops, ctx, fullConfig, cursor));
   }
 

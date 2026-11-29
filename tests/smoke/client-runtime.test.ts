@@ -1,0 +1,505 @@
+import {describe, test, expect, beforeAll, afterAll, afterEach} from 'bun:test';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import type {OpenAPIV3} from 'openapi-types';
+import {generateCode, writeGeneratedFiles} from '../../src/codegen/index.js';
+import type {CodegenConfig, OpenCodegenConfig} from '../../src/config/schema.js';
+
+// Generates a client from a small inline spec through the real write path, imports it and drives it against a stubbed
+// fetch: how a response is read by its content type, what an empty body returns, what `nullableType: 'undefined'` does
+// to a parsed null, and what an error's message carries. Generated text cannot show any of this running.
+
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const spec: OpenAPIV3.Document = {
+  openapi: '3.0.3',
+  info: {title: 'Runtime', version: '1'},
+  paths: {
+    '/sheet': {get: {tags: ['things'], operationId: 'getSheet', responses: {'200': {description: 'OK', content: {[XLSX]: {schema: {type: 'string', format: 'binary'}}}}}}},
+    '/note': {get: {tags: ['things'], operationId: 'getNote', responses: {'200': {description: 'OK', content: {'text/plain': {schema: {type: 'string'}}}}}}},
+    '/upload': {
+      post: {
+        tags: ['things'],
+        operationId: 'upload',
+        requestBody: {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}},
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+    '/search': {
+      get: {
+        tags: ['things'],
+        operationId: 'search',
+        parameters: [
+          {name: 'q', in: 'query', schema: {type: 'string'}},
+          {name: 'ids', in: 'query', schema: {type: 'array', items: {type: 'integer'}}},
+        ],
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+    '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
+    '/pets/{new}': {
+      patch: {
+        tags: ['things'],
+        operationId: 'patchPet',
+        parameters: [{name: 'new', in: 'path', required: true, schema: {type: 'string'}}],
+        requestBody: {
+          required: true,
+          content: {'application/json-patch+json': {schema: {type: 'array', items: {type: 'object', properties: {op: {type: 'string'}}}}}},
+        },
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+    '/pet': {
+      get: {
+        tags: ['things'],
+        operationId: 'getPet',
+        responses: {
+          '200': {description: 'OK', content: {'application/json; charset=utf-8': {schema: {$ref: '#/components/schemas/Pet'}}}},
+          '400': {description: 'Bad', content: {'application/problem+json': {schema: {$ref: '#/components/schemas/Problem'}}}},
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Pet: {
+        type: 'object',
+        properties: {
+          name: {type: 'string', nullable: true},
+          tags: {type: 'array', items: {type: 'string', nullable: true}},
+          owner: {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]},
+          born: {type: 'string', format: 'date-time', nullable: true},
+        },
+      },
+      Owner: {type: 'object', properties: {name: {type: 'string', nullable: true}}},
+      Problem: {type: 'object', properties: {title: {type: 'string', nullable: true}, at: {type: 'string', format: 'date-time'}}},
+    },
+  },
+};
+
+interface ThingsClient {
+  getSheet(): Promise<Blob | undefined>;
+  getNote(): Promise<string | undefined>;
+  ping(): Promise<undefined>;
+  search(params?: {q?: string; ids?: number[]}): Promise<undefined>;
+  upload(body: Blob): Promise<undefined>;
+  patchPet(newParam: string, body: Array<{op?: string}>, requestOptions?: {headers?: Record<string, string>}): Promise<undefined>;
+  getPet(): Promise<Record<string, unknown>>;
+}
+type ThingsClientClass = new (config: {
+  baseUrl: string;
+  headers?: Record<string, string>;
+  reviver?: (key: string, value: unknown) => unknown;
+}) => ThingsClient;
+
+interface CaughtError extends Error {
+  status: number;
+  headers: Headers;
+  body?: Record<string, unknown>;
+}
+
+const realFetch = globalThis.fetch;
+
+/** Answers every request with one response. */
+const stubFetch = (body: BodyInit | null, init: ResponseInit): void => {
+  globalThis.fetch = (async () => new Response(body, init)) as unknown as typeof fetch;
+};
+
+const stubJson = (body: unknown, status = 200, contentType = 'application/json'): void =>
+  stubFetch(JSON.stringify(body), {status, statusText: status === 400 ? 'Bad Request' : 'OK', headers: {'content-type': contentType}});
+
+const workDirs: string[] = [];
+
+const generateClient = async (codegen: Partial<CodegenConfig>): Promise<ThingsClientClass> => {
+  const dir = mkdtempSync(join(tmpdir(), 'opencodegen-runtime-'));
+  workDirs.push(dir);
+  const config: OpenCodegenConfig = {
+    source: 'spec',
+    target: dir,
+    codegen: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null', ...codegen},
+  };
+  await writeGeneratedFiles(generateCode(structuredClone(spec), config), dir);
+  const module = (await import(join(dir, 'things-client.ts'))) as {ThingsClient: ThingsClientClass};
+  return module.ThingsClient;
+};
+
+const caught = async (call: Promise<unknown>): Promise<CaughtError> => (await call.catch((error: unknown) => error)) as CaughtError;
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+afterAll(() => {
+  for (const dir of workDirs) rmSync(dir, {recursive: true, force: true});
+});
+
+describe('reading a success response by its content type', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  });
+
+  test('a declared binary type such as .xlsx is returned as a Blob, not parsed as JSON', async () => {
+    stubFetch(new Uint8Array([80, 75, 3, 4]), {headers: {'content-type': XLSX}});
+
+    const sheet = (await client.getSheet()) as Blob;
+
+    expect(sheet).toBeInstanceOf(Blob);
+    expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
+  });
+
+  test.each([
+    ['no content type', {}],
+    ['a JSON content type', {'content-type': 'application/json'}],
+  ])('a declared binary response served with %s is still a Blob', async (_label, headers) => {
+    stubFetch(new Uint8Array([123, 125]), {headers});
+
+    const sheet = await client.getSheet();
+
+    expect(sheet).toBeInstanceOf(Blob);
+  });
+
+  test('a declared text response served as JSON is still the text', async () => {
+    stubFetch('"quoted"', {headers: {'content-type': 'application/json'}});
+
+    expect(await client.getNote()).toBe('"quoted"');
+  });
+
+  describe('a binary response with a Content-Disposition file name', () => {
+    const download = async (contentDisposition: string | null): Promise<Blob> => {
+      const headers: Record<string, string> = {'content-type': XLSX};
+      if (contentDisposition !== null) headers['content-disposition'] = contentDisposition;
+      stubFetch(new Uint8Array([80, 75, 3, 4]), {headers});
+      return (await client.getSheet()) as Blob;
+    };
+
+    test('is a File carrying the name, with the bytes and the type kept', async () => {
+      const sheet = await download('attachment; filename="report.xlsx"');
+
+      expect(sheet).toBeInstanceOf(File);
+      expect((sheet as File).name).toBe('report.xlsx');
+      expect(sheet.type).toBe(XLSX);
+      expect(new Uint8Array(await sheet.arrayBuffer())).toEqual(new Uint8Array([80, 75, 3, 4]));
+    });
+
+    test('filename* wins over filename, percent-decoded as UTF-8', async () => {
+      const sheet = await download(`attachment; filename="fallback.xlsx"; filename*=UTF-8''Rapport%20%C3%A5r.xlsx`);
+
+      expect((sheet as File).name).toBe('Rapport år.xlsx');
+    });
+
+    test('an unquoted name is read, and so is one that follows filename*', async () => {
+      const unquoted = await download('attachment; filename=plain.xlsx');
+      const afterStar = await download(`attachment; filename*=UTF-8''a.xlsx; filename=b.xlsx`);
+
+      expect([(unquoted as File).name, (afterStar as File).name]).toEqual(['plain.xlsx', 'a.xlsx']);
+    });
+
+    test('a quoted name keeps a semicolon and unescapes a backslash-escaped quote', async () => {
+      const sheet = await download('attachment; filename="a;b \\"c\\".xlsx"');
+
+      expect((sheet as File).name).toBe('a;b "c".xlsx');
+    });
+
+    test('filename* with malformed percent-encoding falls back to filename', async () => {
+      const sheet = await download(`attachment; filename*=UTF-8''%E0%A4%A; filename="ok.xlsx"`);
+
+      expect((sheet as File).name).toBe('ok.xlsx');
+    });
+
+    test('no header, or a header with no name, stays a plain Blob', async () => {
+      const none = await download(null);
+      const inline = await download('inline');
+      const empty = await download('attachment; filename=""');
+
+      expect([none, inline, empty].map((blob) => blob instanceof File)).toEqual([false, false, false]);
+      expect(none.type).toBe(XLSX);
+    });
+  });
+
+  test('text/* is returned as a string, and an empty one as the empty string its type promises', async () => {
+    stubFetch('hello', {headers: {'content-type': 'text/plain; charset=utf-8'}});
+    const note = await client.getNote();
+
+    stubFetch('', {headers: {'content-type': 'text/plain'}});
+    const empty = await client.getNote();
+
+    stubFetch(null, {status: 204});
+    const noContent = await client.getNote();
+
+    expect(note).toBe('hello');
+    expect(empty).toBe('');
+    expect(noContent).toBe('');
+  });
+
+  test('an empty declared file is an empty Blob, not undefined', async () => {
+    stubFetch(null, {status: 200, headers: {'content-length': '0'}});
+
+    const sheet = await client.getSheet();
+
+    expect(sheet).toBeInstanceOf(Blob);
+    expect(sheet!.size).toBe(0);
+  });
+
+  test('a 2xx without a body returns undefined whether it sends content-length 0, an empty JSON body or no content type', async () => {
+    stubFetch(null, {status: 200, headers: {'content-length': '0'}});
+    const noContent = await client.ping();
+
+    stubFetch('', {status: 200, headers: {'content-type': 'application/json'}});
+    const emptyJson = await client.ping();
+
+    stubFetch('', {status: 200});
+    const bare = await client.ping();
+
+    expect([noContent, emptyJson, bare]).toEqual([undefined, undefined, undefined]);
+  });
+
+  test('a JSON content type with parameters, or a +json suffix, is parsed', async () => {
+    stubJson({name: 'rex'}, 200, 'application/json; charset=utf-8');
+    const plain = await client.getPet();
+
+    stubJson({name: 'tom'}, 200, 'application/vnd.api+json');
+    const suffixed = await client.getPet();
+
+    expect([plain.name, suffixed.name]).toEqual(['rex', 'tom']);
+  });
+});
+
+describe('nullableType', () => {
+  const wire = {name: null, tags: ['a', null], owner: {name: null}, born: '2026-11-26T10:30:00Z'};
+
+  test("'undefined' turns every parsed null into undefined, in success and error bodies", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({baseUrl: 'https://api.test'});
+
+    stubJson(wire);
+    const pet = await client.getPet();
+    stubJson({title: null, at: 'x'}, 400, 'application/problem+json');
+    const error = await caught(client.getPet());
+
+    expect(pet.name).toBeUndefined();
+    expect(pet.tags).toEqual(['a', undefined]);
+    expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
+    expect(error.body!.title).toBeUndefined();
+  });
+
+  test("'null' leaves a parsed null as it is", async () => {
+    const client = new (await generateClient({nullableType: 'null'}))({baseUrl: 'https://api.test'});
+
+    stubJson(wire);
+    const pet = await client.getPet();
+
+    expect(pet.name).toBeNull();
+    expect(pet.tags).toEqual(['a', null]);
+  });
+
+  test("'undefined' still lets the reviver see the raw null, and still converts dates", async () => {
+    const seen: unknown[] = [];
+    const client = new (await generateClient({nullableType: 'undefined', dateType: 'Date'}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => {
+        if (key === 'name') seen.push(value);
+        return value;
+      },
+    });
+
+    stubJson(wire);
+    const pet = await client.getPet();
+
+    // `name` is read on the pet and on its owner.
+    expect(seen).toEqual([null, null]);
+    expect(pet.name).toBeUndefined();
+    expect(pet.born).toBeInstanceOf(Date);
+  });
+});
+
+describe('a reviver that returns objects', () => {
+  test("'undefined' leaves a Date the reviver made as it is, and walks the plain objects around it", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => (key === 'born' && typeof value === 'string' ? new Date(value) : value),
+    });
+
+    stubJson({name: null, owner: {name: null}, born: '2026-11-26T10:30:00Z'});
+    const pet = await client.getPet();
+
+    expect(pet.born).toBeInstanceOf(Date);
+    expect((pet.born as Date).toISOString()).toBe('2026-11-26T10:30:00.000Z');
+    expect(pet.name).toBeUndefined();
+    expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
+  });
+});
+
+describe('the request URL', () => {
+  const requestedUrl = async (baseUrl: string): Promise<string> => {
+    const client = new (await generateClient({}))({baseUrl});
+    let requested = '';
+    globalThis.fetch = (async (url: unknown) => {
+      requested = String(url);
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.search({q: 'a b', ids: [1, 2]});
+    return requested;
+  };
+
+  test('a relative baseUrl with a path prefix keeps the prefix and one entry per array item', async () => {
+    expect(await requestedUrl('/api/v1/')).toBe('/api/v1/search?q=a+b&ids=1&ids=2');
+  });
+
+  test('an empty baseUrl gives a same-origin path, and an absolute one with a prefix is unchanged in shape', async () => {
+    expect(await requestedUrl('')).toBe('/search?q=a+b&ids=1&ids=2');
+    expect(await requestedUrl('https://api.test/v1')).toBe('https://api.test/v1/search?q=a+b&ids=1&ids=2');
+  });
+});
+
+describe('a binary request body', () => {
+  test('is sent as the Blob itself, with its own type as the Content-Type', async () => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    const file = new Blob([new Uint8Array([1, 2, 3])], {type: 'image/png'});
+    await client.upload(file);
+
+    expect(sent!.body).toBe(file);
+    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('image/png');
+  });
+
+  test('without a type of its own, is sent with the declared content type', async () => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.upload(new Blob([new Uint8Array([1])]));
+
+    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('application/octet-stream');
+  });
+});
+
+describe('a JSON request body with a declared content type', () => {
+  const sendPatch = async (requestOptions?: {headers: Record<string, string>}) => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    let sent: RequestInit | undefined;
+    let requested = '';
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      sent = init;
+      requested = String(url);
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+
+    await client.patchPet('a,b', [{op: 'replace'}], requestOptions);
+    return {contentType: (sent!.headers as Record<string, string>)['Content-Type'], requested};
+  };
+
+  test('is sent as declared, through a path parameter named like a reserved word', async () => {
+    const {contentType, requested} = await sendPatch();
+    expect(contentType).toBe('application/json-patch+json');
+    expect(requested).toBe('https://api.test/pets/a%2Cb');
+  });
+
+  test('keeps a Content-Type the caller set', async () => {
+    const {contentType} = await sendPatch({headers: {'Content-Type': 'application/merge-patch+json'}});
+    expect(contentType).toBe('application/merge-patch+json');
+  });
+});
+
+describe('a Content-Type set in the config', () => {
+  const sentHeaders = async (call: (client: ThingsClient) => Promise<unknown>): Promise<Record<string, string>> => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test', headers: {'content-type': 'application/json'}});
+    let sent: RequestInit | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = init;
+      return new Response(null, {status: 204});
+    }) as unknown as typeof fetch;
+    await call(client);
+    return sent!.headers as Record<string, string>;
+  };
+
+  test('gives way to a declared JSON type, leaving one Content-Type header', async () => {
+    const headers = await sentHeaders((client) => client.patchPet('a', [{op: 'replace'}]));
+    expect(Object.keys(headers).filter((name) => name.toLowerCase() === 'content-type')).toEqual(['Content-Type']);
+    expect(headers['Content-Type']).toBe('application/json-patch+json');
+  });
+
+  test("gives way to a Blob's own type", async () => {
+    const headers = await sentHeaders((client) => client.upload(new Blob([new Uint8Array([1])], {type: 'image/png'})));
+    expect(headers['Content-Type']).toBe('image/png');
+  });
+});
+
+describe('an error carries the server text', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  });
+
+  test('the message ends with the response text and the typed body is still parsed', async () => {
+    stubJson({title: 'Name is required'}, 400, 'application/problem+json');
+
+    const error = await caught(client.getPet());
+
+    expect(error.message).toBe('HTTP 400: Bad Request - {"title":"Name is required"}');
+    expect(error.status).toBe(400);
+    expect(error.body).toEqual({title: 'Name is required'});
+  });
+
+  test('the error body goes through the reviver, as a success body does', async () => {
+    const shouting = new (await generateClient({}))({
+      baseUrl: 'https://api.test',
+      reviver: (key, value) => (key === 'title' && typeof value === 'string' ? value.toUpperCase() : value),
+    });
+    stubJson({title: 'Name is required'}, 400, 'application/problem+json');
+
+    const error = await caught(shouting.getPet());
+
+    expect(error.body).toEqual({title: 'NAME IS REQUIRED'});
+  });
+
+  test('a response that is not JSON still puts its text in the message and leaves the body absent', async () => {
+    stubFetch('<html>upstream down</html>', {status: 502, statusText: 'Bad Gateway', headers: {'content-type': 'text/html'}});
+
+    const error = await caught(client.getPet());
+
+    expect(error.message).toBe('HTTP 502: Bad Gateway - <html>upstream down</html>');
+    expect(error.body).toBeUndefined();
+  });
+
+  test('the text is cut at 500 characters, and an empty body leaves the message as it was', async () => {
+    stubFetch('x'.repeat(2000), {status: 500, statusText: 'Server Error'});
+    const long = await caught(client.getPet());
+
+    stubFetch('', {status: 401, statusText: 'Unauthorized'});
+    const empty = await caught(client.getPet());
+
+    expect(long.message).toBe(`HTTP 500: Server Error - ${'x'.repeat(500)}...`);
+    expect(empty.message).toBe('HTTP 401: Unauthorized');
+  });
+
+  test('an empty status text, as over HTTP/2, leaves no dangling colon, with or without a body', async () => {
+    stubFetch('', {status: 401, statusText: ''});
+    const bare = await caught(client.getPet());
+
+    stubFetch('denied', {status: 403, statusText: ''});
+    const withText = await caught(client.getPet());
+
+    expect(bare.message).toBe('HTTP 401');
+    expect(withText.message).toBe('HTTP 403 - denied');
+  });
+
+  test('the response headers are exposed on the error', async () => {
+    stubFetch('', {status: 429, statusText: 'Too Many Requests', headers: {'retry-after': '30'}});
+
+    const error = await caught(client.getPet());
+
+    expect(error.headers.get('Retry-After')).toBe('30');
+  });
+});

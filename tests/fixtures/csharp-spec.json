@@ -101,6 +101,21 @@
         }
       }
     },
+    "/widgets/batch/{ids}": {
+      "patch": {
+        "operationId": "patchWidgets",
+        "tags": ["Widgets"],
+        "description": "Exercises a JSON body sent with its declared JSON Patch content type, and an array path parameter encoded item by item.",
+        "parameters": [{"name": "ids", "in": "path", "required": true, "schema": {"type": "array", "items": {"type": "integer"}}}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json-patch+json": {"schema": {"type": "array", "items": {"type": "string"}}}}
+        },
+        "responses": {
+          "204": {"description": "No Content"}
+        }
+      }
+    },
     "/widgets/{id}/photo": {
       "get": {
         "operationId": "downloadWidgetPhoto",
@@ -323,6 +338,247 @@
           }
         }
       }
+    },
+    "/wire/arrays": {
+      "get": {
+        "operationId": "listWithArrays",
+        "tags": ["Wire"],
+        "description": "Exercises array query parameters of value-type, enum and nullable-element items across the default explode-per-item style and the form/pipe/space joins — regression coverage for `x?.ToString()` on a value-type item (CS0023) and for an enum item sending its member name instead of its wire value.",
+        "parameters": [
+          {"name": "ids", "in": "query", "required": true, "schema": {"type": "array", "items": {"type": "integer"}}},
+          {"name": "longIds", "in": "query", "required": false, "style": "form", "explode": false, "schema": {"type": "array", "items": {"type": "integer", "format": "int64"}}},
+          {"name": "flags", "in": "query", "required": false, "style": "pipeDelimited", "schema": {"type": "array", "items": {"type": "boolean"}}},
+          {"name": "since", "in": "query", "required": false, "style": "spaceDelimited", "schema": {"type": "array", "items": {"type": "string", "format": "date-time"}}},
+          {"name": "ratings", "in": "query", "required": false, "style": "form", "explode": false, "schema": {"type": "array", "items": {"type": "number", "format": "double"}}},
+          {"name": "optionalIds", "in": "query", "required": false, "style": "form", "explode": false, "schema": {"type": "array", "items": {"type": "integer"}}},
+          {"name": "nullableIds", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": ["integer", "null"]}}},
+          {"name": "statuses", "in": "query", "required": false, "schema": {"type": "array", "items": {"$ref": "#/components/schemas/WireStatus"}}},
+          {"name": "levels", "in": "query", "required": false, "style": "form", "explode": false, "schema": {"type": "array", "items": {"$ref": "#/components/schemas/WireLevel"}}},
+          {"name": "modes", "in": "query", "required": false, "style": "pipeDelimited", "schema": {"type": "array", "items": {"type": "string", "enum": ["fast", "slow-mode"]}}}
+        ],
+        "responses": {"200": {"description": "OK"}}
+      }
+    },
+    "/wire/enums": {
+      "get": {
+        "operationId": "filterByEnums",
+        "tags": ["Wire"],
+        "description": "Exercises string and integer enum parameters (named and inline, required and optional) in the query, header and cookie. A string enum must send its declared wire string, an integer enum its integer value.",
+        "parameters": [
+          {"name": "level", "in": "query", "required": true, "schema": {"$ref": "#/components/schemas/WireLevel"}},
+          {"name": "status", "in": "query", "required": false, "schema": {"$ref": "#/components/schemas/WireStatus"}},
+          {"name": "priority", "in": "query", "required": false, "schema": {"type": "integer", "enum": [1, 2, 3], "x-enum-varnames": ["Low", "Medium", "High"]}},
+          {"name": "kind", "in": "query", "required": true, "schema": {"type": "string", "enum": ["on-hand", "reserved"]}},
+          {"name": "X-Level", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/WireLevel"}},
+          {"name": "X-Status", "in": "header", "required": false, "schema": {"$ref": "#/components/schemas/WireStatus"}},
+          {"name": "X-Count", "in": "header", "required": false, "schema": {"type": "integer"}},
+          {"name": "X-Ids", "in": "header", "required": false, "schema": {"type": "array", "items": {"type": "integer"}}},
+          {"name": "levelCookie", "in": "cookie", "required": true, "schema": {"$ref": "#/components/schemas/WireLevel"}},
+          {"name": "statusCookie", "in": "cookie", "required": false, "schema": {"$ref": "#/components/schemas/WireStatus"}},
+          {"name": "count", "in": "cookie", "required": false, "schema": {"type": "integer"}},
+          {"name": "tags", "in": "cookie", "required": false, "schema": {"type": "array", "items": {"type": "string"}}}
+        ],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/reserved/{id}": {
+      "post": {
+        "operationId": "reservedNames",
+        "tags": ["Wire"],
+        "description": "Exercises parameters named like the locals and parameters a generated method declares itself (path, query, request, response, form, cookieParts, body, item, x, cancellationToken), a query parameter that camelCases like the path parameter, plus a JSON body. Regression coverage for CS0136/CS0100 clashes.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {"name": "Id", "in": "query", "required": true, "schema": {"type": "integer"}},
+          {"name": "path", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "query", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "request", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "response", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "form", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "body", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "item", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": "string"}}},
+          {"name": "x", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": "integer"}}},
+          {"name": "cancellationToken", "in": "query", "required": false, "schema": {"type": "string"}},
+          {"name": "cookieParts", "in": "cookie", "required": false, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Widget"}}}
+        },
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/{name}/copy-of/{name}": {
+      "get": {
+        "operationId": "pathParamUsedTwice",
+        "tags": ["Wire"],
+        "description": "Exercises a path parameter that occurs twice in the template (every occurrence must be replaced).",
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/measure/{value}": {
+      "get": {
+        "operationId": "pathDouble",
+        "tags": ["Wire"],
+        "description": "Exercises a double path parameter (culture-invariant formatting).",
+        "parameters": [{"name": "value", "in": "path", "required": true, "schema": {"type": "number", "format": "double"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/at/{when}": {
+      "get": {
+        "operationId": "pathDateTime",
+        "tags": ["Wire"],
+        "description": "Exercises a date-time path parameter.",
+        "parameters": [{"name": "when", "in": "path", "required": true, "schema": {"type": "string", "format": "date-time"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/on/{day}": {
+      "get": {
+        "operationId": "pathDate",
+        "tags": ["Wire"],
+        "parameters": [{"name": "day", "in": "path", "required": true, "schema": {"type": "string", "format": "date"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/level/{level}": {
+      "get": {
+        "operationId": "pathIntEnum",
+        "tags": ["Wire"],
+        "parameters": [{"name": "level", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/WireLevel"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/status/{status}": {
+      "get": {
+        "operationId": "pathStringEnum",
+        "tags": ["Wire"],
+        "parameters": [{"name": "status", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/WireStatus"}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/nullable/{n}": {
+      "get": {
+        "operationId": "pathNullableInt",
+        "tags": ["Wire"],
+        "description": "Exercises a path parameter whose schema is nullable (a null value is rejected up front, not sent).",
+        "parameters": [{"name": "n", "in": "path", "required": true, "schema": {"type": ["integer", "null"]}}],
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/wire/size": {
+      "get": {
+        "operationId": "getSize",
+        "tags": ["Wire"],
+        "description": "Exercises a nullable value-type JSON response (-> Task<int?>, an empty body reads as null, not 0).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"type": ["integer", "null"]}}}
+          }
+        }
+      }
+    },
+    "/wire/any": {
+      "get": {
+        "operationId": "getAny",
+        "tags": ["Wire"],
+        "description": "Exercises the any-JSON schema {} as a $ref'd top-level schema (-> JsonElement), also as the single shared error schema (-> ApiException<JsonElement>).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JsonElement"}}}
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnyValue"}}}
+          },
+          "500": {
+            "description": "Server error",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnyValue"}}}
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAny",
+        "tags": ["Wire"],
+        "description": "Exercises an inline {} request body and response (-> JsonElement?), and an optional {} query parameter left out when null.",
+        "parameters": [{"name": "filter", "in": "query", "required": false, "schema": {}}],
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {}}}},
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {}}}}
+        }
+      }
+    },
+    "/wire/level-counts": {
+      "get": {
+        "operationId": "getLevelCounts",
+        "tags": ["Wire"],
+        "description": "Exercises an integer-enum keyed dictionary as an inline operation response (-> Dictionary<WireLevel, int>).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "x-dictionary-key": "#/components/schemas/WireLevel",
+                  "additionalProperties": {"type": "integer", "format": "int32"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/wire/guid/{id}": {
+      "get": {
+        "operationId": "guidParams",
+        "tags": ["Wire"],
+        "description": "Exercises format uuid as Guid in the path, query, header and cookie, required and optional, nullable and as array items. The wire format is Guid.ToString(\"D\").",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "parent", "in": "query", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "other", "in": "query", "required": false, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "ids", "in": "query", "required": false, "schema": {"type": "array", "items": {"type": "string", "format": "uuid"}}},
+          {"name": "joinedIds", "in": "query", "required": false, "style": "pipeDelimited", "schema": {"type": "array", "items": {"type": "string", "format": "uuid"}}},
+          {"name": "X-Request-Id", "in": "header", "required": false, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "sessionId", "in": "cookie", "required": false, "schema": {"type": "string", "format": "uuid"}}
+        ],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WireGuidHolder"}}}}}
+      }
+    },
+    "/wire/upload": {
+      "post": {
+        "operationId": "uploadWithFields",
+        "tags": ["Wire"],
+        "description": "Exercises multipart fields of enum, integer and array types, plus fields named like generated locals.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file", "level"],
+                "properties": {
+                  "file": {"type": "string", "format": "binary"},
+                  "level": {"$ref": "#/components/schemas/WireLevel"},
+                  "status": {"$ref": "#/components/schemas/WireStatus"},
+                  "count": {"type": "integer"},
+                  "ids": {"type": "array", "items": {"type": "integer"}},
+                  "statuses": {"type": "array", "items": {"$ref": "#/components/schemas/WireStatus"}},
+                  "form": {"type": "string"},
+                  "item": {"type": "string"},
+                  "correlationId": {"type": "string", "format": "uuid"},
+                  "optionalId": {"type": "string", "format": "uuid"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {"204": {"description": "No Content"}}
+      }
     }
   },
   "components": {
@@ -358,6 +614,41 @@
       "includeArchived_parameter": {"name": "includeArchived", "in": "query", "required": false, "schema": {"type": "boolean"}}
     },
     "schemas": {
+      "WireGuidHolder": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "parentId": {"type": "string", "format": "uuid", "nullable": true},
+          "optionalId": {"type": "string", "format": "uuid"},
+          "ids": {"type": "array", "items": {"type": "string", "format": "uuid"}}
+        }
+      },
+      "WireStatus": {
+        "type": "string",
+        "enum": ["active", "on-hold", "n/a"],
+        "description": "String enum whose wire values differ from its member names."
+      },
+      "WireLevel": {
+        "type": "integer",
+        "enum": [10, 20, 30],
+        "x-enum-varnames": ["Low", "Medium", "High"],
+        "description": "Integer enum with x-enum-varnames: the wire value is the integer, never the member name."
+      },
+      "JsonElement": {},
+      "AnyValue": {"description": "A second any-JSON schema under a name that is not JsonElement."},
+      "WireEnvelope": {
+        "type": "object",
+        "description": "Exercises {} as a $ref'd top-level schema, inline, as a nullable and as an array element.",
+        "required": ["payload"],
+        "properties": {
+          "payload": {"$ref": "#/components/schemas/JsonElement"},
+          "extra": {},
+          "optionalPayload": {"$ref": "#/components/schemas/JsonElement"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/JsonElement"}},
+          "bag": {"type": "object", "additionalProperties": {}}
+        }
+      },
       "Address": {
         "type": "object",
         "required": ["street", "city"],
@@ -483,6 +774,30 @@
         "type": "object",
         "description": "Top-level pure dictionary.",
         "additionalProperties": {"type": "string"}
+      },
+      "PriorityCounts": {
+        "type": "object",
+        "description": "Top-level pure dictionary keyed by an integer enum (x-dictionary-key).",
+        "x-dictionary-key": "#/components/schemas/Priority",
+        "additionalProperties": {"type": "integer", "format": "int32"}
+      },
+      "PriorityReport": {
+        "type": "object",
+        "description": "Exercises integer-enum keyed dictionaries as properties: required, nullable via a type array, with nullable values, and through a $ref to a named one.",
+        "required": ["counts"],
+        "properties": {
+          "counts": {
+            "type": "object",
+            "x-dictionary-key": "#/components/schemas/Priority",
+            "additionalProperties": {"type": "integer", "format": "int32"}
+          },
+          "optionalLabels": {
+            "type": ["object", "null"],
+            "x-dictionary-key": "#/components/schemas/Priority",
+            "additionalProperties": {"type": ["string", "null"]}
+          },
+          "named": {"$ref": "#/components/schemas/PriorityCounts"}
+        }
       },
       "ApiError": {
         "type": "object",

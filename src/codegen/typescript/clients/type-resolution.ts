@@ -1,33 +1,37 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
-import {isRef, extractRefName, getNonNullTypes, resolveIfRef} from '../../../parser/resolver.js';
-import {tryParseInstantiation, type GenericsClassification} from '../../generics.js';
+import {hasFixedProperties, isPureDictionary, isRef, extractRefName, getNonNullTypes, getNullableWrapperBranch, resolveIfRef, schemaRef, withType} from '../../../parser/resolver.js';
+import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../../generics.js';
 import {SUCCESS_CODES} from '../../operations.js';
+import {findJsonContent, isTextContentType, supportedContentEntries, type ResolvedContentType} from '../../content-types.js';
+import {readDictionaryKeyEnum} from '../../schema-extensions.js';
+import {enumKeyedRecordType} from '../types.js';
 
-/** Primitives and TS built-in generics never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
+/** The type the `dayjs` package exports. It is imported from there, never from the generated `types.ts`. */
+const DAYJS_TYPE = 'Dayjs';
+
+/** Primitives, TS built-in generics and `Dayjs`, never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
 const NEVER_IMPORTED_TYPES = new Set([
-  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob',
+  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob', 'Date', DAYJS_TYPE,
   'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
 ]);
-
-const CONTENT_TYPE_JSON = 'application/json';
-const CONTENT_TYPE_OCTET_STREAM = 'application/octet-stream';
 
 /** Resolves an instantiation (named or inline) to a TypeScript type string like "Template<X, Y>", recursing each binding through `getTypeFromSchema`. */
 export const resolveInstantiation = (
   template: string,
-  typeParams: import('../../generics.js').TypeParamBinding[],
+  typeParams: TypeParamBinding[],
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string => {
-  const parts = typeParams.map((binding) => {
-    if (binding.kind === 'ref') {
-      return getTypeFromSchema({$ref: `#/components/schemas/${binding.name}`}, config, generics);
-    }
-    return getTypeFromSchema(binding.schema, config, generics);
-  });
+  const parts = typeParams.map((binding) => getTypeFromSchema(bindingToSchema(binding), config, generics));
   return `${template}<${parts.join(', ')}>`;
 };
+
+/** Keys that annotate a schema without shaping it, so an `allOf: [{$ref}]` carrying only these is the reference itself. */
+const DECORATIVE_KEYS = new Set([
+  'allOf', 'description', 'title', 'deprecated', 'example', 'examples',
+  'readOnly', 'writeOnly', 'nullable',
+]);
 
 /** The TypeScript type for a schema: $refs (incl. concrete instantiations), inline allOf+$defs bindings, OAS 3.1 type arrays, primitives, arrays, and additionalProperties objects. */
 export const getTypeFromSchema = (
@@ -39,7 +43,7 @@ export const getTypeFromSchema = (
 
   if (isRef(schema)) {
     const name = extractRefName(schema.$ref);
-    if (!name) return 'unknown';
+    if (!name) throw new Error(`Unsupported $ref format: ${schema.$ref}`);
     const inst = generics.concreteInstantiations.get(name);
     if (inst) {
       return resolveInstantiation(inst.template, inst.typeParams, config, generics);
@@ -54,33 +58,28 @@ export const getTypeFromSchema = (
   }
 
   // Tolerate `allOf: [{$ref}]` wrapping at use sites (same shape Microsoft.OpenApi emits inside $defs, see buildBinding in generics.ts).
-  const allOfWrap = (schema as {allOf?: unknown}).allOf;
-  if (Array.isArray(allOfWrap) && allOfWrap.length === 1 && isRef(allOfWrap[0])) {
-    const decorative = new Set([
-      'allOf', 'description', 'title', 'deprecated', 'example', 'examples',
-      'readOnly', 'writeOnly', 'nullable',
-    ]);
-    const hasShapeFields = Object.keys(schema as Record<string, unknown>).some(
-      (k) => !decorative.has(k),
-    );
+  const allOfWrap = schema.allOf;
+  if (allOfWrap?.length === 1 && isRef(allOfWrap[0])) {
+    const hasShapeFields = Object.keys(schema).some((k) => !DECORATIVE_KEYS.has(k));
     if (!hasShapeFields) {
       return getTypeFromSchema(allOfWrap[0], config, generics);
     }
   }
 
-  const schemaObj = schema as OpenAPIV3.SchemaObject;
+  const schemaObj = schema;
+
+  // The nullable wrapper `oneOf: [{type: 'null'}, X]` is X, as a 3.1 `type: [.., 'null']` is its non-null type here.
+  const wrapped = getNullableWrapperBranch(schemaObj);
+  if (wrapped) return getTypeFromSchema(wrapped, config, generics);
 
   // OAS 3.1 type array (e.g. { type: ['string', 'null'] })
   if (Array.isArray((schemaObj as unknown as {type?: unknown}).type)) {
     const nonNullTypes = getNonNullTypes(schemaObj);
     if (nonNullTypes.length === 0) return 'null';
     if (nonNullTypes.length === 1) {
-      const singleTypeSchema = {...schemaObj, type: nonNullTypes[0]} as unknown as OpenAPIV3.SchemaObject;
-      return getTypeFromSchema(singleTypeSchema, config, generics);
+      return getTypeFromSchema(withType(schemaObj, nonNullTypes[0]!), config, generics);
     }
-    return nonNullTypes
-      .map((t) => getTypeFromSchema({...schemaObj, type: t} as unknown as OpenAPIV3.SchemaObject, config, generics))
-      .join(' | ');
+    return nonNullTypes.map((t) => getTypeFromSchema(withType(schemaObj, t), config, generics)).join(' | ');
   }
 
   if (schemaObj.type === 'array' && schemaObj.items) {
@@ -88,10 +87,14 @@ export const getTypeFromSchema = (
     return `${itemType}[]`;
   }
 
-  switch (schemaObj.type) {
+  // A dictionary declared with only `additionalProperties` has no `type: 'object'` to switch on.
+  const isBareDictionary = schemaObj.type === undefined && isPureDictionary(schemaObj);
+
+  switch (isBareDictionary ? 'object' : schemaObj.type) {
     case 'string':
       if (schemaObj.format === 'date' || schemaObj.format === 'date-time') {
-        return config.dateType;
+        // `dayjs` is the package name, not a type; the type it exports is `Dayjs`.
+        return config.dateType === 'dayjs' ? 'Dayjs' : config.dateType;
       }
       return 'string';
     case 'integer':
@@ -106,14 +109,14 @@ export const getTypeFromSchema = (
     case 'object': {
       // Dictionary form: { type: 'object', additionalProperties: <schema> } → Record<string, T>
       const additional = schemaObj.additionalProperties;
-      if (!schemaObj.properties && additional !== undefined && additional !== false) {
-        const valueType =
-          additional === true
-            ? 'unknown'
-            : getTypeFromSchema(additional, config, generics);
-        return `Record<string, ${valueType}>`;
+      if (isPureDictionary(schemaObj)) {
+        const valueType = typeof additional === 'object' ? getTypeFromSchema(additional, config, generics) : 'unknown';
+        const keyEnum = readDictionaryKeyEnum(schemaObj, '<operation schema>');
+        if (!keyEnum) return `Record<string, ${valueType}>`;
+        const enumTypeName = getTypeFromSchema({$ref: schemaRef(keyEnum)}, config, generics);
+        return enumKeyedRecordType(enumTypeName, valueType);
       }
-      if (!schemaObj.properties) {
+      if (!hasFixedProperties(schemaObj)) {
         return 'Record<string, unknown>';
       }
       return 'unknown';
@@ -127,34 +130,31 @@ export const getTypeFromSchema = (
  * Extracts all named types to import from a type string — plain names, array forms, generic forms — ignoring primitives and built-ins.
  * This is the only place producing the generated file's import list; a new built-in generic used in signatures must be added to `NEVER_IMPORTED_TYPES` or it will be imported and fail to compile.
  */
-export const extractImportedTypes = (typeStr: string): string[] => {
-  const found: string[] = [];
+export const extractImportedTypes = (typeStr: string): string[] =>
+  typeNames(typeStr).filter((name) => !NEVER_IMPORTED_TYPES.has(name));
 
+/**
+ * Whether a type string names `Dayjs`, which the file holding it must then import from `dayjs`. The one place that
+ * decides it, so no import list has to special-case the name after `extractImportedTypes` skips it.
+ */
+export const mentionsDayjs = (typeStr: string): boolean => typeNames(typeStr).includes(DAYJS_TYPE);
+
+/** Every plain name in a type string — plain names, array forms, generic forms — built-ins included. */
+const typeNames = (typeStr: string): string[] => {
   const stripped = typeStr.replace(/\[\]/g, '');
 
   const genericMatch = stripped.match(/^([A-Za-z_$][A-Za-z0-9_$]*)<(.+)>$/);
   if (genericMatch) {
-    const outer = genericMatch[1];
-    if (!NEVER_IMPORTED_TYPES.has(outer)) {
-      found.push(outer);
-    }
     // Split on top-level commas only, so nested generics' commas don't split params early.
     const params = splitTopLevelCommas(genericMatch[2]);
-    for (const param of params) {
-      found.push(...extractImportedTypes(param.trim()));
-    }
-    return found;
+    return [genericMatch[1], ...params.flatMap((param) => typeNames(param.trim()))];
   }
 
-  if (!NEVER_IMPORTED_TYPES.has(stripped) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(stripped)) {
-    found.push(stripped);
-  }
-
-  return found;
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(stripped) ? [stripped] : [];
 };
 
 /** Splits a comma-separated string at the top level (not inside angle brackets). */
-export const splitTopLevelCommas = (str: string): string[] => {
+const splitTopLevelCommas = (str: string): string[] => {
   const parts: string[] = [];
   let depth = 0;
   let current = '';
@@ -178,77 +178,96 @@ export const splitTopLevelCommas = (str: string): string[] => {
   return parts;
 };
 
-/** The error response type from a response object; a `$ref`'d response is always resolved before inspecting its content. */
+type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
+
+/** The JSON schema of an error response, or undefined when it has none. A `$ref`'d response is always resolved before inspecting its content. */
+export const getErrorResponseSchema = (
+  response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
+  doc: OpenAPIV3.Document,
+): Schema | undefined => findJsonContent(resolveIfRef<OpenAPIV3.ResponseObject>(doc, response).content)?.schema;
+
+/** The error response type from a response object, or null when it has no JSON schema. */
 export const getErrorResponseType = (
   response: OpenAPIV3.ResponseObject | OpenAPIV3.ReferenceObject,
   config: CodegenConfig,
   generics: GenericsClassification,
   doc: OpenAPIV3.Document,
 ): string | null => {
-  const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, response);
-  const content = responseObj.content;
-
-  if (!content) return null;
-
-  const jsonContent = content[CONTENT_TYPE_JSON];
-  if (jsonContent?.schema) {
-    return getTypeFromSchema(jsonContent.schema, config, generics);
-  }
-
-  return null;
+  const schema = getErrorResponseSchema(response, doc);
+  return schema ? getTypeFromSchema(schema, config, generics) : null;
 };
 
-/** The response type for an operation. A `$ref`'d success response is always resolved — skipping one would silently degrade the return type to `void`. */
-export const getResponseType = (
+/** What an operation returns on success: a JSON schema, text, a binary body, or nothing. */
+export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
+
+/**
+ * The success response an operation's method returns: the first success code, in precedence order, with declared
+ * content. The content type picks the family, in the same fixed precedence as the C# generator: JSON (`application/json`
+ * or `+json`) is the schema's type, then `text/*` is a `string`, and any other declared content type is a `Blob`.
+ * A JSON response with no schema is `unknown`. A `$ref`'d success response is always resolved, as skipping one would
+ * silently degrade it to `void`. A response offering only `text/event-stream` (or form-urlencoded) throws, naming the
+ * operation: an event stream never completes, so a `string` would never arrive.
+ */
+export const findSuccessResponse = (
   responses: OpenAPIV3.ResponsesObject | undefined,
-  config: CodegenConfig,
-  generics: GenericsClassification,
   doc: OpenAPIV3.Document,
-): string => {
-  if (!responses) return 'void';
+  operationName: string,
+): SuccessResponse => {
+  if (!responses) return {kind: 'void'};
 
   for (const code of SUCCESS_CODES) {
     const rawResponse = responses[code];
     if (!rawResponse) continue;
 
-    const responseObj = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse);
-    const content = responseObj.content;
-
-    if (!content) {
-      if (code === '204') return 'void';
+    const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+    if (Object.keys(content ?? {}).length === 0) {
+      if (code === '204') return {kind: 'void'};
       continue;
     }
 
-    const jsonContent = content[CONTENT_TYPE_JSON];
-    if (jsonContent?.schema) {
-      return getTypeFromSchema(jsonContent.schema, config, generics);
-    }
-
-    if (content[CONTENT_TYPE_OCTET_STREAM] !== undefined) {
-      return 'Blob';
-    }
+    const supported = supportedContentEntries(content, operationName, 'response');
+    const json = findJsonContent(content);
+    if (json) return {kind: 'json', schema: json.schema ?? {}};
+    if (supported.some(([contentType]) => isTextContentType(contentType))) return {kind: 'text'};
+    return {kind: 'blob'};
   }
 
-  return 'void';
+  return {kind: 'void'};
 };
 
-/** The request body type for an operation, or null if none. `requestBody` is always pre-resolved by `walkOperations`, so this never sees a `ReferenceObject`. */
+/** The response type for an operation's success response (from `findSuccessResponse`). */
+export const getResponseType = (success: SuccessResponse, config: CodegenConfig, generics: GenericsClassification): string => {
+  switch (success.kind) {
+    case 'json':
+      return getTypeFromSchema(success.schema, config, generics);
+    case 'text':
+      return 'string';
+    case 'blob':
+      return 'Blob';
+    case 'void':
+      return 'void';
+  }
+};
+
+/**
+ * The request body type for an operation, or null if it has none or is multipart (typed by `getMultipartBodyType`).
+ * A JSON-family body is typed by its schema, and any other declared type is a binary `Blob`. `body` comes from the
+ * shared `resolveContentType`, which has already rejected the types that are not supported.
+ */
 export const getRequestBodyType = (
-  requestBody: OpenAPIV3.RequestBodyObject | undefined,
+  body: ResolvedContentType | null,
   config: CodegenConfig,
   generics: GenericsClassification,
 ): string | null => {
-  if (!requestBody) return null;
-
-  const bodyObj = requestBody;
-  const content = bodyObj.content;
-
-  if (!content) return null;
-
-  const jsonContent = content[CONTENT_TYPE_JSON];
-  if (jsonContent?.schema) {
-    return getTypeFromSchema(jsonContent.schema, config, generics);
+  if (!body) return null;
+  switch (body.family) {
+    case 'json':
+      // A JSON body with no schema is still sent, typed `unknown` as the C# generator types it `object?`.
+      return getTypeFromSchema(body.mediaType.schema, config, generics);
+    case 'binary':
+      return 'Blob';
+    case 'text':
+    case 'multipart':
+      return null;
   }
-
-  return null;
 };

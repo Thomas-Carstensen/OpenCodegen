@@ -1,5 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName} from '../../../parser/resolver.js';
+import {isRef} from '../../../parser/resolver.js';
+import {readDiscriminatedUnion} from '../../discriminated-unions.js';
 
 /** Maps a schema to its discriminator property and literal value. */
 export interface DiscriminatorLiteral {
@@ -13,36 +14,14 @@ export const collectDiscriminatorLiterals = (
 ): Map<string, DiscriminatorLiteral> => {
   const literals = new Map<string, DiscriminatorLiteral>();
 
-  for (const [_name, schema] of Object.entries(schemas)) {
+  for (const schema of Object.values(schemas)) {
     if (isRef(schema)) continue;
 
-    const schemaObj = schema as OpenAPIV3.SchemaObject;
-    const variants = schemaObj.oneOf ?? schemaObj.anyOf;
-    const discriminator = schemaObj.discriminator;
+    const union = readDiscriminatedUnion(schema);
+    if (!union) continue;
 
-    if (!variants || !discriminator?.propertyName) continue;
-
-    const propertyName = discriminator.propertyName;
-    const mapping = discriminator.mapping ?? {};
-
-    const reverseMapping = new Map<string, string>();
-    for (const [value, ref] of Object.entries(mapping)) {
-      const name = extractRefName(ref);
-      if (name) reverseMapping.set(name, value);
-    }
-
-    for (const variant of variants) {
-      if (!isRef(variant)) continue;
-
-      const schemaName = extractRefName(variant.$ref);
-      if (!schemaName) continue;
-      // Falls back to the schema name lower-cased — OAS's implicit discriminator mapping rule.
-      const literalValue = reverseMapping.get(schemaName) ?? schemaName.toLowerCase();
-
-      literals.set(schemaName, {
-        property: propertyName,
-        value: literalValue,
-      });
+    for (const [name, value] of union.valueOf) {
+      literals.set(name, {property: union.property, value});
     }
   }
 

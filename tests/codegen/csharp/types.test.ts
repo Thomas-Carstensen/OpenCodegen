@@ -2,9 +2,8 @@ import {describe, expect, spyOn, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {generateCsharpTypes} from '../../../src/codegen/csharp/types.js';
+import {createCsharpContext, generateCsharpCode, generateCsharpTypes} from '../../helpers/generators.js';
 import {
-  createCsharpContext,
   resolveCsharpNullability,
   schemaToCsharpType,
 } from '../../../src/codegen/csharp/type-map.js';
@@ -146,6 +145,7 @@ describe('schemaToCsharpType', () => {
     const ctx = createCsharpContext(doc);
     expect(schemaToCsharpType({type: 'string', format: 'date-time'} as OpenAPIV3.SchemaObject, ctx)).toBe('DateTimeOffset');
     expect(schemaToCsharpType({type: 'string', format: 'date'} as OpenAPIV3.SchemaObject, ctx)).toBe('DateOnly');
+    expect(schemaToCsharpType({type: 'string', format: 'uuid'} as OpenAPIV3.SchemaObject, ctx)).toBe('Guid');
     expect(schemaToCsharpType({type: 'integer', format: 'int64'} as OpenAPIV3.SchemaObject, ctx)).toBe('long');
     expect(schemaToCsharpType({type: 'integer'} as OpenAPIV3.SchemaObject, ctx)).toBe('int');
   });
@@ -252,7 +252,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
 
   test('Tags (a top-level pure dictionary schema) becomes a sealed class inheriting Dictionary<string, string>', async () => {
     const output = await load();
-    expect(output).toMatch(/public sealed class Tags : Dictionary<string, string>/);
+    expect(output).toMatch(/public sealed partial class Tags : Dictionary<string, string>/);
   });
 
   test('Priority is a real integer enum honoring x-enum-varnames', async () => {
@@ -273,9 +273,9 @@ describe('generateCsharpTypes (fixture spec)', () => {
 
   test('NamedEntity (an allOf base) is emitted unsealed; TaggedEntity derives from it', async () => {
     const output = await load();
-    expect(output).toMatch(/public class NamedEntity\b/);
-    expect(output).not.toMatch(/public sealed class NamedEntity\b/);
-    expect(output).toMatch(/public sealed class TaggedEntity : NamedEntity/);
+    expect(output).toMatch(/public partial class NamedEntity\b/);
+    expect(output).not.toMatch(/public sealed partial class NamedEntity\b/);
+    expect(output).toMatch(/public sealed partial class TaggedEntity : NamedEntity/);
   });
 
   test('Pet is an abstract JsonPolymorphic base; Cat/Dog derive from it without a redundant discriminator property', async () => {
@@ -283,9 +283,9 @@ describe('generateCsharpTypes (fixture spec)', () => {
     expect(output).toContain('[JsonPolymorphic(TypeDiscriminatorPropertyName = "petType")]');
     expect(output).toContain('[JsonDerivedType(typeof(Cat), "cat")]');
     expect(output).toContain('[JsonDerivedType(typeof(Dog), "dog")]');
-    expect(output).toMatch(/public abstract class Pet/);
-    expect(output).toMatch(/public sealed class Cat : Pet/);
-    expect(output).toMatch(/public sealed class Dog : Pet/);
+    expect(output).toMatch(/public abstract partial class Pet/);
+    expect(output).toMatch(/public sealed partial class Cat : Pet/);
+    expect(output).toMatch(/public sealed partial class Dog : Pet/);
 
     // The discriminator property is owned by the attributes; it must not also appear as a regular member.
     const catBlock = output.slice(output.indexOf('class Cat'), output.indexOf('class Dog'));
@@ -295,8 +295,8 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('Shape/Circle/Square: the canonical allOf-to-own-base idiom is not a single-inheritance conflict', async () => {
     const output = await load();
 
-    expect(output).toMatch(/public sealed class Circle : Shape/);
-    expect(output).toMatch(/public sealed class Square : Shape/);
+    expect(output).toMatch(/public sealed partial class Circle : Shape/);
+    expect(output).toMatch(/public sealed partial class Square : Shape/);
     expect(output).toMatch(/required double Radius \{ get; init; \}/);
     expect(output).toMatch(/required double Side \{ get; init; \}/);
 
@@ -317,7 +317,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
 
   test('PagedResult emits once as a real C# generic; PagedResultOfWidget never appears as its own type', async () => {
     const output = await load();
-    expect(output).toMatch(/public sealed class PagedResult<T>/);
+    expect(output).toMatch(/public sealed partial class PagedResult<T>/);
     expect(output).toMatch(/required List<T> Items \{ get; init; \}/);
     expect(output).not.toContain('PagedResultOfWidget');
   });
@@ -326,7 +326,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
     const doc = await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json'));
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api', objectStyle: 'record', setterStyle: 'set'});
 
-    expect(output).toMatch(/public sealed record Widget/);
+    expect(output).toMatch(/public sealed partial record Widget/);
     expect(output).toMatch(/required int Id \{ get; set; \}/);
   });
 
@@ -335,7 +335,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api', objectStyle: 'record'});
 
     // `record X : Dictionary<,>` is CS8864 (records may only inherit object/another record), so this one declaration is pinned to `class` independently of objectStyle.
-    expect(output).toMatch(/public sealed class Tags : Dictionary<string, string>/);
+    expect(output).toMatch(/public sealed partial class Tags : Dictionary<string, string>/);
     expect(output).not.toMatch(/record Tags/);
   });
 
@@ -350,13 +350,13 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('AssetLabel.data (an inline object with no components.schemas home) is synthesized as AssetLabelData', async () => {
     const output = await load();
     expect(output).toMatch(/required AssetLabelData Data \{ get; init; \}/);
-    expect(output).toContain('public sealed class AssetLabelData');
+    expect(output).toContain('public sealed partial class AssetLabelData');
     expect(output).toMatch(/required string Name \{ get; init; \}/);
   });
 
   test('AssetLabel.data.meta is doubly-nested, synthesized as AssetLabelDataMeta', async () => {
     const output = await load();
-    expect(output).toContain('public sealed class AssetLabelDataMeta');
+    expect(output).toContain('public sealed partial class AssetLabelDataMeta');
     const dataBlock = output.slice(output.indexOf('class AssetLabelData'), output.indexOf('class AssetLabelData') + 400);
     expect(dataBlock).toMatch(/AssetLabelDataMeta\? Meta \{ get; init; \}/);
   });
@@ -364,7 +364,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('AssetLabel.tags (an array of inline objects) synthesizes the item type as AssetLabelTags', async () => {
     const output = await load();
     expect(output).toMatch(/List<AssetLabelTags>\? Tags \{ get; init; \}/);
-    expect(output).toContain('public sealed class AssetLabelTags');
+    expect(output).toContain('public sealed partial class AssetLabelTags');
     expect(output).toMatch(/required string Key \{ get; init; \}/);
   });
 
@@ -404,6 +404,44 @@ describe('generateCsharpTypes (fixture spec)', () => {
   test('UnusedAlias (an unreferenced top-level primitive-alias schema) is harmless: no throw, nothing emitted', async () => {
     const output = await load();
     expect(output).not.toContain('UnusedAlias');
+  });
+});
+
+describe('enum-keyed dictionaries (x-dictionary-key)', () => {
+  const load = async () => generateCsharpCode(await parseOpenApiSpec(join(fixturesDir, 'csharp-spec.json')), {namespace: 'Test.Api'});
+
+  test('a property keyed by an integer enum uses the enum as the key type, with the existing nullability rules', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/required Dictionary<Priority, int> Counts \{ get; init; \}/);
+    expect(types).toMatch(/(?<!required )Dictionary<Priority, string\?>\? OptionalLabels \{ get; init; \}/);
+    expect(types).toMatch(/PriorityCounts\? Named \{ get; init; \}/);
+  });
+
+  test('a named dictionary class inherits a dictionary keyed by the enum', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/public sealed partial class PriorityCounts : Dictionary<Priority, int>/);
+  });
+
+  test('an operation response keyed by an integer enum returns a dictionary keyed by the enum', async () => {
+    const client = (await load()).get('WireClient.cs')!;
+
+    expect(client).toContain('Task<Dictionary<WireLevel, int>> GetLevelCountsAsync(');
+  });
+
+  test('a dictionary without the extension keeps string keys', async () => {
+    const types = (await load()).get('Types.cs')!;
+
+    expect(types).toMatch(/public sealed partial class Tags : Dictionary<string, string>/);
+  });
+
+  test('a broken extension stops generation with its location', () => {
+    const doc = createDoc({
+      Broken: {type: 'object', 'x-dictionary-key': '#/components/schemas/Missing', additionalProperties: {type: 'integer'}},
+    });
+
+    expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/Dictionary at 'Broken': key enum 'Missing'/);
   });
 });
 
@@ -539,5 +577,134 @@ describe('remaining C# correctness guards', () => {
       Thing: {type: 'object', properties: {value: {type: ['number', 'string'], pattern: '^[a-z]+$'}}},
     });
     expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
+  });
+});
+
+describe('string enum wire values', () => {
+  test('the converter exposes one member-to-wire map, used by both serialization paths', () => {
+    const output = generateCsharpEnum({name: 'Status', values: ['in-progress', 'on hold', 'n/a'], isNumeric: false});
+    expect(output).toContain('public static string ToWire(Status value) => value switch');
+    expect(output).toContain('Status.InProgress => "in-progress",');
+    expect(output).toContain('Status.OnHold => "on hold",');
+    expect(output).toContain('writer.WriteStringValue(ToWire(value));');
+    // The map must not be duplicated inline in Write.
+    expect(output.match(/Status\.InProgress => "in-progress"/g)?.length).toBe(1);
+  });
+});
+
+describe('any-JSON schema ({} maps to JsonElement)', () => {
+  const docWith = (schemas: Record<string, unknown>) => createDoc(schemas);
+
+  test('a top-level {} schema emits no declaration and every $ref to it resolves to JsonElement', () => {
+    const doc = docWith({
+      JsonElement: {},
+      Holder: {
+        type: 'object',
+        required: ['value'],
+        properties: {
+          value: {$ref: '#/components/schemas/JsonElement'},
+          optionalValue: {$ref: '#/components/schemas/JsonElement'},
+          inline: {},
+          list: {type: 'array', items: {$ref: '#/components/schemas/JsonElement'}},
+        },
+      },
+    });
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+    expect(output).not.toMatch(/class JsonElement\b/);
+    expect(output).toContain('public required JsonElement Value { get; init; }');
+    expect(output).toContain('public JsonElement? OptionalValue { get; init; }');
+    expect(output).toContain('public JsonElement? Inline { get; init; }');
+    expect(output).toContain('public List<JsonElement>? List { get; init; }');
+  });
+
+  test('a description-only schema under any other name resolves the same way', () => {
+    const doc = docWith({AnyValue: {description: 'anything'}, Holder: {type: 'object', properties: {v: {$ref: '#/components/schemas/AnyValue'}}}});
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+    expect(output).not.toMatch(/class AnyValue\b/);
+    expect(output).toContain('public JsonElement? V { get; init; }');
+  });
+
+  test('a schema with a constraint is not any-JSON: an unsupported top-level shape names what it actually is', () => {
+    const doc = docWith({Names: {type: 'array', items: {type: 'string'}}});
+    expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/'Names'.*type: 'array'/);
+  });
+});
+
+describe('partial declarations', () => {
+  const doc = createDoc({
+    Pet: {oneOf: [{$ref: '#/components/schemas/Cat'}], discriminator: {propertyName: 'kind'}},
+    Cat: {type: 'object', properties: {kind: {type: 'string'}, name: {type: 'string'}}},
+    Base: {type: 'object', properties: {id: {type: 'integer'}}},
+    Child: {allOf: [{$ref: '#/components/schemas/Base'}, {type: 'object', properties: {n: {type: 'string'}}}]},
+  });
+
+  test('every class is partial and keeps its sealed/abstract modifier', () => {
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+    expect(output).toContain('public abstract partial class Pet');
+    expect(output).toContain('public sealed partial class Cat : Pet');
+    expect(output).toContain('public partial class Base');
+    expect(output).toContain('public sealed partial class Child : Base');
+  });
+
+  test('records are partial too', () => {
+    const output = generateCsharpTypes(doc, {namespace: 'Test.Api', objectStyle: 'record'});
+    expect(output).toContain('public sealed partial record Cat : Pet');
+  });
+});
+
+describe('discriminator values match the TypeScript side', () => {
+  test('an unmapped variant is selected by its exact schema name, a bare-name mapping value is honoured', () => {
+    const schemas = {
+      Shape: {
+        oneOf: [{$ref: '#/components/schemas/Circle'}, {$ref: '#/components/schemas/SquareShape'}, {$ref: '#/components/schemas/Line'}],
+        discriminator: {propertyName: 'kind', mapping: {sq: 'SquareShape'}},
+      },
+      Circle: {type: 'object'},
+      SquareShape: {type: 'object'},
+      Line: {type: 'object'},
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>;
+
+    const base = classifyPolymorphism(schemas).bases.get('Shape')!;
+
+    expect(base.variants.map((v) => v.discriminatorValue)).toEqual(['Circle', 'sq', 'Line']);
+  });
+});
+
+describe('a property named like its own type (CS0542)', () => {
+  const generate = (schemas: Record<string, unknown>) => generateCsharpTypes(createDoc(schemas), {namespace: 'Test.Api'});
+
+  test('is renamed {Type}Value and keeps its wire name', () => {
+    const code = generate({Address: {type: 'object', properties: {address: {type: 'string'}, city: {type: 'string'}}}});
+
+    expect(code).toContain('[JsonPropertyName("address")]\n    public string? AddressValue { get; init; }');
+    expect(code).not.toMatch(/ Address \{ get;/);
+  });
+
+  test('also applies when the wire name is already the type name, and to generic templates', () => {
+    const code = generate({
+      Box: {type: 'object', properties: {Box: {type: 'string'}}},
+      Page: {type: 'object', $defs: {T: {$dynamicAnchor: 'T'}}, properties: {page: {$dynamicRef: '#T'}}},
+    });
+
+    expect(code).toContain('[JsonPropertyName("Box")]\n    public string? BoxValue');
+    expect(code).toContain('[JsonPropertyName("page")]\n    public T? PageValue');
+  });
+
+  test('throws naming the type and both properties when {Type}Value is taken', () => {
+    expect(() =>
+      generate({Address: {type: 'object', properties: {address: {type: 'string'}, addressValue: {type: 'string'}}}}),
+    ).toThrow(/Address.*'address'.*AddressValue.*'addressValue'/s);
+  });
+});
+
+describe('numeric enums declared as OAS 3.1 type arrays', () => {
+  test('type: [integer, null] still emits a numeric enum', () => {
+    const code = generateCsharpTypes(
+      createDoc({Level: {type: ['integer', 'null'], enum: [1, 2, null], 'x-enum-varnames': ['Low', 'High', 'None']}}),
+      {namespace: 'Test.Api'},
+    );
+
+    expect(code).toContain('Low = 1');
+    expect(code).not.toContain('JsonConverter<Level>');
   });
 });

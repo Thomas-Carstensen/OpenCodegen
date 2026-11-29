@@ -1,5 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName} from '../../parser/resolver.js';
+import {isRef} from '../../parser/resolver.js';
+import {readDiscriminatedUnion} from '../discriminated-unions.js';
 import {formatCsharpStringLiteral, sanitizeIdentifier} from './identifiers.js';
 
 /** One branch of a discriminated oneOf/anyOf: a $ref variant plus its wire discriminator value. */
@@ -10,7 +11,6 @@ export interface PolymorphicVariant {
 
 /** A schema that is the abstract root of a discriminated union (`oneOf`/`anyOf` + `discriminator`). */
 export interface PolymorphicBase {
-  baseName: string;
   discriminatorProperty: string;
   variants: PolymorphicVariant[];
 }
@@ -19,7 +19,6 @@ export interface PolymorphicBase {
 export interface VariantInfo {
   base: string;
   discriminatorProperty: string;
-  discriminatorValue: string;
 }
 
 export interface PolymorphismClassification {
@@ -46,25 +45,15 @@ export const classifyPolymorphism = (
   for (const [name, schema] of Object.entries(schemas)) {
     if (isRef(schema)) continue;
 
-    const variantsArr = schema.oneOf ?? schema.anyOf;
-    const discriminator = schema.discriminator;
-    if (!variantsArr || !discriminator?.propertyName) continue;
+    // The same reader the TypeScript side uses, so both languages agree on every wire value.
+    const union = readDiscriminatedUnion(schema);
+    if (!union) continue;
 
-    const propertyName = discriminator.propertyName;
-    const mapping = discriminator.mapping ?? {};
-    const reverseMapping = new Map<string, string>();
-    for (const [value, ref] of Object.entries(mapping)) {
-      const refName = extractRefName(ref);
-      if (refName) reverseMapping.set(refName, value);
-    }
+    const propertyName = union.property;
 
+    // `valueOf` holds exactly the referenced variants, in order, with the value that selects each.
     const variants: PolymorphicVariant[] = [];
-    for (const variant of variantsArr) {
-      if (!isRef(variant)) continue;
-      const schemaName = extractRefName(variant.$ref);
-      if (!schemaName) continue;
-
-      const discriminatorValue = reverseMapping.get(schemaName) ?? schemaName.toLowerCase();
+    for (const [schemaName, discriminatorValue] of union.valueOf) {
       variants.push({schemaName, discriminatorValue});
 
       const existing = variantOf.get(schemaName);
@@ -74,10 +63,10 @@ export const classifyPolymorphism = (
             `C# supports single inheritance only — a schema cannot derive from two abstract bases.`,
         );
       }
-      variantOf.set(schemaName, {base: name, discriminatorProperty: propertyName, discriminatorValue});
+      variantOf.set(schemaName, {base: name, discriminatorProperty: propertyName});
     }
 
-    bases.set(name, {baseName: name, discriminatorProperty: propertyName, variants});
+    bases.set(name, {discriminatorProperty: propertyName, variants});
   }
 
   return {bases, variantOf};

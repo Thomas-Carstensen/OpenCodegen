@@ -1,15 +1,16 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, type CSharpCodegenConfig} from '../../config/schema.js';
-import {isRef, resolveIfRef, extractRefName} from '../../parser/resolver.js';
-import {classifyGenerics, type GenericsClassification} from '../generics.js';
+import type {CSharpCodegenConfig} from '../../config/schema.js';
+import {hasAdditionalProperties, isPureDictionary, isRef, resolveIfRef, extractRefName, getNonNullTypes} from '../../parser/resolver.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
 import {escapeReservedKeyword, formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier} from './identifiers.js';
 import {readEnumVarNames} from '../schema-extensions.js';
 import {generateCsharpEnum} from './enums.js';
 import {classifyPolymorphism, generatePolymorphicAttributes, type PolymorphismClassification, type VariantInfo} from './polymorphism.js';
 import {
   createCsharpContext,
-  getAdditionalPropertiesType,
-  isPrimitiveAliasSchema,
+  dictionaryType,
+  isNumericSchema,
+  isResolvedThroughRef,
   resolveRequiredNullableType,
   type CsharpGenerationContext,
   type SchemaOrRef,
@@ -42,6 +43,7 @@ const mergeAllOfProperties = (
  */
 const generatePropertyDeclaration = (
   propName: string,
+  csName: string,
   propSchema: SchemaOrRef,
   isRequired: boolean,
   ctx: CsharpGenerationContext,
@@ -53,7 +55,6 @@ const generatePropertyDeclaration = (
   // is stated in exactly one place.
   const {type: fullType} = resolveRequiredNullableType(propSchema, ctx, isRequired, parentName, propName);
 
-  const csName = sanitizeIdentifier(propName);
   const requiredModifier = isRequired ? 'required ' : '';
   const accessor = config.setterStyle === 'set' ? 'get; set;' : 'get; init;';
 
@@ -82,12 +83,37 @@ const generateProperties = (
 ): string[] => {
   if (!schema.properties) return [];
   const required = new Set(schema.required ?? []);
-  const lines: string[] = [];
-  for (const [propName, propSchema] of Object.entries(schema.properties)) {
-    if (excludeProps?.has(propName)) continue;
-    lines.push(generatePropertyDeclaration(propName, propSchema, required.has(propName), ctx, parentName, config));
+  const entries = Object.entries(schema.properties).filter(([propName]) => !excludeProps?.has(propName));
+  const csNames = resolveMemberNames(
+    entries.map(([propName]) => propName),
+    parentName,
+  );
+  return entries.map(([propName, propSchema], i) =>
+    generatePropertyDeclaration(propName, csNames[i]!, propSchema, required.has(propName), ctx, parentName, config),
+  );
+};
+
+/**
+ * The C# member name of each property, in order. A member may not share its enclosing type's
+ * name (CS0542), so such a property becomes `{Type}Value`; its `[JsonPropertyName]` keeps the
+ * wire name. Throws when `{Type}Value` is itself a member of the type.
+ */
+const resolveMemberNames = (propNames: string[], typeName: string): string[] => {
+  const typeCsName = sanitizeIdentifier(typeName);
+  const csNames = propNames.map(sanitizeIdentifier);
+  const clashing = csNames.indexOf(typeCsName);
+  if (clashing === -1) return csNames;
+
+  const renamed = `${typeCsName}Value`;
+  const taken = csNames.indexOf(renamed);
+  if (taken !== -1) {
+    throw new Error(
+      `Type '${typeCsName}' has a property '${propNames[clashing]}' that would be a member named like its own type (CS0542), ` +
+        `so it is renamed '${renamed}', but property '${propNames[taken]}' already claims that name. Rename one of them in the spec.`,
+    );
   }
-  return lines;
+  csNames[clashing] = renamed;
+  return csNames;
 };
 
 /** The STJ extension-data member added when an object has both fixed properties and additionalProperties. */
@@ -125,7 +151,9 @@ const wrapDeclaration = (
   const modStr = modifier ? `${modifier} ` : '';
   const bodyStr = body.length ? `${body.join('\n\n')}\n` : '';
   const generics = typeParams ? `<${typeParams}>` : '';
-  return `${jsDoc}${attrs}public ${modStr}${keyword} ${sanitizeIdentifier(name)}${generics}${extendsClause}\n{\n${bodyStr}}`;
+  // `partial` on every class/record so a consumer can extend a generated type from a file of
+  // their own. `sealed`/`abstract` stay: they apply to the type as a whole across all parts.
+  return `${jsDoc}${attrs}public ${modStr}partial ${keyword} ${sanitizeIdentifier(name)}${generics}${extendsClause}\n{\n${bodyStr}}`;
 };
 
 /** Generic template: `public sealed class PagedResult<T> { ... }`. Always sealed (never a base). */
@@ -243,19 +271,16 @@ const generateObjectType = (
   allOfBaseNames: Set<string>,
   polymorphism: PolymorphismClassification,
 ): string => {
-  const hasProperties = schema.properties && Object.keys(schema.properties).length > 0;
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
 
-  if (!hasProperties && hasAdditionalProps) {
-    const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, name);
+  if (isPureDictionary(schema)) {
     // Always `class`, never `record`, regardless of `objectStyle`: C# records may only
     // inherit from `object` or another record (CS8864), and `Dictionary<,>` is neither.
-    return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : Dictionary<string, ${valueType}>`, []);
+    return wrapDeclaration(schema.description, [], modifier, 'class', name, ` : ${dictionaryType(schema, ctx, name)}`, []);
   }
 
   const props = generateProperties(schema, ctx, name, config);
-  if (hasAdditionalProps) {
+  if (hasAdditionalProperties(schema)) {
     console.warn(
       `Warning: '${name}' has fixed properties and additionalProperties. Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection (C# has no intersection types).`,
     );
@@ -280,10 +305,9 @@ export const generateInlineObjectType = (
   ctx: CsharpGenerationContext,
   config: FullCSharpConfig,
 ): string => {
-  const hasAdditionalProps = schema.additionalProperties !== undefined && schema.additionalProperties !== false;
   const props = generateProperties(schema, ctx, name, config);
 
-  if (hasAdditionalProps) {
+  if (hasAdditionalProperties(schema)) {
     console.warn(
       `Warning: synthesized inline type '${sanitizeIdentifier(name)}' has fixed properties and additionalProperties. ` +
         `Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection.`,
@@ -296,9 +320,9 @@ export const generateInlineObjectType = (
 
 /** Named top-level enum. */
 const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject): string => {
-  const values = schema.enum as (string | number | null)[];
+  const values: (string | number | null)[] = schema.enum!;
   const varNames = readEnumVarNames(schema, name, values.length);
-  const isNumeric = schema.type === 'integer' || schema.type === 'number';
+  const isNumeric = isNumericSchema(schema);
   return generateCsharpEnum({
     name,
     values,
@@ -307,6 +331,12 @@ const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject): st
     description: schema.description,
     deprecated: schema.deprecated === true,
   });
+};
+
+/** What is unsupported about a top-level schema, in the schema's own terms, for the error message. */
+const describeUnsupportedShape = (schema: OpenAPIV3.SchemaObject): string => {
+  const types = getNonNullTypes(schema);
+  return types.length > 0 ? `type: ${types.map((t) => `'${t}'`).join(' | ')}` : 'no recognized type, properties or composition';
 };
 
 /** Pre-scan: names that are the single-$ref base of some other schema's `allOf` — emitted unsealed. */
@@ -327,15 +357,13 @@ const collectAllOfBaseNames = (schemas: Record<string, SchemaOrRef>): Set<string
  * Generate the full contents of `Types.cs`: usings, namespace, every DTO/enum/generic
  * template/polymorphic hierarchy, and any inline types synthesized along the way.
  *
- * @param classification - Pre-computed generics classification; pass the result already
- *   computed by `generateCode` so `classifyGenerics`'s warnings aren't printed twice.
+ * @param analysis - The document analysis `generateCode` already ran, so `classifyGenerics`'s warnings aren't printed twice.
  */
 export const generateCsharpTypes = (
   doc: OpenAPIV3.Document,
-  config: CSharpCodegenConfig,
-  classification?: GenericsClassification,
+  fullConfig: FullCSharpConfig,
+  analysis: DocumentAnalysis,
 ): string => {
-  const fullConfig = applyCSharpCodegenDefaults(config);
   const schemas = doc.components?.schemas;
 
   const header = [
@@ -358,7 +386,7 @@ export const generateCsharpTypes = (
     return [...header, '// No schemas found in the OpenAPI spec.', ''].join('\n');
   }
 
-  const ctx = createCsharpContext(doc, classification ?? classifyGenerics(doc));
+  const ctx = createCsharpContext(doc, analysis.generics);
   const polymorphism = classifyPolymorphism(schemas);
   const allOfBaseNames = collectAllOfBaseNames(schemas);
 
@@ -414,24 +442,25 @@ export const generateCsharpTypes = (
     const isObjectShaped =
       schema.type === 'object' ||
       (schema.type === undefined &&
-        (schema.properties !== undefined ||
-          (schema.additionalProperties !== undefined && schema.additionalProperties !== false)));
+        (schema.properties !== undefined || hasAdditionalProperties(schema)));
 
     if (isObjectShaped) {
       declarations.push(generateObjectType(name, schema, ctx, fullConfig, allOfBaseNames, polymorphism));
       continue;
     }
 
-    if (isPrimitiveAliasSchema(schema)) {
-      // Resolve-through alias: nothing is emitted; every $ref to it resolves straight to
-      // the primitive C# type at the reference site instead (type-map.ts's $ref branch).
+    if (isResolvedThroughRef(schema)) {
+      // Resolve-through alias (a bare primitive, or the any-JSON `{}`): nothing is emitted;
+      // every $ref to it resolves straight to its C# type at the reference site instead
+      // (type-map.ts's $ref branch).
       continue;
     }
 
     throw new Error(
-      `Schema '${name}' has an unsupported top-level shape for C# generation (type: '${String(schema.type)}'). ` +
-        `C# has no direct equivalent of a top-level type alias for a bare array — give it a home ` +
-        `as a property of a named object, or define it as an object/enum/allOf/discriminated schema instead.`,
+      `Schema '${name}' has an unsupported top-level shape for C# generation (${describeUnsupportedShape(schema)}). ` +
+        `C# has no type-alias construct, so only an object, enum, allOf, discriminated union, bare primitive or ` +
+        `any-JSON ({}) schema can be a top-level schema. Give an array or other shape a home as a property ` +
+        `of a named object, or inline it where it is used.`,
     );
   }
 

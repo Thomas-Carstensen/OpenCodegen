@@ -13,6 +13,18 @@ export const toPascalCase = (str: string): string => {
   return camel.charAt(0).toUpperCase() + camel.slice(1);
 };
 
+/**
+ * Convert a tag or name to kebab-case for file names: word boundaries come from case
+ * changes as well as separators, so `AuditLog` → `audit-log` and `HTTPServer` → `http-server`.
+ */
+export const toKebabCase = (str: string): string =>
+  str
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
 /** Whether a string is a valid JavaScript/TypeScript identifier. */
 export const isValidIdentifier = (str: string): boolean => {
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(str);
@@ -46,6 +58,17 @@ export const formatJsDoc = (description: string | undefined, indent: string = ''
   const formatted = lines.map((line) => `${indent} * ${line}`).join('\n');
   return `${indent}/**\n${formatted}\n${indent} */\n`;
 };
+
+/** The generated key type of an enum used as a dictionary key (`MeterBillingType` → `MeterBillingTypeKey`). */
+export const dictionaryKeyTypeName = (enumTypeName: string): string => `${enumTypeName}Key`;
+
+/**
+ * The type of a dictionary keyed by an enum's member names. `Partial` because a dictionary may
+ * hold any subset of the members. A named key type rather than `keyof typeof X` inline, since the
+ * client files' import collection only sees plain type names.
+ */
+export const enumKeyedRecordType = (enumTypeName: string, valueType: string): string =>
+  `Partial<Record<${dictionaryKeyTypeName(enumTypeName)}, ${valueType}>>`;
 
 /**
  * Convert enum value to a valid identifier for const object keys.

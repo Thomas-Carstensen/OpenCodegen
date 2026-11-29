@@ -1,7 +1,8 @@
 import {describe, expect, test, spyOn} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateEnum, generateInterface, generateTypes, toCamelCase, toPascalCase} from '../../../src/codegen/typescript/types.js';
+import {generateEnum, generateInterface, toCamelCase, toPascalCase} from '../../../src/codegen/typescript/types.js';
+import {generateTypes} from '../../helpers/generators.js';
 
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.Document => ({
   openapi: '3.0.0',
@@ -55,7 +56,7 @@ describe('special property names', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set<string>(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set<string>(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('JsonLd', schema, ctx);
 
     expect(result).toContain("'@type'?: string;");
@@ -72,7 +73,7 @@ describe('special property names', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('NumericProps', schema, ctx);
 
     expect(result).toContain("'123'?: string;");
@@ -89,7 +90,7 @@ describe('special property names', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('SpacedProps', schema, ctx);
 
     expect(result).toContain("'full name'?: string;");
@@ -108,7 +109,7 @@ describe('special property names', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('ValidProps', schema, ctx);
 
     expect(result).toContain('name?: string;');
@@ -128,7 +129,7 @@ describe('special property names', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('QuotedProp', schema, ctx);
 
     expect(result).toContain("'it\\'s'?: string;");
@@ -419,6 +420,76 @@ describe('x-enum-varnames extension via generateTypes', () => {
   });
 });
 
+describe('enum-keyed dictionaries (x-dictionary-key)', () => {
+  const keyedDoc = (extra: Record<string, unknown> = {}): OpenAPIV3.Document =>
+    createDoc({
+      MeterBillingType: {type: 'integer', enum: [0, 1], 'x-enum-varnames': ['Billing', 'Bi']},
+      Unrelated: {type: 'integer', enum: [0], 'x-enum-varnames': ['Only']},
+      BillingCounts: {
+        type: 'object',
+        'x-dictionary-key': '#/components/schemas/MeterBillingType',
+        additionalProperties: {type: 'integer'},
+      },
+      Summary: {
+        type: 'object',
+        required: ['counts'],
+        properties: {
+          counts: {
+            type: 'object',
+            'x-dictionary-key': '#/components/schemas/MeterBillingType',
+            additionalProperties: {type: 'integer'},
+          },
+          optionalCounts: {
+            type: ['object', 'null'],
+            'x-dictionary-key': '#/components/schemas/MeterBillingType',
+            additionalProperties: {type: 'integer'},
+          },
+          named: {$ref: '#/components/schemas/BillingCounts'},
+        },
+      },
+      ...extra,
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+  test('the key type is keyof typeof the enum under constObject and enum, emitted directly after the enum', () => {
+    for (const enumType of ['constObject', 'enum'] as const) {
+      const result = generateTypes(keyedDoc(), {enumType});
+      expect(result).toContain('export type MeterBillingTypeKey = keyof typeof MeterBillingType;');
+      expect(result.indexOf('MeterBillingTypeKey =')).toBeLessThan(result.indexOf('Unrelated'));
+    }
+  });
+
+  test('the key type is the literal union of the member names under union', () => {
+    const result = generateTypes(keyedDoc(), {enumType: 'union'});
+
+    expect(result).toContain('export type MeterBillingTypeKey = "Billing" | "Bi";');
+  });
+
+  test('only enums used as dictionary keys get a key type', () => {
+    expect(generateTypes(keyedDoc(), {})).not.toContain('UnrelatedKey');
+  });
+
+  test('a property and a named dictionary schema get the same record over the key type', () => {
+    const result = generateTypes(keyedDoc(), {});
+
+    expect(result).toContain('export type BillingCounts = Partial<Record<MeterBillingTypeKey, number>>;');
+    expect(result).toContain('counts: Partial<Record<MeterBillingTypeKey, number>>;');
+    expect(result).toContain('optionalCounts?: Partial<Record<MeterBillingTypeKey, number>> | null;');
+    expect(result).toContain('named?: BillingCounts;');
+  });
+
+  test('a key type name colliding with a schema stops generation naming both', () => {
+    const doc = keyedDoc({MeterBillingTypeKey: {type: 'string'}});
+
+    expect(() => generateTypes(doc, {})).toThrow(/Enum 'MeterBillingType'.*key type 'MeterBillingTypeKey'.*collides with the schema 'MeterBillingTypeKey'/);
+  });
+
+  test('a broken extension stops generation with its location', () => {
+    const doc = keyedDoc({Broken: {type: 'object', 'x-dictionary-key': 'MeterBillingType', additionalProperties: true}});
+
+    expect(() => generateTypes(doc, {})).toThrow(/Dictionary at 'Broken'/);
+  });
+});
+
 describe('generateInterface', () => {
   test('generates interface with primitive properties', () => {
     const doc = createDoc({});
@@ -432,7 +503,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('export interface User {');
@@ -454,7 +525,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('id: number;');
@@ -472,7 +543,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, nullableType: 'null'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('name?: string | null;');
@@ -489,7 +560,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, nullableType: 'undefined'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('name?: string;');
@@ -508,7 +579,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, nullableType: 'undefined'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('name: string | undefined;');
@@ -525,7 +596,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, dateType: 'string'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('createdAt?: string;');
@@ -543,7 +614,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, dateType: 'Date'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('createdAt?: Date;');
@@ -561,7 +632,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, dateType: 'dayjs'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), usesDayjs: false, genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('createdAt?: Dayjs;');
@@ -579,7 +650,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('tags?: string[];');
@@ -597,7 +668,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Product', schema, ctx);
 
     expect(result).toContain('category?: Category;');
@@ -614,7 +685,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Product', schema, ctx);
 
     expect(result).toContain('tags?: Tag[];');
@@ -629,7 +700,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('status?: UserStatus;');
@@ -647,7 +718,7 @@ describe('generateInterface', () => {
       },
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Task', schema, ctx);
 
     expect(result).toContain('priority?: TaskPriority;');
@@ -666,7 +737,7 @@ describe('generateInterface', () => {
     };
 
     const config: CodegenConfig = {...defaultConfig, propertyNameStyle: 'camelCase'};
-    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('User', schema, ctx);
 
     expect(result).toContain('userName?: string;');
@@ -682,7 +753,7 @@ describe('generateInterface', () => {
       enum: ['active', 'inactive'],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Status', schema, ctx);
 
     expect(result).toContain('export const Status = {');
@@ -695,7 +766,7 @@ describe('generateInterface', () => {
       type: 'string',
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('UserId', schema, ctx);
 
     expect(result).toBe('export type UserId = string;');
@@ -707,7 +778,7 @@ describe('generateInterface', () => {
       type: 'object',
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Empty', schema, ctx);
 
     expect(result).toContain('export interface Empty {}');
@@ -720,7 +791,7 @@ describe('generateInterface', () => {
       additionalProperties: {type: 'string'},
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('StringMap', schema, ctx);
 
     expect(result).toBe('export type StringMap = Record<string, string>;');
@@ -733,7 +804,7 @@ describe('generateInterface', () => {
       additionalProperties: true,
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('AnyMap', schema, ctx);
 
     expect(result).toBe('export type AnyMap = Record<string, unknown>;');
@@ -749,7 +820,7 @@ describe('generateInterface', () => {
       additionalProperties: true,
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('UserData', schema, ctx);
 
     expect(result).toContain('export interface UserData {');
@@ -767,7 +838,7 @@ describe('generateInterface', () => {
       additionalProperties: {type: 'string'},
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('MixedData', schema, ctx);
 
     expect(result).toContain('export type MixedData =');
@@ -784,7 +855,7 @@ describe('generateInterface', () => {
       additionalProperties: {$ref: '#/components/schemas/Value'} as OpenAPIV3.ReferenceObject,
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('ValueMap', schema, ctx);
 
     expect(result).toBe('export type ValueMap = Record<string, Value>;');
@@ -806,7 +877,7 @@ describe('generateInterface', () => {
       ],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Dog', schema, ctx);
 
     expect(result).toContain('export interface Dog extends Animal {');
@@ -821,7 +892,7 @@ describe('generateInterface', () => {
       allOf: [{$ref: '#/components/schemas/Animal'} as OpenAPIV3.ReferenceObject],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Pet', schema, ctx);
 
     expect(result).toBe('export interface Pet extends Animal {}');
@@ -839,7 +910,7 @@ describe('generateInterface', () => {
       ],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Person', schema, ctx);
 
     expect(result).toBe('export type Person = Named & Aged;');
@@ -857,7 +928,7 @@ describe('generateInterface', () => {
       ],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Pet', schema, ctx);
 
     expect(result).toBe('export type Pet = Cat | Dog;');
@@ -869,7 +940,7 @@ describe('generateInterface', () => {
       anyOf: [{type: 'string'}, {type: 'integer'}],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('FlexibleId', schema, ctx);
 
     expect(result).toBe('export type FlexibleId = string | number;');
@@ -884,7 +955,7 @@ describe('generateInterface', () => {
       ],
     };
 
-    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map()};
+    const ctx = {doc, config: defaultConfig, inlineEnums: [], discriminatorLiterals: new Map(), genericTemplates: new Set(), concreteInstantiations: new Map(), templateAnchors: new Map()};
     const result = generateInterface('Identifier', schema, ctx);
 
     expect(result).toContain('export type Identifier =');
@@ -933,7 +1004,7 @@ describe('discriminator', () => {
     expect(result).toContain('export type Pet = Cat | Dog');
   });
 
-  test('uses schema name as default discriminator value when no mapping', () => {
+  test('uses the exact schema name as default discriminator value when no mapping', () => {
     const doc = createDoc({
       Animal: {
         oneOf: [
@@ -954,7 +1025,27 @@ describe('discriminator', () => {
 
     const result = generateTypes(doc, defaultConfig);
 
-    expect(result).toContain("type: 'cat'");
+    expect(result).toContain("type: 'Cat'");
+    expect(result).not.toContain("type: 'cat'");
+  });
+
+  test('an unmapped variant keeps its exact name next to mapped ones', () => {
+    const doc = createDoc({
+      Animal: {
+        oneOf: [
+          {$ref: '#/components/schemas/Cat'} as OpenAPIV3.ReferenceObject,
+          {$ref: '#/components/schemas/Dog'} as OpenAPIV3.ReferenceObject,
+        ],
+        discriminator: {propertyName: 'type', mapping: {kitty: 'Cat'}},
+      } as OpenAPIV3.SchemaObject,
+      Cat: {type: 'object', properties: {type: {type: 'string'}}},
+      Dog: {type: 'object', properties: {type: {type: 'string'}}},
+    });
+
+    const result = generateTypes(doc, defaultConfig);
+
+    expect(result).toContain("type: 'kitty'");
+    expect(result).toContain("type: 'Dog'");
   });
 
   test('discriminator property is always required', () => {
@@ -1822,5 +1913,39 @@ describe('ASP.NET quoted-number shape stays a union in TypeScript', () => {
     const output = generateTypes(doc, {});
     expect(output).toMatch(/grossArea: number \| string/);
     expect(output).not.toMatch(/grossArea: number;/);
+  });
+});
+
+describe('a dictionary declared with only additionalProperties', () => {
+  test('is a Record, not unknown, as a property type', () => {
+    const doc = createDoc({
+      Holder: {
+        type: 'object',
+        properties: {counts: {additionalProperties: {type: 'integer'}} as OpenAPIV3.SchemaObject},
+      },
+    });
+
+    expect(generateTypes(doc, defaultConfig)).toContain('counts?: Record<string, number>');
+  });
+});
+
+describe('the nullable wrapper (oneOf/anyOf with a null branch)', () => {
+  const docWith = (key: 'oneOf' | 'anyOf', branches: unknown[]): OpenAPIV3.Document =>
+    createDoc({
+      Pet: {type: 'object', properties: {owner: {[key]: branches} as unknown as OpenAPIV3.SchemaObject}, required: ['owner']},
+      Owner: {type: 'object', properties: {name: {type: 'string'}}},
+    });
+
+  test.each(['oneOf', 'anyOf'] as const)('%s with one non-null branch is that branch, nullable per nullableType', (key) => {
+    const doc = docWith(key, [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]);
+
+    expect(generateTypes(doc, {nullableType: 'null'})).toContain('owner: Owner | null');
+    expect(generateTypes(doc, {nullableType: 'undefined'})).toContain('owner: Owner | undefined');
+  });
+
+  test('a union of several non-null branches is unchanged', () => {
+    const doc = docWith('oneOf', [{type: 'null'}, {$ref: '#/components/schemas/Owner'}, {type: 'string'}]);
+
+    expect(generateTypes(doc, {})).toContain('owner: unknown | Owner | string');
   });
 });

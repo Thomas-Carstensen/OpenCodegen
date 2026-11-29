@@ -128,10 +128,14 @@ export interface CodegenConfig {
   /**
    * How to represent date and date-time fields in generated types.
    *
-   * - `'string'` - Dates are typed as `string` (safer, no parsing needed)
-   * - `'Date'` - Dates are typed as `Date` (requires parsing from JSON)
+   * - `'string'` - Dates are typed as `string` and sent as they are
+   * - `'Date'` - Dates are typed as `Date`
    * - `'dayjs'` - Dates are typed as `Dayjs` (requires `dayjs` package installed)
-   *   Automatically generates reviver/replacer for JSON serialization.
+   *
+   * With `'Date'` or `'dayjs'` the generated client converts exactly the fields the schema declares as
+   * `date` or `date-time`, in responses and request bodies, and formats date parameters as ISO strings.
+   * A `date` is a calendar day in local time. The client's `reviver` and `replacer` options still run,
+   * on the wire values.
    *
    * @default 'string'
    */
@@ -203,6 +207,40 @@ export interface CodegenConfig {
 /** Identity helper that gives config literals type checking and autocomplete. */
 export const defineConfig = (config: OpenCodegenConfig): OpenCodegenConfig => {
   return config;
+};
+
+/**
+ * Legal values of every enumerated TypeScript option, next to the defaults below so both have one home. The loader
+ * rejects anything else with a named error: an unknown value would otherwise pass the types (a config file is plain
+ * JS) and silently generate wrong output, such as `generateEnum` emitting `undefined` for an unknown `enumType`.
+ */
+export const TS_CODEGEN_CHOICES = {
+  dateType: ['string', 'Date', 'dayjs'],
+  enumType: ['constObject', 'union', 'enum'],
+  propertyNameStyle: ['original', 'camelCase'],
+  nullableType: ['null', 'undefined'],
+  methodNameStyle: ['operationId'],
+  clientSuffix: ['Client', 'Api'],
+  int64Type: ['number', 'bigint', 'string'],
+} as const satisfies {[K in keyof CodegenConfig]-?: readonly NonNullable<CodegenConfig[K]>[]};
+
+/** Legal values of every enumerated C# option; `namespace` is free text and checked by the loader. */
+export const CSHARP_CODEGEN_CHOICES = {
+  objectStyle: ['class', 'record'],
+  setterStyle: ['init', 'set'],
+  clientSuffix: ['Client', 'Api'],
+} as const satisfies {[K in Exclude<keyof CSharpCodegenConfig, 'namespace'>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[]};
+
+/** The first option in `codegen` whose value is not one of its legal choices, or undefined when all are. An absent option is fine. */
+export const findInvalidChoice = (
+  codegen: Readonly<Record<string, unknown>>,
+  choices: Readonly<Record<string, readonly string[]>>,
+): {option: string; value: unknown; legal: readonly string[]} | undefined => {
+  for (const [option, legal] of Object.entries(choices)) {
+    const value = codegen[option];
+    if (value !== undefined && !legal.includes(value as string)) return {option, value, legal};
+  }
+  return undefined;
 };
 
 /** Single source of truth for `CodegenConfig` defaults. */

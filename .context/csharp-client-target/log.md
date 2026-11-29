@@ -1,0 +1,10 @@
+# Log
+
+- 2026-11-27: first BRIEF written. The final pre-merge `pr-review` of `feature/0.4.0-release` found inline operation types shared across clients after `{Tag}_` stripping. Fixed with three tests and checked against the consumer spec, uncommitted at the time of writing.
+- 2026-11-27: second review round. Fixed the declared request content type (both languages), JavaScript reserved words as TypeScript argument names, C# array path parameters escaped item by item, and the wording of the fallback-name collision error. The consumer spec compiles in both languages, uncommitted.
+- 2026-11-27: third review round. `{Tag}_` stripping now keeps the prefix when the rest starts with a digit or the stripped name is a base-class member (`methodNameForTag`), TS method names never start with a digit, a concrete JSON type is preferred to a wildcard and a wildcard is never sent, and the CHANGELOG links cover 0.4.0. Uncommitted.
+- 2026-11-27: fourth review round. Stripping also falls back to the full id when two operations of one client would share the stripped name (`methodNamesForTag`), and TypeScript reads a success body declared as text or binary as declared (`responseKind`). Uncommitted.
+- 2026-11-27: fifth review round. A config-level `Content-Type` gives way to what the body needs (multipart included), the name fallback repeats until stable, and error bodies go through the `reviver`. Uncommitted.
+- 2026-11-27: sixth review round. An omitted optional any-JSON (`{}`) C# query parameter is left out instead of sent as `name=`, HEAD operations no longer appear in the bodyless-success warning, and the README's C# content-type limitation matches the code. Uncommitted.
+- 2026-11-27: seventh review round. An empty TypeScript success body declared as text or a file returns `''` or an empty `Blob`, as its type and the C# client do, instead of `undefined`. Uncommitted.
+- 2026-11-27: eighth review round, the first with no major finding. `{Tag}_` stripping keeps the prefix when only punctuation would remain, and the README describes the stripping fallbacks. Uncommitted.

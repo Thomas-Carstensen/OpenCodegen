@@ -1,4 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
+import {extractRefName} from '../parser/resolver.js';
 
 // Language-neutral readers for schema extensions and OAS 3.1 keywords `openapi-types`
 // doesn't declare. Shared so the two generators can't drift on what a spec means.
@@ -7,13 +8,10 @@ const NUMERIC_FORMATS = new Set(['int32', 'int64', 'double', 'float', 'decimal']
 
 /**
  * ASP.NET's quoted-number shape — `type: ["number"|"integer", "string"]` — means "may arrive quoted", not a union. Returns the numeric member, or `null` otherwise.
- * `format`/`pattern` is required as corroboration, since a non-.NET spec could genuinely mean "number or string".
+ * A numeric `format` is required as corroboration, since a non-.NET spec could genuinely mean "number or string".
+ * A `pattern` does not count: in JSON Schema it constrains only the string member, which is exactly what a real union looks like.
  */
-export const numericStringPairType = (schema: {
-  type?: unknown;
-  format?: unknown;
-  pattern?: unknown;
-}): 'number' | 'integer' | null => {
+export const numericStringPairType = (schema: {type?: unknown; format?: unknown}): 'number' | 'integer' | null => {
   if (!Array.isArray(schema.type)) return null;
 
   const nonNull = schema.type.filter((t) => t !== 'null');
@@ -24,6 +22,27 @@ export const numericStringPairType = (schema: {
 
   const corroborated = typeof schema.format === 'string' && NUMERIC_FORMATS.has(schema.format);
   return corroborated ? numeric : null;
+};
+
+const DICTIONARY_KEY_EXTENSION = 'x-dictionary-key';
+
+/**
+ * The component name of a dictionary's key enum from `x-dictionary-key`, or `undefined` when
+ * absent. A backend contract like `x-enum-varnames`: the value must be a reference string
+ * (`#/components/schemas/Name`), anything else throws naming `location`. Whether the target is a
+ * usable key enum is checked once per run by `resolveDictionaryKeys`, not here.
+ */
+export const readDictionaryKeyEnum = (schema: object, location: string): string | undefined => {
+  if (!(DICTIONARY_KEY_EXTENSION in schema)) return undefined;
+  const raw = schema[DICTIONARY_KEY_EXTENSION];
+  const name = typeof raw === 'string' ? extractRefName(raw) : null;
+  if (!name) {
+    throw new Error(
+      `Dictionary at '${location}': '${DICTIONARY_KEY_EXTENSION}' must be a reference string of the form ` +
+        `"#/components/schemas/Name", got ${JSON.stringify(raw)}.`,
+    );
+  }
+  return name;
 };
 
 /**

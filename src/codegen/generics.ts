@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {extractRefName} from '../parser/resolver.js';
+import {extractRefName, isRef, schemaRef} from '../parser/resolver.js';
 
 /** OAS 3.1 fields not present on OpenAPIV3.SchemaObject; reached via local casts to avoid migrating to OpenAPIV3_1 types. */
 interface DynamicSchema {
@@ -13,6 +13,7 @@ interface DynamicSchema {
 interface DynamicDefEntry {
   $dynamicAnchor?: string;
   $ref?: string;
+  allOf?: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[];
   [key: string]: unknown;
 }
 
@@ -20,6 +21,10 @@ interface DynamicDefEntry {
 export type TypeParamBinding =
   | {kind: 'ref'; name: string}
   | {kind: 'inline'; schema: OpenAPIV3.SchemaObject};
+
+/** The schema a binding stands for, so a resolver can run its own type resolution on it. */
+export const bindingToSchema = (binding: TypeParamBinding): OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject =>
+  binding.kind === 'ref' ? {$ref: schemaRef(binding.name)} : binding.schema;
 
 /** A concrete instantiation of a generic template; typeParams are ordered to match the template's anchor declaration order. */
 export interface ConcreteInstantiation {
@@ -46,11 +51,11 @@ const buildBinding = (entry: DynamicDefEntry): TypeParamBinding | null => {
     return name ? {kind: 'ref', name} : null;
   }
 
-  const allOf = (entry as {allOf?: unknown}).allOf;
+  const {allOf} = entry;
   if (Array.isArray(allOf) && allOf.length === 1) {
-    const onlyEntry = allOf[0] as {$ref?: unknown};
-    if (typeof onlyEntry.$ref === 'string') {
-      const {$dynamicAnchor: _anchor, allOf: _allOf, ...rest} = entry as Record<string, unknown>;
+    const onlyEntry = allOf[0];
+    if (isRef(onlyEntry)) {
+      const {$dynamicAnchor: _anchor, allOf: _allOf, ...rest} = entry;
       if (Object.keys(rest).length === 0) {
         const name = extractRefName(onlyEntry.$ref);
         return name ? {kind: 'ref', name} : null;
@@ -58,7 +63,7 @@ const buildBinding = (entry: DynamicDefEntry): TypeParamBinding | null => {
     }
   }
 
-  const {$dynamicAnchor: _ignored, ...rest} = entry as Record<string, unknown>;
+  const {$dynamicAnchor: _ignored, ...rest} = entry;
   if (Object.keys(rest).length === 0) return null;
   return {kind: 'inline', schema: rest as unknown as OpenAPIV3.SchemaObject};
 };
@@ -69,15 +74,15 @@ export const tryParseInstantiation = (
   genericTemplates: Set<string>,
   templateAnchors: Map<string, string[]>,
 ): {template: string; typeParams: TypeParamBinding[]} | null => {
-  if ('$ref' in schema) return null;
+  if (isRef(schema)) return null;
   const dyn = schema as unknown as DynamicSchema;
   if (!dyn.allOf || dyn.allOf.length !== 1) return null;
   if (!dyn.$defs) return null;
 
   const allOfEntry = dyn.allOf[0];
-  if (!('$ref' in allOfEntry)) return null;
+  if (!isRef(allOfEntry)) return null;
 
-  const templateName = extractRefName((allOfEntry as OpenAPIV3.ReferenceObject).$ref);
+  const templateName = extractRefName(allOfEntry.$ref);
   if (!templateName) return null;
   if (!genericTemplates.has(templateName)) return null;
 
@@ -185,8 +190,9 @@ export const classifyGenerics = (doc: OpenAPIV3.Document): GenericsClassificatio
 
     // Looks like an instantiation but doesn't parse cleanly — warn instead of silently dropping it.
     const dyn = schema as unknown as DynamicSchema;
-    if (dyn.allOf?.length === 1 && dyn.$defs && '$ref' in dyn.allOf[0]) {
-      const refName = extractRefName((dyn.allOf[0] as OpenAPIV3.ReferenceObject).$ref);
+    const onlyMember = dyn.allOf?.length === 1 ? dyn.allOf[0] : undefined;
+    if (dyn.$defs && isRef(onlyMember)) {
+      const refName = extractRefName(onlyMember.$ref);
       if (refName && genericTemplates.has(refName)) {
         const expected = templateAnchors.get(refName) ?? [];
         const got = Object.keys(dyn.$defs);

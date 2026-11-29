@@ -1,0 +1,288 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Dates", "version": "1.0.0"},
+  "paths": {
+    "/events/{id}": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getEvent",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Event"}}}}
+        }
+      }
+    },
+    "/events": {
+      "post": {
+        "tags": ["Events"],
+        "operationId": "createEvent",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Event"}}}},
+        "responses": {
+          "201": {"description": "Created", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Event"}}}},
+          "400": {"description": "Bad", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Problem"}}}},
+          "default": {"description": "Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Problem"}}}}
+        }
+      }
+    },
+    "/events/page": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getEventPage",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PagedResultOfEvent"}}}}
+        }
+      }
+    },
+    "/events/derived": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getDerivedEvent",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DerivedEvent"}}}}
+        }
+      }
+    },
+    "/events/nullable": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getNullableDates",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NullableDates"}}}}
+        }
+      }
+    },
+    "/events/mixed": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getMixed",
+        "parameters": [
+          {"name": "X-Trace", "in": "header", "schema": {"type": "string"}},
+          {"name": "X-Until", "in": "header", "schema": {"type": "string", "format": "date"}},
+          {"name": "session", "in": "cookie", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MixedDictionary"}}}}
+        }
+      }
+    },
+    "/events/plain": {
+      "get": {
+        "tags": ["Events"],
+        "operationId": "getPlain",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Plain"}}}}
+        }
+      }
+    },
+    "/shapes": {
+      "get": {
+        "tags": ["Shapes"],
+        "operationId": "listShapes",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Shape"}}}}
+          }
+        }
+      }
+    },
+    "/days/{day}/events": {
+      "get": {
+        "tags": ["Days"],
+        "operationId": "listDayEvents",
+        "parameters": [
+          {"name": "day", "in": "path", "required": true, "schema": {"type": "string", "format": "date"}},
+          {"name": "X-Since", "in": "header", "required": true, "schema": {"type": "string", "format": "date-time"}},
+          {"name": "from", "in": "query", "schema": {"type": ["string", "null"], "format": "date-time"}},
+          {"name": "days", "in": "query", "schema": {"type": "array", "items": {"type": "string", "format": "date"}}},
+          {
+            "name": "stamps",
+            "in": "query",
+            "style": "form",
+            "explode": false,
+            "schema": {"type": "array", "items": {"type": "string", "format": "date-time"}}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}}}
+          }
+        }
+      }
+    },
+    "/uploads": {
+      "post": {
+        "tags": ["Uploads"],
+        "operationId": "upload",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {"type": "string", "format": "binary"},
+                  "day": {"type": "string", "format": "date"},
+                  "at": {"type": "string", "format": "date-time"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {"204": {"description": "No Content"}}
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Event": {
+        "type": "object",
+        "required": ["at", "day"],
+        "properties": {
+          "at": {"type": "string", "format": "date-time"},
+          "day": {"type": "string", "format": "date"},
+          "note": {"type": "string"},
+          "time": {"type": "string", "format": "time"}
+        }
+      },
+      "NullableDates": {
+        "type": "object",
+        "properties": {
+          "legacy": {"type": "string", "format": "date-time", "nullable": true},
+          "nullLast": {"type": ["string", "null"], "format": "date-time"},
+          "nullFirst": {"type": ["null", "string"], "format": "date"}
+        }
+      },
+      "RefHolder": {
+        "type": "object",
+        "properties": {
+          "event": {"$ref": "#/components/schemas/Event"}
+        }
+      },
+      "Arrays": {
+        "type": "object",
+        "properties": {
+          "stamps": {"type": "array", "items": {"type": "string", "format": "date-time"}},
+          "events": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}
+        }
+      },
+      "InlineObject": {
+        "type": "object",
+        "properties": {
+          "meta": {
+            "type": "object",
+            "properties": {
+              "createdAt": {"type": "string", "format": "date-time"},
+              "author": {"type": "string"}
+            }
+          }
+        }
+      },
+      "DateDictionary": {
+        "type": "object",
+        "additionalProperties": {"type": "string", "format": "date"}
+      },
+      "EventDictionary": {
+        "type": "object",
+        "additionalProperties": {"$ref": "#/components/schemas/Event"}
+      },
+      "MixedDictionary": {
+        "type": "object",
+        "properties": {
+          "label": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"}
+        },
+        "additionalProperties": {"type": "string", "format": "date"}
+      },
+      "DerivedEvent": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Event"},
+          {
+            "type": "object",
+            "properties": {
+              "endsOn": {"type": "string", "format": "date"}
+            }
+          }
+        ]
+      },
+      "Shape": {
+        "oneOf": [
+          {"$ref": "#/components/schemas/Circle"},
+          {"$ref": "#/components/schemas/Square"}
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {"circle": "#/components/schemas/Circle"}
+        }
+      },
+      "Circle": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string"},
+          "drawnAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "Square": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string"},
+          "drawnOn": {"type": "string", "format": "date"}
+        }
+      },
+      "NullableWrapper": {
+        "type": "object",
+        "properties": {
+          "event": {"oneOf": [{"type": "null"}, {"$ref": "#/components/schemas/Event"}]}
+        }
+      },
+      "PagedResult": {
+        "type": "object",
+        "$defs": {"T": {"$dynamicAnchor": "T"}},
+        "properties": {
+          "items": {"type": "array", "items": {"$dynamicRef": "#T"}},
+          "total": {"type": "integer"},
+          "generatedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "PagedResultOfEvent": {
+        "allOf": [{"$ref": "#/components/schemas/PagedResult"}],
+        "$defs": {"T": {"$dynamicAnchor": "T", "$ref": "#/components/schemas/Event"}}
+      },
+      "EventPage": {
+        "type": "object",
+        "properties": {
+          "page": {"$ref": "#/components/schemas/PagedResultOfEvent"}
+        }
+      },
+      "Parent": {
+        "type": "object",
+        "properties": {
+          "child": {"$ref": "#/components/schemas/Child"}
+        }
+      },
+      "Child": {
+        "type": "object",
+        "properties": {
+          "parent": {"$ref": "#/components/schemas/Parent"},
+          "bornAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string"},
+          "occurredAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "Plain": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "looksLikeADate": {"type": "string", "example": "2026-11-26"}
+        }
+      }
+    }
+  }
+}

@@ -15,6 +15,9 @@ export interface InlineEnum {
 }
 
 
+/** Name of the generated `JsonConverter<T>` for a string enum (takes the already-sanitized enum name). */
+export const enumConverterName = (sanitizedEnumName: string): string => `${sanitizedEnumName}JsonConverter`;
+
 /** Pair each non-null enum value with its member identifier; `varNames` takes priority when present. */
 const memberName = (value: string | number, index: number, varNames?: string[]): string => {
   if (varNames) return sanitizeIdentifier(varNames[index]!);
@@ -56,14 +59,14 @@ export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
 
   const memberNames = nonNull.map(({v, originalIndex}) => memberName(v, originalIndex, varNames));
   const enumName = sanitizeIdentifier(name);
-  const converterName = `${enumName}JsonConverter`;
+  const converterName = enumConverterName(enumName);
 
   const enumMembers = memberNames.map((m) => `    ${m},`).join('\n');
   const readCases = nonNull
     .map(({v}, i) => `            ${formatCsharpStringLiteral(String(v))} => ${enumName}.${memberNames[i]},`)
     .join('\n');
   const writeCases = nonNull
-    .map(({v}, i) => `            ${enumName}.${memberNames[i]} => ${formatCsharpStringLiteral(String(v))},`)
+    .map(({v}, i) => `        ${enumName}.${memberNames[i]} => ${formatCsharpStringLiteral(String(v))},`)
     .join('\n');
 
   const enumDecl = `${jsDoc}${obsolete}[JsonConverter(typeof(${converterName}))]\npublic enum ${enumName}\n{\n${enumMembers}\n}`;
@@ -81,14 +84,18 @@ export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
     '        };',
     '    }',
     '',
-    `    public override void Write(Utf8JsonWriter writer, ${enumName} value, JsonSerializerOptions options)`,
+    '    /// <summary>',
+    '    /// The declared wire string for a member. The single member-to-wire mapping: JSON',
+    '    /// serialization (<see cref="Write"/>) and query/header/cookie/path serialization both use it.',
+    '    /// </summary>',
+    `    public static string ToWire(${enumName} value) => value switch`,
     '    {',
-    '        writer.WriteStringValue(value switch',
-    '        {',
     writeCases,
-    `            _ => throw new JsonException($"Unknown ${enumName} value: {value}."),`,
-    '        });',
-    '    }',
+    `        _ => throw new JsonException($"Unknown ${enumName} value: {value}."),`,
+    '    };',
+    '',
+    `    public override void Write(Utf8JsonWriter writer, ${enumName} value, JsonSerializerOptions options) =>`,
+    '        writer.WriteStringValue(ToWire(value));',
     '}',
   ].join('\n');
 

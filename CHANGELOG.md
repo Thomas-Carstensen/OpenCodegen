@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+### Added
+
+- **C# client generation** (`language: 'csharp'`). From the same spec, generates `Types.cs` (DTOs as `class` or `record`, real enums, `System.Text.Json` polymorphism for discriminated unions, generic templates), `BaseClient.cs` (`ApiException` and `ApiException<TError>`, streamed `FileResponse` downloads) and one `{Tag}Client.cs` per tag, for net8.0 with no NuGet dependencies. Every generated class is `partial`, so clients and DTOs can be extended in a separate file. Configure it with `codegen.namespace` (required), `objectStyle`, `setterStyle` and `clientSuffix`. Shapes C# cannot express, such as undiscriminated unions or `deepObject` query parameters, stop generation with an error naming the schema or operation.
+- **Schema-aware dates** for `dateType: 'Date'` and `'dayjs'`. Responses convert `date` and `date-time` values into `Date` or `Dayjs` exactly where the schema declares them, through references, arrays, dictionaries, `allOf`, discriminated unions and generics. Plain strings that only look like dates stay strings. Date parameters are sent as ISO strings, and `date` values in request bodies as `YYYY-MM-DD`. A `date` is a calendar day in the user's local time zone in both directions.
+- **Enum-keyed dictionaries** through the `x-dictionary-key` extension. A dictionary schema carrying `"x-dictionary-key": "#/components/schemas/<Enum>"` (an integer enum with `x-enum-varnames`) is typed `Partial<Record<<Enum>Key, V>>` in TypeScript, with a generated `<Enum>Key` type, and `Dictionary<Enum, V>` in C#.
+- **Inline discriminated union members** are resolved through the discriminator mapping, in both languages. `Microsoft.AspNetCore.OpenApi` writes the variants of a discriminated `oneOf`/`anyOf` as inline copies and names them only in the mapping, which previously produced anonymous object types.
+- **ASP.NET quoted numbers** in C#: `type: ["integer", "string"]` with a numeric `format` is generated as the number type, matching how `System.Text.Json` reads it.
+- **File and text responses in TypeScript** follow the same content-type families as C#: JSON is the schema's type, `text/*` is `string`, and any other declared content type, such as an Excel export, is a `Blob`. A success response with an empty body returns `undefined` instead of failing in `JSON.parse`, or an empty string or `Blob` when the method returns text or a file.
+- **Error messages carry the server's text.** `ApiError` and `ApiException` append the response body, cut at 500 characters, to `HTTP 400: Bad Request`, so logs show what the server said.
+- **`nullableType: 'undefined'` now holds at runtime.** JSON `null` in a response or error body arrives as `undefined`, matching the generated types. The `reviver` hook still sees the raw value.
+- **Config validation.** An unknown `language`, a missing `codegen` object, a missing or invalid C# `namespace`, or a value outside an option's legal set (`enumType`, `dateType`, `objectStyle` and the rest) stops with a named error that lists the legal values. It used to generate the wrong language, `namespace undefined;` or silently wrong output.
+- **`format: uuid` is `Guid` in C#** (`Guid?` when nullable), as NSwag generated it. TypeScript keeps `string`.
+- **A warning for success responses that declare no content.** Such an operation returns `void` or `Task`, so a body the server does send, such as a PDF, is unreachable. Generation lists every such operation and says to declare the content type in the spec.
+- **Downloads keep their file name in TypeScript.** When a binary response carries `Content-Disposition` with a file name, the client returns a `File` (a `Blob` with `.name`), preferring `filename*`. Browsers only expose that header cross-origin when the server lists it in `Access-Control-Expose-Headers`.
+- **`ApiError.headers`** exposes the response headers in TypeScript, so a caller can read `WWW-Authenticate` or `Retry-After`.
+- **`ApiError.bodyText`** keeps the whole response text in TypeScript, so a body the spec does not declare, such as an ASP.NET validation 400, can still be read. The README shows how in both languages.
+- **Binary request bodies in TypeScript.** A request body with a non-JSON, non-text content type, such as `application/octet-stream`, is a `Blob` parameter sent as-is. It used to be dropped.
+- **README sections** on RTK Query, file responses, method names, error bodies and using the C# client (auth, base addresses, serializer options, testing, migrating from NSwag).
+
+### Changed
+
+- **Client file names are kebab-case** per word: the tag `AuditLog` now produces `audit-log-client.ts`, not `auditlog-client.ts`.
+- **The automatic dayjs reviver and replacer are removed.** They converted every string that looked like a date. Schema-aware conversion replaces them. The `reviver` and `replacer` options remain as hooks.
+- **The implicit discriminator value is the exact schema name**, as OpenAPI specifies, not the lower-cased name.
+- **A missing `operationId` that produces the same method name twice in one client now stops generation**, naming both operations. It previously generated a client that did not compile. In C#, two such operations in different clients stop generation too when they have inline body, response or enum types, which would otherwise share one generated type.
+- **`{Tag}_` operationId prefixes are stripped,** which renames existing TypeScript methods. An operationId like `AuditLog_Query`, NSwag's `{Controller}_{Action}` convention that keeps ids unique document-wide, becomes `query` in `AuditLogClient` (`QueryAsync` in C#), where it used to be `AuditLog_Query`. The prefix stays when the rest starts with a digit, when stripping would give a name the generated base class already uses, such as `Messages_Send` and C#'s `SendAsync`, or when two operations of one client would share the stripped name.
+- **`ApiError`'s constructor takes the response headers third:** `new ApiError(status, statusText, headers, body?, bodyText?)`. Code that constructs an `ApiError` itself, such as a test double, must pass a `Headers` object before the body.
+- **TypeScript method names are always camelCase.** A declared operationId such as `GetFaculties` now gives `getFaculties`. It used to pass through verbatim.
+- **The grouped `params` argument is required when any query parameter is required**, so leaving out a required query parameter is a compile error instead of a 400 from the server.
+- **Client files import from `types.ts` with `import type`**, so they compile under `verbatimModuleSyntax` and `isolatedModules`, which Vite's React template turns on.
+- **Two tags that would produce the same client file stop generation**, naming both tags. One of them was previously overwritten without a word.
+- **A method name that collides with a member of the generated base class stops generation**, naming the operation and suggesting an `operationId`. In TypeScript an operation named `request` broke the client, and in C# a path ending in `/send` produced `SendAsync`, hiding `BaseClient.SendAsync`.
+- **An inline enum whose synthesized name collides with a schema stops generation** in TypeScript, as it already did in C#. It used to emit the same name twice.
+- **TypeScript rejects what it cannot send,** like C#: a `text/*`, `application/x-www-form-urlencoded` or `text/event-stream` body, and a response offering only `text/event-stream`, stop generation with the operation named. When a supported content type is offered alongside, that one is used.
+
+### Fixed
+
+- Date-typed query parameters were imported from `types.ts`, and `dayjs` parameters were typed `dayjs` instead of `Dayjs`, so the client did not compile.
+- A declared `default` (or other) error response made `request()` pass an `unknown` body to `ApiError`, which did not compile under `strict`.
+- Path parameters were inserted into the URL unencoded and only at their first occurrence. They are now percent-encoded at every occurrence, array items one by one.
+- A path, header or cookie parameter named like a generated argument (`body`, `params`, `requestOptions`) or not a valid identifier (`pet-id`) produced a client that did not compile.
+- Cookie values are percent-encoded.
+- Date parameters were sent through `String(value)`, producing locale text instead of an ISO string.
+- The ASP.NET nullable-reference shape, `oneOf: [{type: 'null'}, {$ref: X}]`, was typed `unknown | X`, which is `unknown`. It is now `X` with the usual nullability.
+- Optional header and cookie parameters produced headers typed `string | undefined`, which did not compile under `strict`.
+- Named types and `Dayjs` used in multipart fields were not imported, and a multipart field referencing an enum was typed by its underlying primitive.
+- A dictionary declared with `additionalProperties` but no `type: object` was typed `unknown`.
+- An error response whose schema was an array or a generic produced an invalid import in `base.ts`.
+- An operation with an explicit empty `tags: []` was left out of every client. It now goes to the default client.
+- A request body declared as `application/json; charset=utf-8` or a `+json` type, or as JSON with no schema, got no `body` parameter, so the body was never sent.
+- A multipart field name that is not an identifier, such as `file-name`, produced invalid TypeScript.
+- A JSON request body was always sent as `application/json`, overwriting a `Content-Type` the caller set. A declared type such as `application/json-patch+json`, which ASP.NET answers with 415 when it arrives as `application/json`, is now sent as declared (a wildcard such as `application/*+json` never is). A `Content-Type` passed for the request is kept, while one set in `ApiConfig.headers` gives way to what the body needs, so a global `application/json` no longer breaks uploads. A binary body without a type of its own is sent with its declared type.
+- A path, header or cookie parameter named like a JavaScript reserved word (`new`, `class`, `default`) produced a client that did not parse. It is now renamed with a `Param` suffix.
+- An operationId starting with a digit, such as `2025Totals`, produced a method name that did not parse. It now gets a leading underscore.
+- An error body was parsed without the `reviver`, so `ApiError.body` saw values a success body never would. Both now go through it.
+- A response declared as binary or text was read by the content type the server sent. A download served without a content type went through `JSON.parse` and threw. It is now read as declared.
+- A parameter whose schema is a `$ref`, or an OAS 3.1 `type: ['array', 'null']` header or cookie, lost its array serialization style.
+- A `$ref` outside `#/components/` was typed `unknown` at TypeScript call sites instead of being rejected like everywhere else.
+- A relative `baseUrl` such as `'/api'`, common behind a dev proxy, threw `Invalid URL` on the first request.
+- An `ApiError` from an HTTP/2 response, where browsers give no status text, read `HTTP 401: ` with a dangling colon.
+
 ## [0.3.1] - 2026-05-05
 
 ### Added
@@ -84,6 +147,8 @@ Initial public release.
 - Prettier formatting (resolves user's `.prettierrc`, falls back to defaults)
 - Auto-imported types per file; TypeScript built-ins (`Record`, `Partial`, etc.) excluded from imports
 
-[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Thomas-Carstensen/OpenCodegen/releases/tag/v0.2.0
