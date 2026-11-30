@@ -125,12 +125,25 @@ export interface NamingHooks {
 /** The option names of `NamingHooks`, which the loader checks are functions. */
 export const NAMING_HOOKS = ['operationName', 'schemaName', 'tagName'] as const satisfies readonly (keyof NamingHooks)[];
 
+/** Options both languages offer beside the naming hooks. */
+export interface SharedCodegenOptions extends NamingHooks {
+  /**
+   * Whether enum types also accept values the spec does not list, so a server that adds a value does not break
+   * the client. TypeScript widens each enum type with `| (string & {})` (or `| (number & {})`), which needs
+   * `enumType` `'constObject'` or `'union'`. C# gives each string enum an `Unknown` member (`UnknownValue` when
+   * `Unknown` is taken) that an unlisted value reads as. Dictionary key types are unaffected.
+   *
+   * @default false
+   */
+  openEnums?: boolean;
+}
+
 /**
  * Code generation options for the C# target. Smaller than `CodegenConfig` -
  * `int64Type`, `nullableType`, `propertyNameStyle`, `dateType`, `enumType`,
  * and `methodNameStyle` have no C# equivalent (see root CLAUDE.md).
  */
-export interface CSharpCodegenConfig extends NamingHooks {
+export interface CSharpCodegenConfig extends SharedCodegenOptions {
   /**
    * Namespace declared by every generated file. Required - no sensible default.
    *
@@ -164,9 +177,45 @@ export interface CSharpCodegenConfig extends NamingHooks {
    * @default 'Client'
    */
   clientSuffix?: 'Client' | 'Api';
+
+  /**
+   * The C# type of a `number` with no `format`. `format: float`, `double` and `decimal` always map to
+   * `float`, `double` and `decimal`.
+   *
+   * @default 'double'
+   */
+  numberType?: 'double' | 'decimal';
+
+  /**
+   * The C# type of a `format: date-time` string. `DateTimeOffset` keeps the offset the server sent. `DateTime`
+   * reads a `Z` timestamp as `Kind` `Utc`, one with another offset converted to local time (`Kind` `Local`), and
+   * one without an offset as `Kind` `Unspecified`.
+   *
+   * @default 'DateTimeOffset'
+   */
+  dateTimeType?: 'DateTimeOffset' | 'DateTime';
+
+  /**
+   * What happens to JSON fields a type does not declare.
+   *
+   * - `'ignore'` - they are dropped when read
+   * - `'extensionData'` - the root type of each generated inheritance chain whose schema allows additional
+   *   properties gets `[JsonExtensionData] IDictionary<string, JsonElement> AdditionalProperties`, so they survive
+   *   a round trip
+   *
+   * @default 'ignore'
+   */
+  additionalProperties?: 'ignore' | 'extensionData';
+
+  /**
+   * Whether request bodies leave out properties whose value is null, instead of sending `"name": null`.
+   *
+   * @default false
+   */
+  omitNullProperties?: boolean;
 }
 
-export interface CodegenConfig extends NamingHooks {
+export interface CodegenConfig extends SharedCodegenOptions {
   /**
    * How to represent date and date-time fields in generated types.
    *
@@ -264,14 +313,27 @@ export const TS_CODEGEN_CHOICES = {
   methodNameStyle: ['operationId'],
   clientSuffix: ['Client', 'Api'],
   int64Type: ['number', 'bigint', 'string'],
-} as const satisfies {[K in keyof ResolvedCodegenConfig]-?: readonly NonNullable<CodegenConfig[K]>[]};
+} as const satisfies {[K in Exclude<keyof ResolvedCodegenConfig, TsBooleanOption>]-?: readonly NonNullable<CodegenConfig[K]>[]};
 
 /** Legal values of every enumerated C# option; `namespace` is free text and checked by the loader. */
 export const CSHARP_CODEGEN_CHOICES = {
   objectStyle: ['class', 'record'],
   setterStyle: ['init', 'set'],
   clientSuffix: ['Client', 'Api'],
-} as const satisfies {[K in Exclude<keyof ResolvedCSharpCodegenConfig, 'namespace'>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[]};
+  numberType: ['double', 'decimal'],
+  dateTimeType: ['DateTimeOffset', 'DateTime'],
+  additionalProperties: ['ignore', 'extensionData'],
+} as const satisfies {
+  [K in Exclude<keyof ResolvedCSharpCodegenConfig, 'namespace' | CSharpBooleanOption>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[];
+};
+
+/** The TypeScript options that are switches, which the loader checks are booleans. */
+export const TS_BOOLEAN_OPTIONS = ['openEnums'] as const satisfies readonly (keyof CodegenConfig)[];
+type TsBooleanOption = (typeof TS_BOOLEAN_OPTIONS)[number];
+
+/** The C# options that are switches, which the loader checks are booleans. */
+export const CSHARP_BOOLEAN_OPTIONS = ['openEnums', 'omitNullProperties'] as const satisfies readonly (keyof CSharpCodegenConfig)[];
+type CSharpBooleanOption = (typeof CSHARP_BOOLEAN_OPTIONS)[number];
 
 /** The first option in `codegen` whose value is not one of its legal choices, or undefined when all are. An absent option is fine. */
 export const findInvalidChoice = (
@@ -303,6 +365,7 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCo
   methodNameStyle: config.methodNameStyle ?? 'operationId',
   clientSuffix: config.clientSuffix ?? 'Client',
   int64Type: config.int64Type ?? 'number',
+  openEnums: config.openEnums ?? false,
 });
 
 /** Same role as `applyCodegenDefaults`, for the C# arm of the config union. */
@@ -311,4 +374,9 @@ export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): Resolve
   objectStyle: config.objectStyle ?? 'class',
   setterStyle: config.setterStyle ?? 'init',
   clientSuffix: config.clientSuffix ?? 'Client',
+  openEnums: config.openEnums ?? false,
+  numberType: config.numberType ?? 'double',
+  dateTimeType: config.dateTimeType ?? 'DateTimeOffset',
+  additionalProperties: config.additionalProperties ?? 'ignore',
+  omitNullProperties: config.omitNullProperties ?? false,
 });

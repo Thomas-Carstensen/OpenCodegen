@@ -48,6 +48,7 @@ const keysFor = (name: string, indexed: IndexedValue[], varNames?: string[]): st
 const generateConstObjectEnum = (
   name: string,
   values: (string | number | null)[],
+  openEnums: boolean,
   varNames?: string[],
 ): string => {
   const hasNull = values.includes(null);
@@ -55,16 +56,26 @@ const generateConstObjectEnum = (
   const keys = keysFor(name, indexed, varNames);
   const entries = indexed.map(({v}, k) => `  ${keys[k]}: ${formatEnumValue(v)}`).join(',\n');
   const constPart = `export const ${name} = {\n${entries},\n} as const;`;
-  const typePart = hasNull
-    ? `export type ${name} = typeof ${name}[keyof typeof ${name}] | null;`
-    : `export type ${name} = typeof ${name}[keyof typeof ${name}];`;
-  return `${constPart}\n\n${typePart}`;
+  const members = [`typeof ${name}[keyof typeof ${name}]`, ...openMembers(values, openEnums), ...(hasNull ? ['null'] : [])];
+  return `${constPart}\n\nexport type ${name} = ${members.join(' | ')};`;
 };
 
 /** Generates enum as a union type — varNames are ignored, since a value-only union has no place for names. */
-const generateUnionEnum = (name: string, values: (string | number | null)[]): string => {
-  const union = values.map((v) => (v === null ? 'null' : formatEnumValue(v))).join(' | ');
-  return `export type ${name} = ${union};`;
+const generateUnionEnum = (name: string, values: (string | number | null)[], openEnums: boolean): string => {
+  const literals = values.map((v) => (v === null ? 'null' : formatEnumValue(v)));
+  return `export type ${name} = ${[...literals, ...openMembers(values, openEnums)].join(' | ')};`;
+};
+
+/**
+ * The members that widen an open enum's type to every value of its kind. `(string & {})` rather than `string`, which
+ * would absorb the declared literals and lose their autocompletion. Empty for a closed enum.
+ */
+const openMembers = (values: (string | number | null)[], openEnums: boolean): string[] => {
+  if (!openEnums) return [];
+  const members: string[] = [];
+  if (values.some((v) => typeof v === 'string')) members.push('(string & {})');
+  if (values.some((v) => typeof v === 'number')) members.push('(number & {})');
+  return members;
 };
 
 /**
@@ -89,6 +100,7 @@ const generateTsEnum = (
 /**
  * Generates enum code per `config.enumType`. `varNames` (from `x-enum-varnames`) is used by `constObject`/`enum`,
  * ignored by `union`, and must hold plain identifiers in every style, since it is a contract with the spec's producer.
+ * `openEnums` widens the `constObject` and `union` types; the loader refuses it beside `enum`, a closed declaration.
  */
 export const generateEnum = (
   name: string,
@@ -99,9 +111,9 @@ export const generateEnum = (
   if (varNames) assertEnumVarNamesAreIdentifiers(varNames, name, 'TypeScript', isPlainIdentifier);
   switch (config.enumType) {
     case 'constObject':
-      return generateConstObjectEnum(name, values, varNames);
+      return generateConstObjectEnum(name, values, config.openEnums === true, varNames);
     case 'union':
-      return generateUnionEnum(name, values);
+      return generateUnionEnum(name, values, config.openEnums === true);
     case 'enum':
       return generateTsEnum(name, values, varNames);
   }

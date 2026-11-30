@@ -46,6 +46,29 @@ describe('validateConfig', () => {
     );
   });
 
+  test.each([
+    ['numberType', 'float'],
+    ['dateTimeType', 'DateOnly'],
+    ['additionalProperties', 'keep'],
+  ])('rejects a typo in the C# type option %s', (option, value) => {
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', [option]: value}})).toThrow(
+      `unknown \`codegen.${option}\` "${value}"`,
+    );
+  });
+
+  test('rejects a switch that is not a boolean, in each language that has it', () => {
+    expect(check({...base, codegen: {openEnums: 'yes'}})).toThrow('`codegen.openEnums` must be true or false, got "yes"');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', omitNullProperties: 1}})).toThrow(
+      '`codegen.omitNullProperties` must be true or false, got 1',
+    );
+    expect(() => validateConfig({...base, language: 'csharp', codegen: {namespace: 'A.B', openEnums: true, omitNullProperties: false}}, 'c')).not.toThrow();
+  });
+
+  test('rejects openEnums beside a TypeScript enum, which cannot be widened', () => {
+    expect(check({...base, codegen: {enumType: 'enum', openEnums: true}})).toThrow('`codegen.openEnums` cannot widen a TypeScript `enum`');
+    expect(() => validateConfig({...base, codegen: {enumType: 'union', openEnums: true}}, 'c')).not.toThrow();
+  });
+
   test('lists the legal values in the error, and accepts every legal one and an omitted option', () => {
     expect(check({...base, codegen: {enumType: 'enums'}})).toThrow("'constObject', 'union', 'enum'");
     for (const enumType of TS_CODEGEN_CHOICES.enumType) {

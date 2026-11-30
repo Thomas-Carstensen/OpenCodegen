@@ -1,5 +1,12 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isArraySchema, resolveIfRef} from '../parser/resolver.js';
+import {
+  getNonNullTypes,
+  getNullableWrapperBranch,
+  hasAdditionalProperties,
+  hasFixedProperties,
+  isArraySchema,
+  resolveIfRef,
+} from '../parser/resolver.js';
 
 export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
@@ -115,6 +122,32 @@ export const getQueryArrayEncoding = (param: RawParameter): QueryArrayEncoding =
   if (style === 'spaceDelimited') return {kind: 'join', separator: ' '};
   if (style === 'pipeDelimited') return {kind: 'join', separator: '|'};
   return {kind: 'unsupported', style};
+};
+
+/** An object schema, with or without `type: object`, read through a nullable wrapper and a `$ref`. */
+const objectSchemaOf = (schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): OpenAPIV3.SchemaObject | null => {
+  const branch = getNullableWrapperBranch(schema);
+  const effective = branch ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, branch) : schema;
+  const types = getNonNullTypes(effective);
+  const isObject =
+    types.includes('object') || (types.length === 0 && (effective.properties !== undefined || hasAdditionalProperties(effective)));
+  return isObject ? effective : null;
+};
+
+/**
+ * Whether a path, query or header parameter is an object schema that declares nothing, which both languages type as
+ * a string: such a value goes on the wire as a string, and Dalux declares `Content-Disposition` as `type: object`. An
+ * object with properties or extra keys stops generation, naming the operation and the parameter, since no wire form
+ * exists for it. Cookie parameters keep their declared type, so they are never one.
+ */
+export const isOpaqueObjectParameter = (param: RawParameter, doc: OpenAPIV3.Document, operationName: string): boolean => {
+  const objectSchema = param.in === 'cookie' || !param.resolvedSchema ? null : objectSchemaOf(param.resolvedSchema, doc);
+  if (!objectSchema) return false;
+  if (!hasFixedProperties(objectSchema) && !hasAdditionalProperties(objectSchema)) return true;
+  throw new Error(
+    `Operation '${operationName}': the ${param.in} parameter '${param.name}' is an object with properties, which ` +
+      `cannot be sent as a ${param.in} value. Declare it as a string, a primitive or an array in the OpenAPI spec.`,
+  );
 };
 
 /** Keys a resolved parameter by (name, in), per OpenAPI's own uniqueness rule. */

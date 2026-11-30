@@ -1,6 +1,14 @@
 import {pathToFileURL} from 'node:url';
 import {findIllegalNamespaceSegment} from './csharp-namespace.js';
-import {CSHARP_CODEGEN_CHOICES, NAMING_HOOKS, TS_CODEGEN_CHOICES, findInvalidChoice, type OpenCodegenConfig} from './schema.js';
+import {
+  CSHARP_BOOLEAN_OPTIONS,
+  CSHARP_CODEGEN_CHOICES,
+  NAMING_HOOKS,
+  TS_BOOLEAN_OPTIONS,
+  TS_CODEGEN_CHOICES,
+  findInvalidChoice,
+  type OpenCodegenConfig,
+} from './schema.js';
 
 /**
  * Checks a loaded config's shape at runtime, because a config file is plain JS that the type
@@ -27,6 +35,22 @@ export const validateConfig = (config: object, configPath: string): OpenCodegenC
     throw new Error(
       `${where}: unknown \`codegen.${invalid.option}\` ${JSON.stringify(invalid.value)}. ` +
         `Use ${invalid.legal.map((choice) => `'${choice}'`).join(', ')}, or omit it for the default.`,
+    );
+  }
+
+  const booleanOptions: readonly string[] = fields.language === 'csharp' ? CSHARP_BOOLEAN_OPTIONS : TS_BOOLEAN_OPTIONS;
+  const notABoolean = booleanOptions.find((option) => codegen[option] !== undefined && typeof codegen[option] !== 'boolean');
+  if (notABoolean) {
+    throw new Error(
+      `${where}: \`codegen.${notABoolean}\` must be true or false, got ${JSON.stringify(codegen[notABoolean])}. ` +
+        'Use a boolean, or omit it for the default.',
+    );
+  }
+
+  // A TypeScript `enum` is a closed declaration, so there is no type to widen with the values it does not list.
+  if (fields.language !== 'csharp' && codegen.openEnums === true && codegen.enumType === 'enum') {
+    throw new Error(
+      `${where}: \`codegen.openEnums\` cannot widen a TypeScript \`enum\`. Use \`enumType\` 'constObject' or 'union' with it.`,
     );
   }
 

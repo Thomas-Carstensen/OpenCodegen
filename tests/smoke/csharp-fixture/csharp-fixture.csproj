@@ -11,11 +11,14 @@
     project exists to prove that contract, not to test it against a package.
 
     An executable so Program.cs can run round-trip checks on the generated types after the build.
+
+    Two targets: net8.0 is the floor the generated code promises, and net10.0 compiles the
+    NET9_0_OR_GREATER branch of BaseClient (out-of-order discriminators), which net8 skips.
   -->
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>false</IsPackable>

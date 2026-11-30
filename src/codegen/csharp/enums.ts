@@ -41,14 +41,119 @@ const memberNames = (enumName: string, entries: {v: string | number; originalInd
   return names;
 };
 
+/** A member of a string enum: its C# name and the wire string it stands for. */
+interface StringMember {
+  name: string;
+  wire: string;
+}
+
+const JSON_EXCEPTION = 'global::System.Text.Json.JsonException';
+
+/**
+ * The name of an open enum's member for values the spec does not list: `Unknown`, or `UnknownValue` (then
+ * `UnknownValue2`, ...) when a declared member already holds it.
+ */
+const unknownMemberName = (memberNames: string[]): string => {
+  const taken = new Set(memberNames);
+  if (!taken.has('Unknown')) return 'Unknown';
+  let candidate = 'UnknownValue';
+  for (let n = 2; taken.has(candidate); n++) candidate = `UnknownValue${n}`;
+  return candidate;
+};
+
+/**
+ * The members a case-insensitive read may fall back to: those whose wire value no other member's matches ignoring
+ * case. For `d` and `D` neither qualifies, since `"d"` read case-insensitively would match both. Compared through
+ * upper case, as `StringComparison.OrdinalIgnoreCase` compares.
+ */
+const caseInsensitivelyUnique = (members: StringMember[]): StringMember[] => {
+  const counts = new Map<string, number>();
+  for (const {wire} of members) counts.set(wire.toUpperCase(), (counts.get(wire.toUpperCase()) ?? 0) + 1);
+  return members.filter(({wire}) => counts.get(wire.toUpperCase()) === 1);
+};
+
+/**
+ * The converter's `Read`: a string token only, matched exactly first, then case-insensitively where that match is
+ * unique (`District_Heating` reads as `DISTRICT_HEATING`), then the open enum's unknown member or a `JsonException`.
+ */
+const readMethodLines = (enumName: string, members: StringMember[], unknownMember: string | null): string[] => {
+  const literal = formatCsharpStringLiteral;
+  const fallback = unknownMember
+    ? `${enumName}.${unknownMember}`
+    : `throw new ${JSON_EXCEPTION}($"Unknown ${enumName} value: \\"{value}\\".")`;
+  return [
+    `    public override ${enumName} Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type typeToConvert, global::System.Text.Json.JsonSerializerOptions options)`,
+    '    {',
+    '        if (reader.TokenType != global::System.Text.Json.JsonTokenType.String)',
+    '        {',
+    `            throw new ${JSON_EXCEPTION}($"Expected a string for ${enumName}, got {reader.TokenType}.");`,
+    '        }',
+    '        var value = reader.GetString();',
+    '        return value switch',
+    '        {',
+    ...members.map(({name, wire}) => `            ${literal(wire)} => ${enumName}.${name},`),
+    ...caseInsensitivelyUnique(members).map(
+      ({name, wire}) => `            _ when string.Equals(value, ${literal(wire)}, global::System.StringComparison.OrdinalIgnoreCase) => ${enumName}.${name},`,
+    ),
+    `            _ => ${fallback},`,
+    '        };',
+    '    }',
+  ];
+};
+
+/** The string enum's declaration: `[EnumMember]` with the wire value on each declared member, for code reading it by reflection. */
+const stringEnumDeclaration = (
+  header: string,
+  enumName: string,
+  members: StringMember[],
+  unknownMember: string | null,
+): string => {
+  const declared = members.map(
+    ({name, wire}) => `    [global::System.Runtime.Serialization.EnumMember(Value = ${formatCsharpStringLiteral(wire)})]\n    ${name},`,
+  );
+  // The unknown member stands for no wire value, so it carries no `[EnumMember]`.
+  const unknown = unknownMember ? [`    /// <summary>A value the OpenAPI spec does not list.</summary>\n    ${unknownMember},`] : [];
+  const converter = enumConverterName(enumName);
+  return `${header}[global::System.Text.Json.Serialization.JsonConverter(typeof(${converter}))]\npublic enum ${enumName}\n{\n${[...declared, ...unknown].join('\n')}\n}`;
+};
+
+/** The string enum's converter: `Read`, then `ToWire`, the one member-to-wire map, which `Write` and parameters share. */
+const stringEnumConverter = (enumName: string, members: StringMember[], unknownMember: string | null): string => {
+  const unknownWire = unknownMember
+    ? [`        ${enumName}.${unknownMember} => throw new ${JSON_EXCEPTION}("${enumName}.${unknownMember} stands for a value the spec does not list, so it has no wire value."),`]
+    : [];
+  return [
+    `public sealed class ${enumConverterName(enumName)} : global::System.Text.Json.Serialization.JsonConverter<${enumName}>`,
+    '{',
+    ...readMethodLines(enumName, members, unknownMember),
+    '',
+    '    /// <summary>',
+    '    /// The declared wire string for a member. The single member-to-wire mapping: JSON',
+    '    /// serialization (<see cref="Write"/>) and query/header/cookie/path serialization both use it.',
+    '    /// </summary>',
+    `    public static string ToWire(${enumName} value) => value switch`,
+    '    {',
+    ...members.map(({name, wire}) => `        ${enumName}.${name} => ${formatCsharpStringLiteral(wire)},`),
+    ...unknownWire,
+    `        _ => throw new ${JSON_EXCEPTION}($"Unknown ${enumName} value: {value}."),`,
+    '    };',
+    '',
+    `    public override void Write(global::System.Text.Json.Utf8JsonWriter writer, ${enumName} value, global::System.Text.Json.JsonSerializerOptions options) =>`,
+    '        writer.WriteStringValue(ToWire(value));',
+    '}',
+  ].join('\n');
+};
+
 /**
  * Generate a real C# `enum` declaration (plus, for string-valued enums, a companion
  * `JsonConverter<T>` wired via `[JsonConverter(typeof(...))]`). Integer enums get
  * explicit member values so they match the spec regardless of declaration order; string
  * enums route their wire value only through the converter, never the underlying int.
  * `null` in the `enum` array is skipped with a warning — C# enums can't hold a null member.
+ *
+ * @param openEnums - Whether a string enum gets a member that values the spec does not list read as.
  */
-export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
+export const generateCsharpEnum = (enumInfo: InlineEnum, openEnums: boolean): string => {
   const {name: enumName, values, isNumeric, varNames, description, deprecated} = enumInfo;
   if (varNames) assertEnumVarNamesAreIdentifiers(varNames, enumName, 'C#', isPlainCsharpIdentifier);
 
@@ -65,54 +170,15 @@ export const generateCsharpEnum = (enumInfo: InlineEnum): string => {
     .map((v, originalIndex) => ({v, originalIndex}))
     .filter((e): e is {v: string | number; originalIndex: number} => e.v !== null);
 
-  const jsDoc = formatXmlDoc(description);
-  const obsolete = deprecated ? '[global::System.Obsolete]\n' : '';
+  const header = formatXmlDoc(description) + (deprecated ? '[global::System.Obsolete]\n' : '');
   const names = memberNames(enumName, nonNull, varNames);
 
   if (isNumeric) {
     const members = nonNull.map(({v}, i) => `    ${names[i]} = ${v},`).join('\n');
-    return `${jsDoc}${obsolete}public enum ${enumName}\n{\n${members}\n}`;
+    return `${header}public enum ${enumName}\n{\n${members}\n}`;
   }
 
-  const converterName = enumConverterName(enumName);
-
-  const enumMembers = names.map((m) => `    ${m},`).join('\n');
-  const readCases = nonNull
-    .map(({v}, i) => `            ${formatCsharpStringLiteral(String(v))} => ${enumName}.${names[i]},`)
-    .join('\n');
-  const writeCases = nonNull
-    .map(({v}, i) => `        ${enumName}.${names[i]} => ${formatCsharpStringLiteral(String(v))},`)
-    .join('\n');
-
-  const enumDecl = `${jsDoc}${obsolete}[global::System.Text.Json.Serialization.JsonConverter(typeof(${converterName}))]\npublic enum ${enumName}\n{\n${enumMembers}\n}`;
-
-  const converterDecl = [
-    `public sealed class ${converterName} : global::System.Text.Json.Serialization.JsonConverter<${enumName}>`,
-    '{',
-    `    public override ${enumName} Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type typeToConvert, global::System.Text.Json.JsonSerializerOptions options)`,
-    '    {',
-    '        var value = reader.GetString();',
-    '        return value switch',
-    '        {',
-    readCases,
-    `            _ => throw new global::System.Text.Json.JsonException($"Unknown ${enumName} value: \\"{value}\\"."),`,
-    '        };',
-    '    }',
-    '',
-    '    /// <summary>',
-    '    /// The declared wire string for a member. The single member-to-wire mapping: JSON',
-    '    /// serialization (<see cref="Write"/>) and query/header/cookie/path serialization both use it.',
-    '    /// </summary>',
-    `    public static string ToWire(${enumName} value) => value switch`,
-    '    {',
-    writeCases,
-    `        _ => throw new global::System.Text.Json.JsonException($"Unknown ${enumName} value: {value}."),`,
-    '    };',
-    '',
-    `    public override void Write(global::System.Text.Json.Utf8JsonWriter writer, ${enumName} value, global::System.Text.Json.JsonSerializerOptions options) =>`,
-    '        writer.WriteStringValue(ToWire(value));',
-    '}',
-  ].join('\n');
-
-  return `${enumDecl}\n\n${converterDecl}`;
+  const members = nonNull.map(({v}, i) => ({name: names[i]!, wire: String(v)}));
+  const unknownMember = openEnums ? unknownMemberName(names) : null;
+  return `${stringEnumDeclaration(header, enumName, members, unknownMember)}\n\n${stringEnumConverter(enumName, members, unknownMember)}`;
 };

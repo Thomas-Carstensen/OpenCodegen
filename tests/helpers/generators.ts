@@ -12,7 +12,7 @@ import {
   tsGeneratedTypeNames,
   type GenerateBaseOptions,
 } from '../../src/codegen/typescript/base.js';
-import {CSHARP_GENERATED_TYPE_NAMES} from '../../src/codegen/csharp/base.js';
+import {CSHARP_GENERATED_TYPE_NAMES, generateCsharpBase as generateCsharpBaseWithDefaults} from '../../src/codegen/csharp/base.js';
 import {
   collectErrorTypes as collectErrorTypesWithAnalysis,
   generateClients as generateClientsWithAnalysis,
@@ -80,16 +80,19 @@ export const typeContext = (
 
 /** `Types.cs` of the component schemas alone: no operation is resolved, so their inline types are not in it. */
 export const generateCsharpTypes = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): string =>
-  generateCsharpTypesWithAnalysis(applyCSharpCodegenDefaults(config), createCsharpContextWithAnalysis(doc, analyseCsharp(doc, config)));
+  generateCsharpTypesWithAnalysis(createCsharpContextWithAnalysis(doc, analyseCsharp(doc, config), applyCSharpCodegenDefaults(config)));
 
 /** The client files alone. The inline types their operations reach are in `generateCsharpCode`'s `Types.cs`. */
 export const generateCsharpClients = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> => {
   const analysis = analyseCsharp(doc, config);
-  return generateCsharpClientsWithAnalysis(applyCSharpCodegenDefaults(config), analysis, createCsharpContextWithAnalysis(doc, analysis));
+  return generateCsharpClientsWithAnalysis(analysis, createCsharpContextWithAnalysis(doc, analysis, applyCSharpCodegenDefaults(config)));
 };
 
 export const generateCsharpCode = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> =>
   generateCsharpCodeWithAnalysis(doc, applyCSharpCodegenDefaults(config), analyseCsharp(doc, config));
 
-export const createCsharpContext = (doc: OpenAPIV3.Document) =>
-  createCsharpContextWithAnalysis(doc, analyseCsharp(doc, {namespace: 'Test.Api'}));
+/** `BaseClient.cs` for a partial C# config, its defaults applied. */
+export const generateCsharpBase = (config: CSharpCodegenConfig): string => generateCsharpBaseWithDefaults(applyCSharpCodegenDefaults(config));
+
+export const createCsharpContext = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig = {namespace: 'Test.Api'}) =>
+  createCsharpContextWithAnalysis(doc, analyseCsharp(doc, config), applyCSharpCodegenDefaults(config));

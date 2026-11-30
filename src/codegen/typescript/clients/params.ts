@@ -1,25 +1,13 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {getNonNullTypes, getNullableWrapperBranch, hasAdditionalProperties, hasFixedProperties, resolveIfRef} from '../../../parser/resolver.js';
-import {getQueryArrayEncoding, type RawParameter} from '../../operations.js';
+import {getQueryArrayEncoding, isOpaqueObjectParameter, type RawParameter} from '../../operations.js';
 import type {InlineScope} from '../../naming.js';
 import {formatPropertyName, type GenerationContext} from '../types.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
-/** An object schema, with or without `type: object`, read through a nullable wrapper and a `$ref`. */
-const objectSchemaOf = (schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): OpenAPIV3.SchemaObject | null => {
-  const branch = getNullableWrapperBranch(schema);
-  const effective = branch ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, branch) : schema;
-  const types = getNonNullTypes(effective);
-  const isObject =
-    types.includes('object') || (types.length === 0 && (effective.properties !== undefined || hasAdditionalProperties(effective)));
-  return isObject ? effective : null;
-};
-
 /**
- * The type of one path, query or header parameter, its inline types named at `scope`. Such a value goes on the wire as
- * a string, so an object schema that declares nothing (Dalux declares `Content-Disposition` as `type: object`) is typed
- * `string`, and an object with properties or extra keys stops generation, naming the operation and the parameter,
- * since `String(value)` would send `[object Object]`. Cookie parameters keep their declared type.
+ * The type of one path, query or header parameter, its inline types named at `scope`. An object that declares nothing
+ * is `string` and one with properties stops generation (`isOpaqueObjectParameter`), since `String(value)` would send
+ * `[object Object]`.
  */
 export const resolveParameterType = (
   param: RawParameter,
@@ -27,14 +15,7 @@ export const resolveParameterType = (
   operationName: string,
   scope: InlineScope,
 ): string => {
-  const objectSchema = param.in === 'cookie' || !param.resolvedSchema ? null : objectSchemaOf(param.resolvedSchema, ctx.doc);
-  if (objectSchema) {
-    if (!hasFixedProperties(objectSchema) && !hasAdditionalProperties(objectSchema)) return 'string';
-    throw new Error(
-      `Operation '${operationName}': the ${param.in} parameter '${param.name}' is an object with properties, which ` +
-        `cannot be sent as a ${param.in} value. Declare it as a string, a primitive or an array in the OpenAPI spec.`,
-    );
-  }
+  if (isOpaqueObjectParameter(param, ctx.doc, operationName)) return 'string';
   return getTypeFromSchema(param.schema, ctx, {scope, property: param.name});
 };
 

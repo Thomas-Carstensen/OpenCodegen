@@ -336,6 +336,14 @@
               "type": "string",
               "format": "date-time"
             }
+          },
+          {
+            "name": "timeout",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?(\\d+\\.)?\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?$"
+            }
           }
         ],
         "responses": {
@@ -500,6 +508,67 @@
           }
         }
       }
+    },
+    "/2.0/fileUpload/{uploadSessionId}": {
+      "post": {
+        "operationId": "uploadFilePart",
+        "summary": "Dalux: Content-Disposition and Content-Range declared as type object headers, sent with the body.",
+        "tags": [
+          "Files"
+        ],
+        "parameters": [
+          {
+            "name": "uploadSessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Disposition",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          },
+          {
+            "name": "Content-Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Metadata"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Upload session not found"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -577,6 +646,19 @@
           "OuterPolygon": {
             "type": "string",
             "description": "A PascalCase wire name, as Dalux sends it: written as OuterPolygon, never outerPolygon."
+          },
+          "openingDuration": {
+            "type": "string",
+            "pattern": "^-?(\\d+\\.)?\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?$",
+            "description": "ASP.NET's TimeSpan pattern."
+          },
+          "area": {
+            "type": "number",
+            "format": "decimal"
+          },
+          "ratio": {
+            "type": "number",
+            "format": "float"
           }
         }
       },

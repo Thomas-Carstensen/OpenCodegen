@@ -16,6 +16,7 @@ import {bindingToSchema, tryParseInstantiation, type GenericsClassification, typ
 import {escapeReservedKeyword, verbatimIdentifier} from './identifiers.js';
 import {inlineObjectScope, inlineTypeName as settledInlineName, schemaTypeName, type InlineScope, type NameTable} from '../naming.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
+import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import {numericStringPairType, readDictionaryKeyEnum, readEnumVarNames} from '../schema-extensions.js';
 import {enumConverterName, type InlineEnum} from './enums.js';
 
@@ -52,6 +53,8 @@ export interface InlineObjectType {
  */
 export interface CsharpGenerationContext {
   doc: OpenAPIV3.Document;
+  /** The run's options, defaults applied; the type mapping reads `numberType` and `dateTimeType`. */
+  config: ResolvedCSharpCodegenConfig;
   /** Inline enums synthesized during type resolution, collected for emission in Types.cs. */
   inlineEnums: InlineEnum[];
   /** Inline object schemas synthesized into named types — see `registerInlineObjectType`. */
@@ -66,10 +69,15 @@ export interface CsharpGenerationContext {
 }
 
 /** Build a fresh context from the run's analysis (generics classified and names settled once per run). */
-export const createCsharpContext = (doc: OpenAPIV3.Document, analysis: DocumentAnalysis): CsharpGenerationContext => {
+export const createCsharpContext = (
+  doc: OpenAPIV3.Document,
+  analysis: DocumentAnalysis,
+  config: ResolvedCSharpCodegenConfig,
+): CsharpGenerationContext => {
   const {genericTemplates, concreteInstantiations, templateAnchors} = analysis.generics;
   return {
     doc,
+    config,
     inlineEnums: [],
     inlineObjects: [],
     synthesizedNames: new Set(),
@@ -301,7 +309,7 @@ export const schemaToCsharpType = (
   if (schemaObj.type === undefined) {
     const constValue = (schemaObj as unknown as {const?: unknown}).const;
     if (typeof constValue === 'string') return 'string';
-    if (typeof constValue === 'number') return Number.isInteger(constValue) ? 'int' : 'double';
+    if (typeof constValue === 'number') return Number.isInteger(constValue) ? 'int' : ctx.config.numberType;
     if (typeof constValue === 'boolean') return 'bool';
   }
 
@@ -329,13 +337,14 @@ export const schemaToCsharpType = (
 
   switch (schemaObj.type) {
     case 'string':
-      if (schemaObj.format === 'date-time') return 'global::System.DateTimeOffset';
+      if (schemaObj.format === 'date-time') return `global::System.${ctx.config.dateTimeType}`;
       if (schemaObj.format === 'date') return 'global::System.DateOnly';
       if (schemaObj.format === 'uuid') return 'global::System.Guid';
+      if (isTimeSpanSchema(schemaObj)) return 'global::System.TimeSpan';
       return 'string';
 
     case 'number':
-      return 'double';
+      return numberTypeOf(schemaObj, ctx);
 
     case 'integer':
       return schemaObj.format === 'int64' ? 'long' : 'int';
@@ -392,6 +401,18 @@ export const schemaToCsharpType = (
     }
   }
 };
+
+/** The C# type of a `number`: its `format`'s type when it names one, else the `numberType` option's. */
+const numberTypeOf = (schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationContext): string => {
+  if (schema.format === 'float' || schema.format === 'double' || schema.format === 'decimal') return schema.format;
+  return ctx.config.numberType;
+};
+
+/** The `pattern` ASP.NET emits for a `TimeSpan`, matched exactly: a similar pattern is not recognised. */
+const ASPNET_TIMESPAN_PATTERN = String.raw`^-?(\d+\.)?\d{2}:\d{2}:\d{2}(\.\d{1,7})?$`;
+
+/** Whether a string schema is ASP.NET's `TimeSpan`, recognised by its exact pattern. TypeScript keeps it a string. */
+const isTimeSpanSchema = (schema: OpenAPIV3.SchemaObject): boolean => schema.pattern === ASPNET_TIMESPAN_PATTERN;
 
 /**
  * Get the C# type for an `additionalProperties` value schema. `true` (or an empty
@@ -482,7 +503,7 @@ const handleObjectType = (
 };
 
 /** How a non-enum value is rendered to its wire string. `object` is a value with no usable schema type. */
-export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'uuid' | 'boolean' | 'number' | 'object';
+export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'uuid' | 'timespan' | 'boolean' | 'number' | 'object';
 
 /**
  * How one value (a parameter, or an array parameter's element) is rendered to its wire string.
@@ -514,6 +535,7 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
     if (schema.format === 'date-time') return 'date-time';
     if (schema.format === 'date') return 'date';
     if (schema.format === 'uuid') return 'uuid';
+    if (isTimeSpanSchema(schema)) return 'timespan';
     return 'string';
   }
   if (type === 'integer' || type === 'number') return 'number';

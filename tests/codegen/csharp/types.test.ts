@@ -84,7 +84,7 @@ describe('generateCsharpEnum', () => {
       values: [0, 1, 2],
       isNumeric: true,
       varNames: ['Low', 'Medium', 'High'],
-    });
+    }, false);
 
     expect(decl).toContain('public enum Priority');
     expect(decl).toContain('Low = 0');
@@ -94,7 +94,7 @@ describe('generateCsharpEnum', () => {
   });
 
   test('x-enum-varnames entries are member names as written, not re-cased', () => {
-    const decl = generateCsharpEnum({name: 'Mode', values: [0, 1], isNumeric: true, varNames: ['off_mode', 'ÆbleMode']});
+    const decl = generateCsharpEnum({name: 'Mode', values: [0, 1], isNumeric: true, varNames: ['off_mode', 'ÆbleMode']}, false);
 
     expect(decl).toContain('off_mode = 0');
     expect(decl).toContain('ÆbleMode = 1');
@@ -106,7 +106,7 @@ describe('generateCsharpEnum', () => {
     ['a leading digit', '1st'],
     ['a reserved word', 'class'],
   ])('an x-enum-varnames entry that is not a plain C# identifier (%s) stops generation, naming it', (_what, entry) => {
-    expect(() => generateCsharpEnum({name: 'Level', values: [0, 1], isNumeric: true, varNames: ['Low', entry]})).toThrow(
+    expect(() => generateCsharpEnum({name: 'Level', values: [0, 1], isNumeric: true, varNames: ['Low', entry]}, false)).toThrow(
       `Schema 'Level': the 'x-enum-varnames' entry ${JSON.stringify(entry)} is not a valid C# identifier`,
     );
   });
@@ -116,7 +116,7 @@ describe('generateCsharpEnum', () => {
       name: 'Status',
       values: ['in-progress', 'on hold', 'n/a'],
       isNumeric: false,
-    });
+    }, false);
 
     expect(decl).toContain('[global::System.Text.Json.Serialization.JsonConverter(typeof(StatusJsonConverter))]');
     expect(decl).toContain('public enum Status');
@@ -133,7 +133,7 @@ describe('generateCsharpEnum', () => {
   test('a null value in the enum array is dropped with a warning rather than silently miscounted', () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const decl = generateCsharpEnum({name: 'Flag', values: ['on', null], isNumeric: false});
+      const decl = generateCsharpEnum({name: 'Flag', values: ['on', null], isNumeric: false}, false);
       expect(decl).toContain('On');
       expect(decl).not.toMatch(/=>\s*null/);
       expect(warnSpy).toHaveBeenCalled();
@@ -657,7 +657,7 @@ describe('remaining C# correctness guards', () => {
       values: [null, 'a', 'b'],
       isNumeric: false,
       varNames: ['Unknown', 'A', 'B'],
-    });
+    }, false);
 
     expect(decl).toContain('"a" => Flag.A');
     expect(decl).toContain('"b" => Flag.B');
@@ -676,7 +676,7 @@ describe('remaining C# correctness guards', () => {
 
 describe('string enum wire values', () => {
   test('the converter exposes one member-to-wire map, used by both serialization paths', () => {
-    const output = generateCsharpEnum({name: 'Status', values: ['in-progress', 'on hold', 'n/a'], isNumeric: false});
+    const output = generateCsharpEnum({name: 'Status', values: ['in-progress', 'on hold', 'n/a'], isNumeric: false}, false);
     expect(output).toContain('public static string ToWire(Status value) => value switch');
     expect(output).toContain('Status.InProgress => "in-progress",');
     expect(output).toContain('Status.OnHold => "on hold",');

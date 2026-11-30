@@ -151,6 +151,13 @@ const generateProperties = (
     entries.map((property) => property.name),
     typeName,
   );
+  const clash = entries.find((_, i) => csNames[i] === EXTENSION_DATA_NAME);
+  if (clash && config.additionalProperties === 'extensionData') {
+    throw new Error(
+      `Schema '${typeName}' has the property '${clash.name}', which becomes '${EXTENSION_DATA_NAME}', the member ` +
+        `additionalProperties: 'extensionData' adds for unknown fields. Rename the property in the spec, or use 'ignore'.`,
+    );
+  }
   return entries.map((property, i) =>
     generatePropertyDeclaration(
       property.name,
@@ -187,6 +194,37 @@ const resolveMemberNames = (propNames: string[], typeCsName: string): string[] =
 const EXTENSION_DATA_PROPERTY =
   '    [global::System.Text.Json.Serialization.JsonExtensionData]\n' +
   `    public ${csharpDictionary('string', 'object?')} AdditionalProperties { get; set; } = new();`;
+
+/** The name of the extension-data member, as NSwag names it. */
+const EXTENSION_DATA_NAME = 'AdditionalProperties';
+
+/** The extension-data member of `additionalProperties: 'extensionData'`, initialised empty. */
+const JSON_ELEMENT_EXTENSION_DATA_PROPERTY =
+  '    [global::System.Text.Json.Serialization.JsonExtensionData]\n' +
+  `    public global::System.Collections.Generic.IDictionary<string, global::System.Text.Json.JsonElement> ${EXTENSION_DATA_NAME} { get; set; } = ` +
+  `new ${csharpDictionary('string', 'global::System.Text.Json.JsonElement')}();`;
+
+/**
+ * The extension-data member of a root type (a type with no generated base) under `additionalProperties:
+ * 'extensionData'`, unless its schema forbids additional properties. Only roots get one, since System.Text.Json
+ * rejects a second extension-data member in one hierarchy, and a derived type reads its unknown fields into its root's.
+ */
+const rootExtensionData = (schema: OpenAPIV3.SchemaObject, config: FullCSharpConfig): string[] =>
+  config.additionalProperties === 'extensionData' && schema.additionalProperties !== false ? [JSON_ELEMENT_EXTENSION_DATA_PROPERTY] : [];
+
+/**
+ * The extension-data member of a plain or inline object, which is always a root. With `'ignore'`, an object that
+ * declares both fixed properties and `additionalProperties` still keeps its extra fields, as untyped values, with a
+ * warning naming `label`, as it did before the option existed.
+ */
+const objectExtensionData = (label: string, schema: OpenAPIV3.SchemaObject, config: FullCSharpConfig): string[] => {
+  if (config.additionalProperties === 'extensionData') return rootExtensionData(schema, config);
+  if (!hasAdditionalProperties(schema)) return [];
+  console.warn(
+    `Warning: ${label} has fixed properties and additionalProperties. Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection (C# has no intersection types).`,
+  );
+  return [EXTENSION_DATA_PROPERTY];
+};
 
 /** `class` or `record`, per `objectStyle`. */
 const typeKeyword = (config: FullCSharpConfig): string => (config.objectStyle === 'record' ? 'record' : 'class');
@@ -235,7 +273,7 @@ const generateGenericTemplateType = (
   // PascalCased like member names — only escaped for a reserved-keyword collision.
   const anchors = (ctx.templateAnchors.get(name) ?? []).map((anchor) => verbatimIdentifier(anchor, `Generic template '${name}' has the $dynamicAnchor`));
   const typeName = csharpSchemaName(ctx, name);
-  const props = generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config);
+  const props = [...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config), ...rootExtensionData(schema, config)];
   return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(config), typeName, '', props, anchors.join(', '));
 };
 
@@ -253,7 +291,10 @@ const generatePolymorphicBaseType = (
   // Exclude the discriminator property here too, for the same reason as on each
   // variant: [JsonPolymorphic]/[JsonDerivedType] own it entirely.
   const exclude = new Set([base.discriminatorProperty]);
-  const props = generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config, {exclude});
+  const props = [
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config, {exclude}),
+    ...rootExtensionData(schema, config),
+  ];
   return wrapDeclaration(schema.description, attrLines, 'abstract', typeKeyword(config), typeName, '', props);
 };
 
@@ -310,7 +351,7 @@ const generateAllOfType = (
   const ownDeclared = declared.filter((property) => !isDeclaredByBase(name, property, inherited.get(property.name), ctx));
 
   const typeName = csharpSchemaName(ctx, name);
-  const props = generateProperties(ownDeclared, ctx, typeName, config);
+  const props = [...generateProperties(ownDeclared, ctx, typeName, config), ...(baseName ? [] : rootExtensionData(schema, config))];
   const extendsClause = baseName ? ` : ${csharpSchemaName(ctx, baseName)}` : '';
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
   return wrapDeclaration(schema.description, [], modifier, typeKeyword(config), typeName, extendsClause, props);
@@ -334,14 +375,10 @@ const generateObjectType = (
     return wrapDeclaration(schema.description, [], modifier, 'class', typeName, ` : ${dictionaryType(schema, ctx, name, schemaScope(ctx.names, name))}`, []);
   }
 
-  const props = generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config);
-  if (hasAdditionalProperties(schema)) {
-    console.warn(
-      `Warning: '${name}' has fixed properties and additionalProperties. Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection (C# has no intersection types).`,
-    );
-    props.push(EXTENSION_DATA_PROPERTY);
-  }
-
+  const props = [
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config),
+    ...objectExtensionData(`'${name}'`, schema, config),
+  ];
   return wrapDeclaration(schema.description, [], modifier, typeKeyword(config), typeName, '', props);
 };
 
@@ -355,16 +392,10 @@ const generateInlineObjectType = (
   ctx: CsharpGenerationContext,
   config: FullCSharpConfig,
 ): string => {
-  const props = generateProperties(ownProperties(name, schema, ctx.doc), ctx, name, config, {scope});
-
-  if (hasAdditionalProperties(schema)) {
-    console.warn(
-      `Warning: synthesized inline type '${name}' has fixed properties and additionalProperties. ` +
-        `Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection.`,
-    );
-    props.push(EXTENSION_DATA_PROPERTY);
-  }
-
+  const props = [
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, name, config, {scope}),
+    ...objectExtensionData(`synthesized inline type '${name}'`, schema, config),
+  ];
   return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(config), name, '', props);
 };
 
@@ -384,7 +415,7 @@ const generateEnumDeclaration = (enumInfo: InlineEnum, ctx: CsharpGenerationCont
       );
     }
   }
-  return generateCsharpEnum(enumInfo);
+  return generateCsharpEnum(enumInfo, ctx.config.openEnums);
 };
 
 /** Named top-level enum. */
@@ -522,7 +553,8 @@ const generateInlineObjectDeclarations = (ctx: CsharpGenerationContext, config: 
  * `components.schemas`, then every inline type synthesised in the run. `generateCsharpCode` calls it after the
  * client files, so the inline types of operations are queued on `ctx` too and every type of the run lands here.
  */
-export const generateCsharpTypes = (config: FullCSharpConfig, ctx: CsharpGenerationContext): string => {
+export const generateCsharpTypes = (ctx: CsharpGenerationContext): string => {
+  const {config} = ctx;
   const schemaDeclarations = generateSchemaDeclarations(ctx, config);
   const objectDeclarations = generateInlineObjectDeclarations(ctx, config);
   const enumDeclarations = ctx.inlineEnums.map((enumInfo) => generateEnumDeclaration(enumInfo, ctx));

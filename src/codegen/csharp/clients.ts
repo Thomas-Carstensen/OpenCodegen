@@ -1,4 +1,3 @@
-import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
 import {assertUniqueMethodNames, groupOperationsByTag, type RawOperation} from '../operations.js';
 import {clientNames, methodNamesForTag} from '../naming.js';
@@ -7,12 +6,7 @@ import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
 import type {CsharpGenerationContext} from './type-map.js';
 
 /** Generate one `{Tag}Client.cs` file's content: the client class and nothing else. */
-const generateClientFile = (
-  tag: string,
-  tagOperations: RawOperation[],
-  ctx: CsharpGenerationContext,
-  config: ResolvedCSharpCodegenConfig,
-): string => {
+const generateClientFile = (tag: string, tagOperations: RawOperation[], ctx: CsharpGenerationContext): string => {
   // An operation with several tags is generated in each client, and its `{Tag}_` prefix is the one of this client.
   const methodNames = methodNamesForTag(tagOperations, tag, ctx.names, resolveCsharpMethodName, CSHARP_BASE_CLIENT_MEMBERS);
   const operations = tagOperations.map((op, i) => ({op, methodName: methodNames[i]!}));
@@ -32,7 +26,7 @@ const generateClientFile = (
     '',
     '#nullable enable',
     '',
-    `namespace ${config.namespace};`,
+    `namespace ${ctx.config.namespace};`,
     '',
     `public sealed partial class ${className} : BaseClient`,
     '{',
@@ -54,14 +48,10 @@ const generateClientFile = (
  * @param analysis - The document analysis `generateCode` already ran, whose walked operations are generated.
  * @param ctx - The run's one context, shared with `generateCsharpTypes`.
  */
-export const generateCsharpClients = (
-  config: ResolvedCSharpCodegenConfig,
-  analysis: DocumentAnalysis,
-  ctx: CsharpGenerationContext,
-): Map<string, string> => {
+export const generateCsharpClients = (analysis: DocumentAnalysis, ctx: CsharpGenerationContext): Map<string, string> => {
   const files = new Map<string, string>();
   for (const [tag, ops] of groupOperationsByTag(analysis.operations)) {
-    files.set(`${clientNames(ctx.names, tag).className}.cs`, generateClientFile(tag, ops, ctx, config));
+    files.set(`${clientNames(ctx.names, tag).className}.cs`, generateClientFile(tag, ops, ctx));
   }
   return files;
 };

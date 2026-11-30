@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
-import {createCsharpContext, generateCsharpClients, generateCsharpTypes} from '../../helpers/generators.js';
-import {CSHARP_BASE_CLIENT_MEMBERS, CSHARP_GENERATED_TYPE_NAMES, generateCsharpBase} from '../../../src/codegen/csharp/base.js';
+import {createCsharpContext, generateCsharpBase, generateCsharpClients, generateCsharpTypes} from '../../helpers/generators.js';
+import {CSHARP_BASE_CLIENT_MEMBERS, CSHARP_GENERATED_TYPE_NAMES} from '../../../src/codegen/csharp/base.js';
 import {resolveCsharpNullability, schemaToCsharpType} from '../../../src/codegen/csharp/type-map.js';
 import {numericStringPairType} from '../../../src/codegen/schema-extensions.js';
 

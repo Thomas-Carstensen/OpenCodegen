@@ -43,6 +43,11 @@ describe('applyCSharpCodegenDefaults', () => {
       objectStyle: 'class',
       setterStyle: 'init',
       clientSuffix: 'Client',
+      openEnums: false,
+      numberType: 'double',
+      dateTimeType: 'DateTimeOffset',
+      additionalProperties: 'ignore',
+      omitNullProperties: false,
     });
   });
 
@@ -53,12 +58,22 @@ describe('applyCSharpCodegenDefaults', () => {
         objectStyle: 'record',
         setterStyle: 'set',
         clientSuffix: 'Api',
+        openEnums: true,
+        numberType: 'decimal',
+        dateTimeType: 'DateTime',
+        additionalProperties: 'extensionData',
+        omitNullProperties: true,
       }),
     ).toEqual({
       namespace: 'Contoso.Api.Client',
       objectStyle: 'record',
       setterStyle: 'set',
       clientSuffix: 'Api',
+      openEnums: true,
+      numberType: 'decimal',
+      dateTimeType: 'DateTime',
+      additionalProperties: 'extensionData',
+      omitNullProperties: true,
     });
   });
 });

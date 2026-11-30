@@ -2,9 +2,8 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {createCsharpContext, generateCsharpClients, generateCsharpCode} from '../../helpers/generators.js';
+import {createCsharpContext, generateCsharpBase, generateCsharpClients, generateCsharpCode} from '../../helpers/generators.js';
 import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
-import {generateCsharpBase} from '../../../src/codegen/csharp/base.js';
 import {resolveContentType} from '../../../src/codegen/content-types.js';
 import type {RawParameter} from '../../../src/codegen/operations.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
@@ -212,7 +211,9 @@ describe('method: generateCsharpMethod', () => {
       {Err: {type: 'object', properties: {message: {type: 'string'}}}},
     );
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('EnsureSuccessAsync<Err>(response, cancellationToken)');
+    expect(code).toContain(
+      'EnsureSuccessAsync<Err>(response, static x => x switch { 404 => "Not found", 500 => "Error", _ => null }, cancellationToken)',
+    );
   });
 
   test('mixed error schemas fall back to plain ApiException', () => {
@@ -232,14 +233,14 @@ describe('method: generateCsharpMethod', () => {
       {A: {type: 'object'}, B: {type: 'object'}},
     );
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toMatch(/EnsureSuccessAsync\(response, cancellationToken\)/);
+    expect(code).toContain('EnsureSuccessAsync(response, static x => x switch { 404 => "Not found", 500 => "Error", _ => null }, cancellationToken)');
     expect(code).not.toContain('EnsureSuccessAsync<');
   });
 
   test('an operation with no error responses declared still gets plain error handling', () => {
     const doc = createDoc({'/pets': {get: {operationId: 'listPets', responses: {'200': {description: 'OK', content: {'application/json': {schema: {type: 'string'}}}}}}}});
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('EnsureSuccessAsync(response, cancellationToken)');
+    expect(code).toContain('EnsureSuccessAsync(response, null, cancellationToken)');
   });
 
   test('a binary response returns Task<FileResponse> and sends with ResponseHeadersRead, without disposing the response', () => {
@@ -754,7 +755,7 @@ describe('walkOperations / method: $ref responses and $ref path items (bug fix r
     } as unknown as OpenAPIV3.Document;
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('EnsureSuccessAsync<Err>(response, cancellationToken)');
+    expect(code).toContain('EnsureSuccessAsync<Err>(response, static x => x switch { 404 => "Error", 500 => "Error", _ => null }, cancellationToken)');
   });
 
   test('a $ref path item contributes its operations', () => {
@@ -1175,7 +1176,8 @@ describe('wire formatting of parameters', () => {
     const declared = new Set<string>();
     for (const op of walkOperations(doc)) {
       const code = generateCsharpMethod(op, ctx);
-      for (const m of code.matchAll(/(?:\bvar|\busing var) (\w+) =|foreach \(var (\w+) in|\b(\w+) =>/g)) {
+      // A lambda parameter starts with a letter; the arms of a status switch (`404 =>`, `_ =>`) declare nothing.
+      for (const m of code.matchAll(/(?:\bvar|\busing var) (\w+) =|foreach \(var (\w+) in|\b([A-Za-z]\w*) =>/g)) {
         declared.add((m[1] ?? m[2] ?? m[3])!);
       }
     }
@@ -1362,7 +1364,9 @@ describe('generated BaseClient runtime behaviour (text assertions on the emitted
     const orDefault = base.slice(base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'), base.indexOf('ReadTextAsync'));
     expect(orDefault).toContain('bytes.Length == 0 ? default');
     const strict = base.slice(base.indexOf('Task<T> ReadJsonAsync<T>'), base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'));
-    expect(strict).toContain('bytes.Length == 0 || result is null');
+    expect(strict).toContain('the response body was empty, but the response is declared non-nullable');
+    expect(strict).toContain('the response body was JSON null, but the response is declared non-nullable');
+    expect(strict).not.toContain('throw new global::System.Text.Json.JsonException');
   });
 
   test('the file response is read asynchronously and disposes the response when that fails', () => {
@@ -1433,5 +1437,74 @@ describe('error content types and 3.1 nullable multipart fields', () => {
 
     const nested = multipart({rows: {type: ['array', 'null'], items: {type: 'object', properties: {a: {type: 'string'}}}}});
     expect(() => generateCsharpMethod(soleOperation(nested), createCsharpContext(nested))).toThrow('array of nested objects');
+  });
+});
+
+describe('the request a method sends', () => {
+  const methodOf = (operation: Record<string, unknown>, path = '/files/{id}'): string => {
+    const doc = createDoc({[path]: {post: {operationId: 'send', responses: {'204': {description: 'OK'}}, ...operation}}});
+    return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
+  };
+  const idParam = {name: 'id', in: 'path', required: true, schema: {type: 'string'}};
+  const binaryBody = {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}};
+
+  test('Accept lists the JSON types when JSON is declared beside XML (S5), and is not sent with no response content', () => {
+    const json = methodOf({
+      parameters: [idParam],
+      responses: {'200': {description: 'OK', content: {'application/xml': {schema: {type: 'string'}}, 'application/json': {schema: {type: 'string'}}}}},
+    });
+    expect(json).toContain('request.Headers.TryAddWithoutValidation("Accept", "application/json");');
+    expect(methodOf({parameters: [idParam]})).not.toContain('"Accept"');
+  });
+
+  test('a Content-* header goes to the body once it is set, and an object header that declares nothing is a string (C4, S6)', () => {
+    const code = methodOf({
+      parameters: [
+        idParam,
+        {name: 'Content-Disposition', in: 'header', required: true, schema: {type: 'object'}},
+        {name: 'content-range', in: 'header', schema: {type: 'object'}},
+      ],
+      requestBody: binaryBody,
+    });
+    expect(code).toContain('string contentDisposition, global::System.IO.Stream body, string? contentRange = null');
+    expect(code).toContain('AddContentHeader(request, "Content-Disposition", contentDisposition);');
+    expect(code).toContain('if (contentRange is not null) AddContentHeader(request, "content-range", contentRange);');
+    expect(code.indexOf('request.Content = ')).toBeLessThan(code.indexOf('AddContentHeader('));
+    expect(code).not.toContain('request.Headers.TryAddWithoutValidation("Content-');
+  });
+
+  test('a Content-* header on an operation without a body stops generation, naming the operation and the header', () => {
+    expect(() => methodOf({parameters: [idParam, {name: 'Content-Range', in: 'header', schema: {type: 'string'}}]})).toThrow(
+      "Operation 'SendAsync' declares the header 'Content-Range'",
+    );
+  });
+
+  test('an object parameter with properties stops generation, naming the operation and the parameter (S6)', () => {
+    const objectQuery = {name: 'filter', in: 'query', schema: {type: 'object', properties: {a: {type: 'string'}}}};
+    expect(() => methodOf({parameters: [idParam, objectQuery]})).toThrow("Operation 'SendAsync': the query parameter 'filter' is an object");
+  });
+
+  test('a string path value must be neither null nor empty, any other nullable one not null (C18)', () => {
+    expect(methodOf({parameters: [idParam]})).toContain('global::System.ArgumentException.ThrowIfNullOrEmpty(id);');
+    const nullableInt = methodOf({parameters: [{name: 'id', in: 'path', required: true, schema: {type: ['integer', 'null']}}]});
+    expect(nullableInt).toContain('global::System.ArgumentNullException.ThrowIfNull(id);');
+    const plainInt = methodOf({parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}]});
+    expect(plainInt).not.toContain('ThrowIf');
+  });
+
+  test('the error descriptions map explicit codes, then their range, then default (C14)', () => {
+    const code = methodOf({
+      parameters: [idParam],
+      responses: {
+        '204': {description: 'OK'},
+        default: {description: 'Anything else'},
+        '4XX': {description: 'Client "error"'},
+        '404': {description: 'Not found'},
+        '500': {description: ''},
+      },
+    });
+    expect(code).toContain(
+      'EnsureSuccessAsync(response, static x => x switch { 404 => "Not found", >= 400 and <= 499 => "Client \\"error\\"", _ => "Anything else" }, cancellationToken)',
+    );
   });
 });

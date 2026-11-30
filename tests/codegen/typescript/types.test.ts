@@ -182,6 +182,14 @@ describe('generateEnum', () => {
     expect(result).toBe('export type Status = "active" | "inactive" | "pending";');
   });
 
+  test('openEnums widens constObject and union types to other values of their kind (S9)', () => {
+    const constObject = generateEnum('Status', [...values, null], {...defaultConfig, openEnums: true});
+    expect(constObject).toContain('export type Status = typeof Status[keyof typeof Status] | (string & {}) | null;');
+
+    const union = generateEnum('Level', [1, 2], {...defaultConfig, enumType: 'union', openEnums: true});
+    expect(union).toBe('export type Level = 1 | 2 | (number & {});');
+  });
+
   test('generates TypeScript enum style', () => {
     const config: CodegenConfig = {...defaultConfig, enumType: 'enum'};
     const result = generateEnum('Status', values, config);
@@ -524,6 +532,12 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
       expect(result).toContain('export type MeterBillingTypeKey = keyof typeof MeterBillingType;');
       expect(result.indexOf('MeterBillingTypeKey =')).toBeLessThan(result.indexOf('Unrelated'));
     }
+  });
+
+  test('openEnums widens the enum but leaves its key type to the declared members', () => {
+    const result = generateTypes(keyedDoc(), {enumType: 'union', openEnums: true});
+    expect(result).toContain('export type MeterBillingType = 0 | 1 | (number & {});');
+    expect(result).toContain('export type MeterBillingTypeKey = "Billing" | "Bi";');
   });
 
   test('the key type is the literal union of the member names under union', () => {

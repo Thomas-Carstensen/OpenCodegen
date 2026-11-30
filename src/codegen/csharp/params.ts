@@ -62,6 +62,9 @@ const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format
     case 'uuid':
       // "D" (hyphenated lowercase) is the wire format; it is culture-independent, and spelled out so a change of default cannot alter it.
       return '.ToString("D")';
+    case 'timespan':
+      // "c" is the invariant constant format ([-][d.]hh:mm:ss[.fffffff]), the one ASP.NET reads and writes.
+      return '.ToString("c")';
     case 'number':
       return `.ToString(${INVARIANT_CULTURE})`;
   }
@@ -196,6 +199,20 @@ export const buildHeaderAppendLines = (
   wire: ParamWire,
 ): string[] => {
   const line = `request.Headers.TryAddWithoutValidation(${formatCsharpStringLiteral(param.name)}, ${paramWireExpr(param, varName, nullable, wire)});`;
+  return nullable ? [`if (${varName} is not null) ${line}`] : [line];
+};
+
+/**
+ * Build the statement(s) adding one `Content-*` header parameter to the request body's headers, the only place .NET
+ * accepts it. `BaseClient.AddContentHeader` throws, naming the header, when there is no body or the value is rejected.
+ */
+export const buildContentHeaderLines = (
+  param: RawParameter,
+  varName: string,
+  nullable: boolean,
+  wire: ParamWire,
+): string[] => {
+  const line = `AddContentHeader(request, ${formatCsharpStringLiteral(param.name)}, ${paramWireExpr(param, varName, nullable, wire)});`;
   return nullable ? [`if (${varName} is not null) ${line}`] : [line];
 };
 

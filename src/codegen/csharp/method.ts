@@ -1,10 +1,19 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, isNestedObjectSchema, resolveIfRef, schemaRef} from '../../parser/resolver.js';
-import {findSuccessContent, isErrorCode, lastPathSegment, templateFallbackName, type RawOperation, type RawParameter} from '../operations.js';
+import {isRef, extractRefName, getNonNullTypes, isArraySchema, isNestedObjectSchema, resolveIfRef, schemaRef} from '../../parser/resolver.js';
+import {
+  findSuccessContent,
+  isErrorCode,
+  isOpaqueObjectParameter,
+  lastPathSegment,
+  templateFallbackName,
+  type RawOperation,
+  type RawParameter,
+} from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
 import {operationBaseName, operationScope, type InlineScope} from '../naming.js';
-import {declaredRequestContentType, isJsonContentType, resolveContentType} from '../content-types.js';
+import {acceptedContentTypes, declaredRequestContentType, isJsonContentType, resolveContentType} from '../content-types.js';
 import {
+  buildContentHeaderLines,
   buildCookiePartLines,
   buildHeaderAppendLines,
   buildQueryAppendLines,
@@ -98,12 +107,12 @@ export const resolveCsharpMethodName = (raw: Pick<RawOperation, 'method' | 'path
  * resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
  */
 const resolveResponseShape = (
-  responses: OpenAPIV3.ResponsesObject | undefined,
+  successContent: Record<string, OpenAPIV3.MediaTypeObject> | undefined,
   ctx: CsharpGenerationContext,
   methodName: string,
   scope: InlineScope,
 ): ResponseShape => {
-  const resolved = resolveContentType(findSuccessContent(ctx.doc, responses), methodName, 'response');
+  const resolved = resolveContentType(successContent, methodName, 'response');
   if (!resolved) return {kind: 'bodyless'};
 
   if (resolved.family === 'json') {
@@ -273,6 +282,15 @@ const formatParam = (emitted: EmittedType, varName: string, required: boolean): 
   return `${emitted.type} ${varName} = null`;
 };
 
+/** How a `string` value goes on the wire: as it is. */
+const STRING_WIRE: ParamWire = {value: {kind: 'scalar', format: 'string'}, itemNullable: false};
+
+/** A parameter `isOpaqueObjectParameter` types as `string`, with the required/nullable cross-product applied. */
+const opaqueObjectType = (param: RawParameter, ctx: CsharpGenerationContext): EmittedType => {
+  const nullable = !param.required || (param.schema !== undefined && resolveCsharpNullability(param.schema, ctx).nullable);
+  return {type: nullable ? 'string?' : 'string', nullable};
+};
+
 /** One parameter's resolved emission data, computed once per parameter. */
 interface ParamEmission extends EmittedType {
   varName: string;
@@ -342,6 +360,13 @@ export const generateCsharpMethod = (
   const headerParams = raw.parameters.filter((p) => p.in === 'header');
   const cookieParams = raw.parameters.filter((p) => p.in === 'cookie');
 
+  const contentHeaderParams = headerParams.filter(isContentHeader);
+  if (contentHeaderParams.length > 0 && !raw.requestBody) {
+    throw new Error(
+      `Operation '${operationName}' declares the header '${contentHeaderParams[0]!.name}', which .NET sends with the request ` +
+        'body, but the operation has no request body to carry it. Declare the request body, or remove the header.',
+    );
+  }
   const requiredHeaderParams = headerParams.filter((p) => p.required);
   const optionalHeaderParams = headerParams.filter((p) => !p.required);
   const requiredCookieParams = cookieParams.filter((p) => p.required);
@@ -360,20 +385,22 @@ export const generateCsharpMethod = (
     const cached = emissions.get(p);
     if (cached) return cached;
 
-    const emitted: EmittedType = p.schema
-      ? resolveRequiredNullableType(p.schema, ctx, p.required === true, paramScope(p.in), p.name)
-      : {type: 'object?', nullable: true};
-    const resolved: ParamEmission = {
-      ...emitted,
-      varName: claimName(p.name),
-      wire: resolveParamWire(p.schema, ctx, paramScope(p.in), p.name),
-    };
+    const resolved: ParamEmission = isOpaqueObjectParameter(p, ctx.doc, operationName)
+      ? {...opaqueObjectType(p, ctx), varName: claimName(p.name), wire: STRING_WIRE}
+      : {
+          ...(p.schema
+            ? resolveRequiredNullableType(p.schema, ctx, p.required === true, paramScope(p.in), p.name)
+            : {type: 'object?', nullable: true}),
+          varName: claimName(p.name),
+          wire: resolveParamWire(p.schema, ctx, paramScope(p.in), p.name),
+        };
     emissions.set(p, resolved);
     return resolved;
   };
 
   // --- Response & error shape -------------------------------------------------------
-  const responseShape = resolveResponseShape(raw.responses, ctx, operationName, operationTypes);
+  const successContent = findSuccessContent(ctx.doc, raw.responses);
+  const responseShape = resolveResponseShape(successContent, ctx, operationName, operationTypes);
   const errorType = resolveErrorType(raw.responses, ctx);
   const returnType = responseShape.kind === 'bodyless' ? TASK : `${TASK}<${responseTypeString(responseShape)}>`;
 
@@ -417,12 +444,7 @@ export const generateCsharpMethod = (
   // --- Method body ---------------------------------------------------------------------
   const lines: string[] = [];
 
-  // A nullable path value has no segment to render; fail loudly rather than send `/files/`.
-  // ThrowIfNull also flips the compiler's null-state, so the value expression needs no `!`.
-  for (const p of pathParams) {
-    const e = emissionOf(p);
-    if (e.nullable) lines.push(`global::System.ArgumentNullException.ThrowIfNull(${e.varName});`);
-  }
+  for (const p of pathParams) lines.push(...pathGuardLines(p, emissionOf(p)));
   lines.push(`var path = ${buildPathExpression(raw, pathParams, emissionOf)};`);
 
   const paramLines = (
@@ -441,8 +463,12 @@ export const generateCsharpMethod = (
     `using var request = new global::System.Net.Http.HttpRequestMessage(global::System.Net.Http.HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, BuildUri(path));`,
   );
 
+  const accept = acceptedContentTypes(successContent);
+  if (accept) lines.push(`request.Headers.TryAddWithoutValidation("Accept", ${formatCsharpStringLiteral(accept)});`);
+
   const buildHeader = (e: ParamEmission, p: RawParameter) => buildHeaderAppendLines(p, e.varName, e.nullable, e.wire);
-  lines.push(...paramLines(buildHeader, requiredHeaderParams), ...paramLines(buildHeader, optionalHeaderParams));
+  const requestHeaders = (params: RawParameter[]) => params.filter((p) => !isContentHeader(p));
+  lines.push(...paramLines(buildHeader, requestHeaders(requiredHeaderParams)), ...paramLines(buildHeader, requestHeaders(optionalHeaderParams)));
 
   if (cookieParams.length > 0) {
     lines.push(`var cookieParts = new ${csharpList('string')}();`);
@@ -468,6 +494,10 @@ export const generateCsharpMethod = (
     lines.push('request.Content = form;');
   }
 
+  // After the body: a content header lives on `request.Content`, which exists only once the body is set.
+  const buildContentHeader = (e: ParamEmission, p: RawParameter) => buildContentHeaderLines(p, e.varName, e.nullable, e.wire);
+  lines.push(...paramLines(buildContentHeader, contentHeaderParams));
+
   const completionOption =
     responseShape.kind === 'binary'
       ? 'global::System.Net.Http.HttpCompletionOption.ResponseHeadersRead'
@@ -475,9 +505,10 @@ export const generateCsharpMethod = (
   const responseDecl = responseShape.kind === 'binary' ? 'var response' : 'using var response';
   lines.push(`${responseDecl} = await SendAsync(request, ${completionOption}, cancellationToken).ConfigureAwait(false);`);
 
+  const describeStatus = statusDescriptionsExpr(raw.responses, ctx.doc);
   const ensureCall = errorType
-    ? `await EnsureSuccessAsync<${errorType}>(response, cancellationToken).ConfigureAwait(false);`
-    : 'await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);';
+    ? `await EnsureSuccessAsync<${errorType}>(response, ${describeStatus}, cancellationToken).ConfigureAwait(false);`
+    : `await EnsureSuccessAsync(response, ${describeStatus}, cancellationToken).ConfigureAwait(false);`;
 
   if (responseShape.kind === 'binary') {
     // `response` is deliberately not `using` — FileResponse takes ownership. But ownership
@@ -514,6 +545,44 @@ export const generateCsharpMethod = (
     bodyStr,
     '    }',
   ].join('\n');
+};
+
+/** A header parameter .NET sends with the body (`Content-Disposition`, `Content-Range`), any case. */
+const isContentHeader = (param: RawParameter): boolean => param.in === 'header' && param.name.toLowerCase().startsWith('content-');
+
+/**
+ * The guard a path value passes before it is rendered, since it has no segment to render otherwise: a string must be
+ * neither null nor empty (`/files/` would reach another endpoint), and any other nullable value must not be null.
+ * Both throws also flip the compiler's null-state, so the value expression needs no `!`.
+ */
+const pathGuardLines = (param: RawParameter, e: ParamEmission): string[] => {
+  const isString = !isArraySchema(param.resolvedSchema) && e.wire.value.kind === 'scalar' && e.wire.value.format === 'string';
+  if (isString) return [`global::System.ArgumentException.ThrowIfNullOrEmpty(${e.varName});`];
+  return e.nullable ? [`global::System.ArgumentNullException.ThrowIfNull(${e.varName});`] : [];
+};
+
+/**
+ * A static lambda from a failed response's status code to its declared response description, which `ApiException`
+ * makes its message when the response body is empty: an explicit code first, then its `4XX`/`5XX` range, then
+ * `default`. `null` when no error response has a description.
+ */
+const statusDescriptionsExpr = (responses: OpenAPIV3.ResponsesObject | undefined, doc: OpenAPIV3.Document): string => {
+  const described = Object.entries(responses ?? {})
+    .filter(([code]) => isErrorCode(code))
+    .map(([code, response]) => ({code: code.toUpperCase(), description: resolveIfRef<OpenAPIV3.ResponseObject>(doc, response).description}))
+    .filter((entry): entry is {code: string; description: string} => typeof entry.description === 'string' && entry.description !== '');
+  if (described.length === 0) return 'null';
+
+  const literal = (description: string) => formatCsharpStringLiteral(description);
+  const explicit = described.filter(({code}) => /^\d{3}$/.test(code));
+  const ranges = described.filter(({code}) => /^\dXX$/.test(code));
+  const fallback = described.find(({code}) => code === 'DEFAULT');
+  const arms = [
+    ...explicit.map(({code, description}) => `${code} => ${literal(description)}`),
+    ...ranges.map(({code, description}) => `>= ${code[0]}00 and <= ${code[0]}99 => ${literal(description)}`),
+    `_ => ${fallback ? literal(fallback.description) : 'null'}`,
+  ];
+  return `static x => x switch { ${arms.join(', ')} }`;
 };
 
 const responseTypeString = (shape: ResponseShape): string => {
