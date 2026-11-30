@@ -1,17 +1,16 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef, extractRefName, getNonNullTypes, isArraySchema, isNestedObjectSchema, resolveIfRef, schemaRef} from '../../parser/resolver.js';
 import {
-  findSuccessContent,
+  findSuccessResponse,
   isErrorCode,
   isOpaqueObjectParameter,
-  lastPathSegment,
-  successResponseDescription,
-  templateFallbackName,
+  operationNameSource,
   type RawOperation,
   type RawParameter,
 } from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDocElements, sanitizeIdentifier, toParamName, type XmlDocElement} from './identifiers.js';
-import {operationBaseName, operationScope, type InlineScope} from '../naming.js';
+import {firstFreeName, operationBaseName, operationScope, type InlineScope} from '../naming.js';
+import {JSON_CONTENT, STREAM, STREAM_CONTENT, STRING_CONTENT, TASK} from './bcl.js';
 import {acceptedContentTypes, declaredRequestContentType, isJsonContentType, resolveContentType} from '../content-types.js';
 import {
   buildContentHeaderLines,
@@ -33,13 +32,6 @@ import {
   type ParamWire,
   type SchemaOrRef,
 } from './type-map.js';
-
-// The BCL types a method names more than once, `global::`-qualified like every BCL reference (see `csharpList`).
-const TASK = 'global::System.Threading.Tasks.Task';
-const STREAM = 'global::System.IO.Stream';
-const JSON_CONTENT = 'global::System.Net.Http.Json.JsonContent';
-const STREAM_CONTENT = 'global::System.Net.Http.StreamContent';
-const STRING_CONTENT = 'global::System.Net.Http.StringContent';
 
 /** A C# type string together with whether it is nullable — the decision travels with the string. */
 interface EmittedType {
@@ -67,22 +59,26 @@ export const RESERVED_METHOD_NAMES: ReadonlySet<string> = new Set([
   'x',
 ]);
 
+/** A parameter's name as declared (`@`-escaped when it is a keyword), and as its XML doc names it. */
+interface ParamName {
+  declared: string;
+  name: string;
+}
+
 /**
  * Allocate a unique C# parameter name per spec name: the usual camelCase name when free, and
  * `{name}Param` (then `{name}Param2`, ...) when it would collide with a generated identifier
  * or an earlier parameter (e.g. query `id` and path `id`, or two headers that camelCase alike).
  */
-const createParamNamer = (): ((wireName: string) => string) => {
+const createParamNamer = (): ((wireName: string) => ParamName) => {
   const taken = new Set(RESERVED_METHOD_NAMES);
   return (wireName) => {
-    const base = toParamName(wireName);
-    let candidate = base;
-    for (let n = 1; taken.has(candidate); n++) candidate = n === 1 ? `${base}Param` : `${base}Param${n}`;
-    taken.add(candidate);
-    return candidate;
+    const {name, declared} = toParamName(wireName);
+    const suffix = taken.has(declared) ? firstFreeName(`${declared}Param`, taken).slice(declared.length) : '';
+    taken.add(`${declared}${suffix}`);
+    return {declared: `${declared}${suffix}`, name: `${name}${suffix}`};
   };
 };
-
 
 /** The C# shape of an operation's success response. */
 type ResponseShape =
@@ -97,13 +93,11 @@ type ResponseShape =
  * conventionally-cased C# identifiers regardless of the spec's own casing. Called with the full base name for the
  * names of its inline types, and with the one stripped of the client's `{Tag}_` prefix for the emitted method name.
  */
-export const resolveCsharpMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, baseName: string | undefined): string => {
-  const rawName = baseName ?? lastPathSegment(raw.path) ?? templateFallbackName(raw.method, raw.path);
-  return `${sanitizeIdentifier(rawName)}Async`;
-};
+export const resolveCsharpMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, baseName: string | undefined): string =>
+  `${sanitizeIdentifier(operationNameSource(raw, baseName))}Async`;
 
 /**
- * Resolve the success-response shape for an operation from the shared `findSuccessContent` (explicit 2xx codes
+ * Resolve the success-response shape for an operation from the shared `findSuccessResponse` (explicit 2xx codes
  * ascending, then `2XX`, then a `default` declared alone), as the TS generator does. No usable success content
  * resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
  */
@@ -174,6 +168,8 @@ const resolveErrorType = (
 interface MultipartField {
   wireName: string;
   varName: string;
+  /** The parameter's name in its XML doc, without an `@` escape. */
+  docName: string;
   /** The emitted C# type, `?`-suffixed exactly when `nullable`. */
   csType: string;
   isFile: boolean;
@@ -193,7 +189,7 @@ const resolveMultipartFields = (
   ctx: CsharpGenerationContext,
   methodName: string,
   scope: InlineScope,
-  claimName: (wireName: string) => string,
+  claimName: (wireName: string) => ParamName,
 ): MultipartField[] => {
   if (!schema) return [];
   const resolved = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, schema);
@@ -205,7 +201,7 @@ const resolveMultipartFields = (
   for (const [propName, propSchemaRaw] of Object.entries(resolved.properties)) {
     const propSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchemaRaw);
     const isRequired = required.has(propName);
-    const varName = claimName(propName);
+    const {declared: varName, name: docName} = claimName(propName);
     const description = propSchema.description;
 
     if (getNonNullTypes(propSchema).includes('array') && 'items' in propSchema && propSchema.items) {
@@ -221,6 +217,7 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
+        docName,
         description,
         csType: isRequired ? csharpList(itemType) : `${csharpList(itemType)}?`,
         isFile,
@@ -247,6 +244,7 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
+        docName,
         description,
         csType: isRequired ? STREAM : `${STREAM}?`,
         isFile: true,
@@ -261,6 +259,7 @@ const resolveMultipartFields = (
     fields.push({
       wireName: propName,
       varName,
+      docName,
       description,
       csType: type,
       isFile: false,
@@ -301,6 +300,8 @@ const opaqueObjectType = (param: RawParameter, ctx: CsharpGenerationContext): Em
 /** One parameter's resolved emission data, computed once per parameter. */
 interface ParamEmission extends EmittedType {
   varName: string;
+  /** The parameter's name in its XML doc, without an `@` escape. */
+  docName: string;
   wire: ParamWire;
 }
 
@@ -375,31 +376,20 @@ export const renderInterfaceMember = (method: CsharpMethod): string =>
 const obsoleteAttribute = (method: CsharpMethod): string => (method.deprecated ? '    [global::System.Obsolete]\n' : '');
 
 /**
- * Generate one C# client method from a raw operation, rendered as a member of its client class. See
- * `buildCsharpMethod`.
- */
-export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext, methodName?: string): string =>
-  renderCsharpMethod(buildCsharpMethod(raw, ctx, methodName));
-
-/**
  * Build one C# client method from a raw operation. The parameter list is flattened
  * (no grouped options objects, unlike the TS generator).
  *
  * @param raw - The operation as declared. Diagnostics name it by its full base name (the `operationName` hook's,
  *   else the operationId, which is unique document-wide), and its inline types take the names the name table settled
  *   from that base name, without `Async` (`PostContactPersonsBody`).
- * @param methodName - The emitted method name. `clients.ts` derives it after stripping the client's `{Tag}_`
- *   prefix, so two clients can share one (`Orders_Create` and `Invoices_Create` are both `CreateAsync`).
+ * @param methodName - The emitted method name, by default the full one. `clients.ts` derives it after stripping the
+ *   client's `{Tag}_` prefix, so two clients can share one (`Orders_Create` and `Invoices_Create` are both `CreateAsync`).
  */
-export const buildCsharpMethod = (
-  raw: RawOperation,
-  ctx: CsharpGenerationContext,
-  methodName: string = resolveCsharpMethodName(raw, operationBaseName(ctx.names, raw)),
-): CsharpMethod => {
+export const buildCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext, methodName?: string): CsharpMethod => {
   // Diagnostics name the operation by its full method name; its inline types are named by the name table.
   const operationName = resolveCsharpMethodName(raw, operationBaseName(ctx.names, raw));
   const operationTypes = operationScope(ctx.names, raw);
-  const paramScope = (location: string): InlineScope => operationScope(ctx.names, raw, 'parameters', location);
+  const paramScope = (location: string): InlineScope => operationScope(ctx.names, raw, {kind: 'parameters', in: location});
 
   const pathParams = raw.parameters.filter((p) => p.in === 'path');
   const queryParams = raw.parameters.filter((p) => p.in === 'query');
@@ -424,6 +414,11 @@ export const buildCsharpMethod = (
   // natural name when a later one collides with it.
   const claimName = createParamNamer();
 
+  const claimed = (p: RawParameter): Pick<ParamEmission, 'varName' | 'docName'> => {
+    const {declared, name} = claimName(p.name);
+    return {varName: declared, docName: name};
+  };
+
   // Each parameter is resolved exactly once, by identity: re-resolving a schema containing an
   // inline enum re-synthesizes it, which would emit a duplicate enum/converter (CS0101).
   const emissions = new Map<RawParameter, ParamEmission>();
@@ -432,12 +427,12 @@ export const buildCsharpMethod = (
     if (cached) return cached;
 
     const resolved: ParamEmission = isOpaqueObjectParameter(p, ctx.doc, operationName)
-      ? {...opaqueObjectType(p, ctx), varName: claimName(p.name), wire: STRING_WIRE}
+      ? {...opaqueObjectType(p, ctx), ...claimed(p), wire: STRING_WIRE}
       : {
           ...(p.schema
             ? resolveRequiredNullableType(p.schema, ctx, p.required === true, paramScope(p.in), p.name)
             : {type: 'object?', nullable: true}),
-          varName: claimName(p.name),
+          ...claimed(p),
           wire: resolveParamWire(p.schema, ctx, paramScope(p.in), p.name),
         };
     emissions.set(p, resolved);
@@ -445,8 +440,8 @@ export const buildCsharpMethod = (
   };
 
   // --- Response & error shape -------------------------------------------------------
-  const successContent = findSuccessContent(ctx.doc, raw.responses);
-  const responseShape = resolveResponseShape(successContent, ctx, operationName, operationTypes);
+  const successResponse = findSuccessResponse(ctx.doc, raw.responses);
+  const responseShape = resolveResponseShape(successResponse?.content, ctx, operationName, operationTypes);
   const errorType = resolveErrorType(raw.responses, ctx);
   const returnType = responseShape.kind === 'bodyless' ? TASK : `${TASK}<${responseTypeString(responseShape)}>`;
 
@@ -463,7 +458,7 @@ export const buildCsharpMethod = (
   // is always reserved) and multipart fields take their names in the position they appear.
   const args: MethodArgument[] = [];
   const addParam = (p: RawParameter, required: boolean) =>
-    args.push({declaration: formatParam(emissionOf(p), emissionOf(p).varName, required), name: emissionOf(p).varName, doc: parameterDoc(p)});
+    args.push({declaration: formatParam(emissionOf(p), emissionOf(p).varName, required), name: emissionOf(p).docName, doc: parameterDoc(p)});
   for (const p of pathParams) addParam(p, true);
   for (const p of requiredHeaderParams) addParam(p, true);
   for (const p of requiredCookieParams) addParam(p, true);
@@ -481,11 +476,11 @@ export const buildCsharpMethod = (
     const stream = {type: bodyRequired ? STREAM : `${STREAM}?`, nullable: !bodyRequired};
     args.push({declaration: formatParam(stream, 'body', bodyRequired), name: 'body', doc: bodyDoc});
   } else if (contentResolution?.family === 'multipart') {
-    const fieldScope = operationScope(ctx.names, raw, 'multipart');
+    const fieldScope = operationScope(ctx.names, raw, {kind: 'multipart'});
     multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, operationName, fieldScope, claimName);
     for (const f of multipartFields) {
       const declaration = formatParam({type: f.csType, nullable: f.nullable}, f.varName, f.required);
-      args.push({declaration, name: f.varName, doc: {text: f.description, fallback: `The form field '${f.wireName}'.`}});
+      args.push({declaration, name: f.docName, doc: {text: f.description, fallback: `The form field '${f.wireName}'.`}});
     }
   }
 
@@ -520,7 +515,7 @@ export const buildCsharpMethod = (
     `using var request = new global::System.Net.Http.HttpRequestMessage(global::System.Net.Http.HttpMethod.${HTTP_METHOD_PROPERTY[raw.method]}, BuildUri(path));`,
   );
 
-  const accept = acceptedContentTypes(successContent);
+  const accept = acceptedContentTypes(successResponse?.content);
   if (accept) lines.push(`request.Headers.TryAddWithoutValidation("Accept", ${formatCsharpStringLiteral(accept)});`);
 
   const buildHeader = (e: ParamEmission, p: RawParameter) => buildHeaderAppendLines(p, e.varName, e.nullable, e.wire);
@@ -591,16 +586,16 @@ export const buildCsharpMethod = (
   }
 
   return {
-    doc: formatXmlDocElements(methodDocElements(raw, args, successResponseDescription(ctx.doc, raw.responses)), '    '),
+    doc: formatXmlDocElements(methodDocElements(raw, args, successResponse?.description), '    '),
     deprecated: raw.deprecated === true,
     returnType,
-    name: methodName,
+    name: methodName ?? operationName,
     parameters: args.map((arg) => arg.declaration),
     body: lines,
   };
 };
 
-/** One argument of a method: its declaration, its name, and the text that documents it. */
+/** One argument of a method: its declaration, its name (as its XML doc names it), and the text that documents it. */
 interface MethodArgument {
   declaration: string;
   name: string;

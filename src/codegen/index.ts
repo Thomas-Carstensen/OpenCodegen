@@ -1,60 +1,76 @@
-import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, open, readdir, rm, writeFile} from 'node:fs/promises';
 import {extname, join} from 'node:path';
 import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
 import {
-  applyCSharpCodegenDefaults,
-  applyCodegenDefaults,
-  type CSharpCodegenConfig,
-  type CodegenConfig,
+  resolveConfig,
   type OpenCodegenConfig,
+  type ResolvedCSharpConfig,
   type ResolvedCodegenConfig,
+  type ResolvedConfig,
+  type ResolvedTypeScriptConfig,
   type TargetLanguage,
 } from '../config/schema.js';
+import {errorMessage} from '../errors.js';
 import {generateBase, tsGeneratedTypeNames} from './typescript/base.js';
 import {CSHARP_GENERATED_TYPE_NAMES} from './csharp/base.js';
+import {enumConverterName} from './csharp/enums.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
-import {createGenerationContext, declareSchemas, renderTypesFile} from './typescript/types.js';
+import {createGenerationContext, declareSchemas, dictionaryKeyTypeName, renderTypesFile} from './typescript/types.js';
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
-import {findBodylessSuccessOperations, type RawOperation} from './operations.js';
-import {namingOptions, operationKey, type NamingOptions} from './naming.js';
+import {findBodylessSuccessOperations, operationKey, type RawOperation} from './operations.js';
+import {namingOptions, type NamingOptions} from './naming.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
 import {CSHARP_HEADER_LINE, HEADER_SCAN_LINES, TS_HEADER_LINE} from './file-headers.js';
 
 /** Map of filename to generated content. */
 export type GeneratedFiles = Map<string, string>;
 
-/** The single language-dispatch point in the pipeline. */
-export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles => {
+/** Generates the files of a config, its defaults applied here. */
+export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles =>
+  generateResolvedCode(doc, resolveConfig(config));
+
+/** The single language-dispatch point in the pipeline, for a config whose defaults are applied (`resolveConfig`). */
+export const generateResolvedCode = (doc: OpenAPIV3.Document, config: ResolvedConfig): GeneratedFiles => {
   // Language-neutral rewrite, so both generators see union variants as references.
   const normalized = normalizeInlinedUnionVariants(doc);
 
-  // Defaults are applied here and nowhere below. The naming hooks stay behind: only `analyseDocument` reads them.
+  // The naming hooks stay behind: only `analyseDocument` reads them.
+  const {acknowledgedBodylessOperations} = config.codegen;
   if (config.language === 'csharp') {
-    const codegen = applyCSharpCodegenDefaults(config.codegen);
-    const analysis = analyse(normalized, csharpNamingOptions(config.codegen), codegen.acknowledgedBodylessOperations);
-    return generateCsharpCode(normalized, codegen, analysis);
+    const analysis = analyse(normalized, csharpNamingOptions(config), acknowledgedBodylessOperations);
+    return generateCsharpCode(normalized, config.codegen, analysis);
   }
-
-  const codegen = applyCodegenDefaults(config.codegen);
-  const analysis = analyse(normalized, typeScriptNamingOptions(config.codegen), codegen.acknowledgedBodylessOperations);
-  return generateTypeScriptCode(normalized, codegen, analysis);
+  const analysis = analyse(normalized, typeScriptNamingOptions(config), acknowledgedBodylessOperations);
+  return generateTypeScriptCode(normalized, config.codegen, analysis);
 };
 
-/** The naming options of a TypeScript run: the hooks, the client suffix and the names `base.ts` declares. */
-export const typeScriptNamingOptions = (codegen: Partial<CodegenConfig>): NamingOptions => {
-  const resolved = applyCodegenDefaults(codegen);
-  return namingOptions(codegen, resolved.clientSuffix, tsGeneratedTypeNames(resolved));
-};
+/**
+ * The naming options of a TypeScript run: the hooks, the client suffix, the names `base.ts` declares, the unions and
+ * intersections it names at operations, and the `<Enum>Key` type beside each enum a dictionary is keyed by.
+ */
+export const typeScriptNamingOptions = ({codegen, naming}: ResolvedTypeScriptConfig): NamingOptions =>
+  namingOptions(naming, {
+    clientSuffix: codegen.clientSuffix,
+    generatedTypeNames: tsGeneratedTypeNames(codegen),
+    nameCompositionsAtOperations: true,
+    enumCompanion: {of: 'dictionaryKeyEnums', what: 'key type', name: dictionaryKeyTypeName},
+  });
 
-/** The naming options of a C# run: as for TypeScript, plus the interface and aggregate names `clientInterfaces` adds. */
-export const csharpNamingOptions = (codegen: CSharpCodegenConfig): NamingOptions => {
-  const resolved = applyCSharpCodegenDefaults(codegen);
-  const clientInterfaces = resolved.clientInterfaces ? {aggregateClientName: codegen.aggregateClientName} : undefined;
-  return namingOptions(codegen, resolved.clientSuffix, CSHARP_GENERATED_TYPE_NAMES, clientInterfaces);
-};
+/**
+ * The naming options of a C# run: as for TypeScript, with C#'s own declarations, the `<Enum>JsonConverter` beside
+ * each string enum, and the interface and aggregate names `clientInterfaces` adds.
+ */
+export const csharpNamingOptions = ({codegen, naming}: ResolvedCSharpConfig): NamingOptions =>
+  namingOptions(naming, {
+    clientSuffix: codegen.clientSuffix,
+    generatedTypeNames: CSHARP_GENERATED_TYPE_NAMES,
+    nameCompositionsAtOperations: false,
+    enumCompanion: {of: 'stringEnums', what: 'converter class', name: enumConverterName},
+    clientInterfaces: codegen.clientInterfaces ? {aggregateClientName: naming.aggregateClientName} : undefined,
+  });
 
 /**
  * Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning
@@ -116,7 +132,8 @@ const generateTypeScriptCode = (
   const schemaDeclarations = declareSchemas(ctx, analysis);
 
   // With dateType 'string' dates stay strings, so nothing is analysed and nothing can throw.
-  const dateAnalysis = config.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics);
+  const dateAnalysis =
+    config.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics, analysis.mergedProperties);
   const hasDateLayouts = dateAnalysis !== undefined && dateAnalysis.layouts.size > 0;
 
   const errorTypes = collectErrorTypes(ctx, analysis);
@@ -144,11 +161,10 @@ const formatWithPrettier = async (filePath: string, content: string): Promise<st
       filepath: filePath,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     throw new Error(
       `Failed to format generated file ${filePath} with Prettier. ` +
         `This usually indicates invalid syntax in the generated code (a codegen bug).\n\n` +
-        `Prettier error: ${message}`,
+        `Prettier error: ${errorMessage(err)}`,
     );
   }
 };
@@ -173,12 +189,22 @@ const GENERATED_FILE_MARKS: Record<TargetLanguage, {extension: string; header: s
   csharp: {extension: '.cs', header: CSHARP_HEADER_LINE},
 };
 
-/** Whether a file's first lines hold the exact header line. */
+/** How much of a file the header check reads: far more than `HEADER_SCAN_LINES` lines of a generated file take. */
+const HEADER_SCAN_BYTES = 4096;
+
+/** Whether a file's first lines hold the exact header line. Reads only the start of the file. */
 const hasGeneratedHeader = async (filePath: string, header: string): Promise<boolean> => {
-  const content = await readFile(filePath, 'utf-8');
-  return content
-    .split('\n', HEADER_SCAN_LINES)
-    .some((line) => line.replace(/\r$/, '') === header);
+  const file = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(HEADER_SCAN_BYTES);
+    const {bytesRead} = await file.read(buffer, 0, HEADER_SCAN_BYTES, 0);
+    return buffer
+      .toString('utf-8', 0, bytesRead)
+      .split('\n', HEADER_SCAN_LINES)
+      .some((line) => line.replace(/\r$/, '') === header);
+  } finally {
+    await file.close();
+  }
 };
 
 /**
@@ -198,17 +224,18 @@ export const removeStaleFiles = async (
   const {extension, header} = GENERATED_FILE_MARKS[language];
   const written = new Set([...files.keys()].map((name) => name.toLowerCase()));
   const entries = await readdir(targetDir, {withFileTypes: true});
+  const candidates = entries
+    .filter((entry) => entry.isFile() && extname(entry.name) === extension && !written.has(entry.name.toLowerCase()))
+    .map((entry) => ({name: entry.name, path: join(targetDir, entry.name)}));
+  const generated = await Promise.all(candidates.map((candidate) => hasGeneratedHeader(candidate.path, header)));
 
-  for (const entry of entries) {
-    if (!entry.isFile() || extname(entry.name) !== extension || written.has(entry.name.toLowerCase())) continue;
-    const filePath = join(targetDir, entry.name);
-    if (!(await hasGeneratedHeader(filePath, header))) continue;
+  for (const [i, {name, path}] of candidates.entries()) {
+    if (!generated[i]) continue;
     try {
-      await rm(filePath);
+      await rm(path);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      throw new Error(`Could not delete the stale generated file ${filePath}: ${message}`);
+      throw new Error(`Could not delete the stale generated file ${path}: ${errorMessage(err)}`);
     }
-    onDelete(entry.name);
+    onDelete(name);
   }
 };

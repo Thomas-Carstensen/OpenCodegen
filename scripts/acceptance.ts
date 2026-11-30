@@ -20,13 +20,14 @@
  * Needs a .NET 8 SDK or later. Swagger 2.0 specs need swagger2openapi, which the repo has as a dev dependency. The
  * output goes to a temporary folder, removed when every spec passes and kept (its path printed) when one fails.
  */
-import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {generateCode, writeGeneratedFiles} from '../src/codegen/index.js';
 import type {CSharpCodegenConfig, CodegenConfig} from '../src/config/schema.js';
-import {parseOpenApiSpec, type OpenAPIV3} from '../src/parser/index.js';
+import {errorMessage} from '../src/errors.js';
+import {isUrl, parseOpenApiSpec, type OpenAPIV3} from '../src/parser/index.js';
+import {buildCsharp, dotnetAvailable} from '../tests/helpers/dotnet.js';
 import {compileGeneratedTypeScript} from '../tests/helpers/tsc.js';
 
 const REPO_ROOT = join(import.meta.dir, '..');
@@ -82,10 +83,6 @@ const readSpecList = (args: string[]): string[] => {
   return list.map((entry: string) => (isUrl(entry) ? entry : resolve(dirname(DEFAULT_LIST), entry)));
 };
 
-const isUrl = (path: string): boolean => path.startsWith('http://') || path.startsWith('https://');
-
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /** Generates and type-checks the TypeScript client of one spec. */
 const checkTypeScript = async (doc: OpenAPIV3.Document, spec: string, dir: string): Promise<CheckResult> => {
   const name = 'TypeScript (Date, undefined)';
@@ -119,10 +116,9 @@ const checkCsharp = async (
   }
   writeFileSync(join(dir, 'Acceptance.csproj'), CSPROJ);
 
-  const result = spawnSync('dotnet', ['build', join(dir, 'Acceptance.csproj'), '--nologo'], {encoding: 'utf-8'});
+  const result = buildCsharp(join(dir, 'Acceptance.csproj'));
+  if (result.status === 0 && result.warnings === 0) return {name: run.name, passed: true};
   const output = `${result.stdout}${result.stderr}`;
-  const warnings = Number(/(\d+) Warning\(s\)/.exec(output)?.[1] ?? NaN);
-  if (result.status === 0 && warnings === 0) return {name: run.name, passed: true};
   return {name: run.name, passed: false, detail: diagnosticLines(output) || output.trim()};
 };
 
@@ -145,7 +141,7 @@ const checkSpec = async (spec: string, dir: string): Promise<CheckResult[]> => {
 };
 
 const requireDotnet = (): void => {
-  if (spawnSync('dotnet', ['--version'], {encoding: 'utf-8'}).status !== 0) {
+  if (!dotnetAvailable()) {
     throw new Error('The acceptance gate builds the C# output, so it needs a .NET SDK (net8.0 or later), and `dotnet --version` failed.');
   }
 };

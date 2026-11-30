@@ -1,9 +1,10 @@
 import type {CodegenConfig} from '../../../config/schema.js';
-import {isArraySchema} from '../../../parser/resolver.js';
+import {isArraySchema, type Schema31} from '../../../parser/resolver.js';
+import {firstFreeName, toCamelIdentifier} from '../../naming.js';
 import type {RawParameter} from '../../operations.js';
 import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocLines, jsDocText, JS_RESERVED_WORDS} from '../types.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
-import {toSafeVarName, type ParsedOperation} from './operations.js';
+import type {ParsedOperation} from './operations.js';
 import type {ParamDateFormat} from './operation-dates.js';
 import type {LayoutPool} from './layouts.js';
 
@@ -18,12 +19,14 @@ const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookiePar
 const createArgNamer = (): ((preferred: string) => string) => {
   const taken = new Set([...RESERVED_ARG_NAMES, ...JS_RESERVED_WORDS]);
   return (preferred) => {
-    let name = taken.has(preferred) ? `${preferred}Param` : preferred;
-    for (let n = 2; taken.has(name); n++) name = `${preferred}Param${n}`;
+    const name = taken.has(preferred) ? firstFreeName(`${preferred}Param`, taken) : preferred;
     taken.add(name);
     return name;
   };
 };
+
+/** A parameter's wire name as an argument name: `X-Tenant-Id` -> `xTenantId`. */
+const argumentName = (param: RawParameter): string => toCamelIdentifier(param.name, `the ${param.in} parameter name`);
 
 /** The wire string of one parameter value: a date through the base's `formatDateParam`, anything else through `String`. */
 const wireValue = (expr: string, date: ParamDateFormat | undefined): string =>
@@ -92,13 +95,13 @@ export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layou
 
   for (const param of pathParams) {
     const preferred = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
-    const name = argName(isValidIdentifier(preferred) ? preferred : toSafeVarName(param.name));
+    const name = argName(isValidIdentifier(preferred) ? preferred : argumentName(param));
     positionalNames.set(param, name);
     args.push(`${name}: ${typeOf(param)}`);
   }
 
   for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
-    const name = argName(toSafeVarName(param.name));
+    const name = argName(argumentName(param));
     positionalNames.set(param, name);
     args.push(`${name}: ${typeOf(param)}`);
   }
@@ -112,7 +115,7 @@ export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layou
   // after it rules out an optional argument.
   const bodyType = op.resolvedBodyType ?? null;
   if (bodyType) {
-    if (op.bodyRequired) args.push(`body: ${bodyType}`);
+    if (op.requestBody?.required === true) args.push(`body: ${bodyType}`);
     else args.push(paramsType && paramsRequired ? `body: ${bodyType} | undefined` : `body?: ${bodyType}`);
   }
 
@@ -311,8 +314,8 @@ const methodDocLines = (op: ParsedOperation, args: DocumentedArguments): string[
   for (const {param, name} of args.positional) {
     lines.push(...tagLines(`@param ${name} - `, param.description || `The ${param.in} parameter '${param.name}'.`));
     // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
-    const paramAny = param as unknown as {example?: unknown; examples?: unknown[]};
-    const example = Array.isArray(paramAny.examples) && paramAny.examples.length > 0 ? paramAny.examples[0] : paramAny.example;
+    const declared: Schema31 = param;
+    const example = Array.isArray(declared.examples) && declared.examples.length > 0 ? declared.examples[0] : declared.example;
     if (example !== undefined) lines.push(...tagLines('@example ', JSON.stringify(example)));
   }
   if (args.hasBody) lines.push(...tagLines('@param body - ', op.requestBody?.description || 'The request body.'));

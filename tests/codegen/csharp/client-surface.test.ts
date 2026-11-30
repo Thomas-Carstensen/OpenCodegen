@@ -2,18 +2,13 @@ import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import {generateCsharpBase, generateCsharpCode} from '../../helpers/generators.js';
 import type {CSharpCodegenConfig} from '../../../src/config/schema.js';
+import {openApiDoc} from '../../helpers/documents.js';
 
 // What a consumer sees of the C# clients beyond their methods: the interfaces and the aggregate client, the partial
 // hooks of BaseClient and the XML documentation. The C# smoke project compiles and runs them.
 
-const createDoc = (paths: Record<string, unknown>, extra: Record<string, unknown> = {}): OpenAPIV3.Document =>
-  ({
-    openapi: '3.1.0',
-    info: {title: 'Petstore', version: '1.0.0'},
-    paths,
-    components: {schemas: {Pet: {type: 'object', properties: {name: {type: 'string'}}}}},
-    ...extra,
-  }) as unknown as OpenAPIV3.Document;
+const createDoc = (paths: OpenAPIV3.PathsObject, overrides: Partial<OpenAPIV3.Document> = {}): OpenAPIV3.Document =>
+  openApiDoc({Pet: {type: 'object', properties: {name: {type: 'string'}}}}, paths, {info: {title: 'Petstore', version: '1.0.0'}, ...overrides});
 
 const config: CSharpCodegenConfig = {namespace: 'Test.Api'};
 
@@ -46,7 +41,7 @@ describe('interfaces and aggregate (C12)', () => {
     expect(pets).toContain('public sealed partial class PetsClient : BaseClient, IPetsClient');
   });
 
-  test('on: the aggregate is named from info.title and the suffix, and builds every client from one HttpClient', () => {
+  test('on: the aggregate is named from info.title and the suffix, and builds each client from one HttpClient when first read', () => {
     const aggregate = generateCsharpCode(doc, withInterfaces).get('PetstoreClient.cs')!;
     expect(aggregate).toContain('public partial interface IPetstoreClient\n{');
     expect(aggregate).toContain('    IPetsClient Pets { get; }');
@@ -54,8 +49,16 @@ describe('interfaces and aggregate (C12)', () => {
     expect(aggregate).toContain(
       '    public PetstoreClient(global::System.Net.Http.HttpClient httpClient, global::System.Text.Json.JsonSerializerOptions? options = null)',
     );
-    expect(aggregate).toContain('        Store = new StoreClient(httpClient, options);');
-    expect(aggregate).toContain('    public IStoreClient Store { get; }');
+    expect(aggregate).toContain('        _httpClient = httpClient;\n        _options = options;');
+    expect(aggregate).toContain('    private StoreClient? _store;');
+    expect(aggregate).toContain('    public IStoreClient Store => _store ??= new StoreClient(_httpClient, _options);');
+  });
+
+  test('a tag whose client field would hold a constructor argument stops generation naming the field', () => {
+    const httpTag = createDoc({'/x': {get: {tags: ['Http'], operationId: 'x', responses: {'204': {description: 'Done'}}}}});
+    expect(() => generateCsharpCode(httpTag, {...withInterfaces, clientSuffix: 'Client'})).not.toThrow();
+    const clientTag = createDoc({'/x': {get: {tags: ['HttpClient'], operationId: 'x', responses: {'204': {description: 'Done'}}}}});
+    expect(() => generateCsharpCode(clientTag, {...withInterfaces, clientSuffix: 'Api'})).toThrow("in the field '_httpClient'");
   });
 
   test('aggregateClientName names the aggregate and its interface', () => {

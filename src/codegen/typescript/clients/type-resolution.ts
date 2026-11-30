@@ -1,8 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {resolveIfRef} from '../../../parser/resolver.js';
 import type {InlineScope} from '../../naming.js';
-import {findSuccessContent} from '../../operations.js';
-import {findJsonContent, isTextContentType, pickContentType, supportedContentEntries, type ResolvedContentType} from '../../content-types.js';
+import {findSuccessResponse} from '../../operations.js';
+import {assertSomethingSupported, findJsonContent, pickContentType, type ResolvedContentType} from '../../content-types.js';
 import {needsOperationTypeName, operationTypeString, schemaToTypeString, type GenerationContext} from '../types.js';
 
 /** The type the `dayjs` package exports. It is imported from there, never from the generated `types.ts`. */
@@ -107,35 +107,34 @@ export const getErrorResponseType = (
   ctx: GenerationContext,
 ): string | null => {
   const schema = getErrorResponseSchema(response, ctx.doc);
-  return schema && !needsOperationTypeName(schema) ? getTypeFromSchema(schema, ctx) : null;
+  return schema && !needsOperationTypeName(schema, ctx) ? getTypeFromSchema(schema, ctx) : null;
 };
 
-/** What an operation returns on success: a JSON schema, text, a binary body, or nothing. */
-export type SuccessResponse = {kind: 'json'; schema: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
+/** What an operation's method returns on success: a JSON schema, text, a binary body, or nothing. */
+export type SuccessBody = {kind: 'json'; schema: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
 
 /**
- * The success response an operation's method returns: the shared `findSuccessContent` (the first success code with
- * content). The content type picks the family, in the same fixed precedence as the C# generator: JSON
- * (`application/json` or `+json`) is the schema's type, then `text/*` is a `string`, and any other declared content
- * type is a `Blob`. A JSON response with no schema is `unknown`. A response offering only `text/event-stream` (or
- * form-urlencoded) throws, naming the operation: an event stream never completes, so a `string` would never arrive.
+ * What the success response an operation's method returns (the shared `findSuccessResponse`) holds. The content type
+ * picks the family, in the same fixed precedence as the C# generator: JSON (`application/json` or `+json`) is the
+ * schema's type, then `text/*` is a `string`, and any other declared content type is a `Blob`. A JSON response with
+ * no schema is `unknown`. A response offering only `text/event-stream` (or form-urlencoded) throws, naming the
+ * operation: an event stream never completes, so a `string` would never arrive.
  */
-export const findSuccessResponse = (
+export const resolveSuccessBody = (
   responses: OpenAPIV3.ResponsesObject | undefined,
   doc: OpenAPIV3.Document,
   operationName: string,
-): SuccessResponse => {
-  const content = findSuccessContent(doc, responses);
-  // Called for its throw: a response offering only unsupported types is rejected, naming the operation.
-  supportedContentEntries(content, operationName, 'response');
+): SuccessBody => {
+  const content = findSuccessResponse(doc, responses)?.content;
+  assertSomethingSupported(content, operationName, 'response');
   const picked = pickContentType(content);
   if (!picked) return {kind: 'void'};
   if (picked.family === 'json') return {kind: 'json', schema: picked.mediaType.schema ?? {}};
-  return isTextContentType(picked.contentType) ? {kind: 'text'} : {kind: 'blob'};
+  return picked.family === 'text' ? {kind: 'text'} : {kind: 'blob'};
 };
 
-/** The response type for an operation's success response (from `findSuccessResponse`), its inline types named at `scope`. */
-export const getResponseType = (success: SuccessResponse, ctx: GenerationContext, scope: InlineScope): string => {
+/** The response type for an operation's success body (from `resolveSuccessBody`), its inline types named at `scope`. */
+export const getResponseType = (success: SuccessBody, ctx: GenerationContext, scope: InlineScope): string => {
   switch (success.kind) {
     case 'json':
       return getTypeFromSchema(success.schema, ctx, {scope, property: 'Response'});

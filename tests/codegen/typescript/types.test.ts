@@ -1,7 +1,7 @@
 import {describe, expect, test, spyOn} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
-import {generateEnum, generateInterface, toCamelCase, toPascalCase} from '../../../src/codegen/typescript/types.js';
+import {generateEnum, generateInterface, toCamelCase} from '../../../src/codegen/typescript/types.js';
 import {generateTypes, typeContext} from '../../helpers/generators.js';
 
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.Document => ({
@@ -137,26 +137,6 @@ describe('special property names', () => {
     expect(result).toContain(`"it's"?: string;`);
     expect(result).toContain(String.raw`"a\"b\\"?: string;`);
     expect(result).toContain(String.raw`"line\nbreak"?: string;`);
-  });
-});
-
-describe('toPascalCase', () => {
-  test('converts snake_case to PascalCase', () => {
-    expect(toPascalCase('user_name')).toBe('UserName');
-    expect(toPascalCase('created_at')).toBe('CreatedAt');
-  });
-
-  test('converts kebab-case to PascalCase', () => {
-    expect(toPascalCase('user-name')).toBe('UserName');
-  });
-
-  test('converts camelCase to PascalCase', () => {
-    expect(toPascalCase('userName')).toBe('UserName');
-  });
-
-  test('capitalizes single words', () => {
-    expect(toPascalCase('name')).toBe('Name');
-    expect(toPascalCase('active')).toBe('Active');
   });
 });
 

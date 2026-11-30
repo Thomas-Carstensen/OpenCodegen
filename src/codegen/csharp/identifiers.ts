@@ -4,22 +4,18 @@
  */
 
 import {RESERVED_CSHARP_KEYWORDS, isCsharpIdentifierShape} from '../../config/csharp-namespace.js';
-import {enumMemberIdentifier, toIdentifier} from '../naming.js';
+import {enumMemberIdentifier, toCamelIdentifier, toIdentifier, verbatimIdentifierOf} from '../naming.js';
 
 /** Escape an identifier with a leading `@` if it exactly matches a C# reserved keyword. */
 export const escapeReservedKeyword = (name: string): string => (RESERVED_CSHARP_KEYWORDS.has(name) ? `@${name}` : name);
 
+const verbatimCsharpIdentifier = verbatimIdentifierOf('C#', isCsharpIdentifierShape);
+
 /**
- * A spec name emitted verbatim as a C# identifier (a generic type parameter from `$dynamicAnchor`),
- * `@`-escaped when it is a keyword. Spec text is untrusted, so a name that is not identifier-shaped
- * throws naming `origin`, rather than being written into the code as it is.
+ * A spec name emitted verbatim as a C# identifier (a generic type parameter from `$dynamicAnchor`, see
+ * `verbatimIdentifierOf`), `@`-escaped when it is a keyword.
  */
-export const verbatimIdentifier = (name: string, origin: string): string => {
-  if (!isCsharpIdentifierShape(name)) {
-    throw new Error(`${origin} ${JSON.stringify(name)} is not a valid C# identifier. Rename it in the OpenAPI spec.`);
-  }
-  return escapeReservedKeyword(name);
-};
+export const verbatimIdentifier = (name: string, origin: string): string => escapeReservedKeyword(verbatimCsharpIdentifier(name, origin));
 
 /**
  * A wire name (a property, an enum value, a method's base name) as a PascalCase C# identifier by the shared
@@ -29,14 +25,13 @@ export const verbatimIdentifier = (name: string, origin: string): string => {
 export const sanitizeIdentifier = (str: string): string => escapeReservedKeyword(toIdentifier(str, 'the name'));
 
 /**
- * Sanitize a wire name into a valid, non-keyword-colliding camelCase C# identifier —
- * the parameter/local-variable convention, as opposed to `sanitizeIdentifier`'s
- * PascalCase (types/members).
+ * A wire name as a camelCase C# parameter name, the parameter/local-variable convention as opposed to
+ * `sanitizeIdentifier`'s PascalCase (types/members): `name` is the plain identifier, as XML docs name the parameter,
+ * and `declared` the same `@`-escaped when it is a keyword, as the code declares it.
  */
-export const toParamName = (str: string): string => {
-  const pascal = toIdentifier(str, 'the parameter name');
-  const camel = pascal.charAt(0).toLowerCase() + pascal.slice(1);
-  return escapeReservedKeyword(camel);
+export const toParamName = (str: string): {name: string; declared: string} => {
+  const name = toCamelIdentifier(str, 'the parameter name');
+  return {name, declared: escapeReservedKeyword(name)};
 };
 
 /**
@@ -53,7 +48,7 @@ const escapeXmlText = (text: string): string =>
  */
 const CSHARP_LINE_TERMINATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
 
-/** One element of an XML doc comment; a `param` names the parameter it documents. */
+/** One element of an XML doc comment; a `param` names the parameter it documents, without its `@` escape. */
 export type XmlDocElement =
   | {tag: 'summary' | 'remarks' | 'returns'; text: string}
   | {tag: 'param'; name: string; text: string};
@@ -61,13 +56,13 @@ export type XmlDocElement =
 /**
  * Format elements as a C# XML doc comment, in the order given. The only path for spec text into a C# comment: the
  * text is XML-escaped and split on every C# line terminator, so each line keeps its `///`. `summary` and `remarks`
- * take a block of their own, while a one-line `param` or `returns` stays on one line. A `param` names the parameter
- * without its `@` escape, as the compiler matches it. Returns an empty string for no elements.
+ * take a block of their own, while a one-line `param` or `returns` stays on one line. Returns an empty string for no
+ * elements.
  */
 export const formatXmlDocElements = (elements: readonly XmlDocElement[], indent: string = ''): string =>
   elements
     .map((element) => {
-      const open = element.tag === 'param' ? `<param name="${element.name.replace(/^@/, '')}">` : `<${element.tag}>`;
+      const open = element.tag === 'param' ? `<param name="${element.name}">` : `<${element.tag}>`;
       const close = `</${element.tag}>`;
       const lines = escapeXmlText(element.text).split(CSHARP_LINE_TERMINATOR);
       if (lines.length === 1 && (element.tag === 'param' || element.tag === 'returns')) return `${indent}/// ${open}${lines[0]}${close}\n`;

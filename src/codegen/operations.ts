@@ -1,10 +1,10 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {
-  getNonNullTypes,
   getNullableWrapperBranch,
   hasAdditionalProperties,
   hasFixedProperties,
   isArraySchema,
+  isObjectShaped,
   resolveIfRef,
 } from '../parser/resolver.js';
 
@@ -37,34 +37,30 @@ const responseContent = (
   return content && Object.keys(content).length > 0 ? content : undefined;
 };
 
-/**
- * The content map of the success response an operation's method returns: the first of `successResponseCodes` that
- * declares content. Undefined when the method returns nothing. Shared, so the document analysis names the inline
- * response type of the same response a generator types.
- */
-export const findSuccessContent = (
-  doc: OpenAPIV3.Document,
-  responses: OpenAPIV3.ResponsesObject | undefined,
-): Record<string, OpenAPIV3.MediaTypeObject> | undefined => {
-  for (const code of successResponseCodes(responses)) {
-    const content = responseContent(doc, responses, code);
-    if (content) return content;
-  }
-  return undefined;
-};
+/** The success response an operation's method returns. */
+export interface SuccessResponse {
+  code: string;
+  content: Record<string, OpenAPIV3.MediaTypeObject>;
+  /** What the response is, which documents the return value in both languages; absent when empty. */
+  description?: string;
+}
 
 /**
- * The description of the success response whose body an operation's method returns (the one `findSuccessContent`
- * picks), which both languages document the return value with. Undefined when the method returns nothing or the
- * response has no description.
+ * The success response an operation's method returns: the first of `successResponseCodes` that declares content.
+ * Undefined when the method returns nothing. Shared, so the document analysis names the inline response type of the
+ * same response a generator types.
  */
-export const successResponseDescription = (
+export const findSuccessResponse = (
   doc: OpenAPIV3.Document,
   responses: OpenAPIV3.ResponsesObject | undefined,
-): string | undefined => {
-  const code = successResponseCodes(responses).find((candidate) => responseContent(doc, responses, candidate));
-  const description = code === undefined ? undefined : resolveIfRef<OpenAPIV3.ResponseObject>(doc, responses![code]!).description;
-  return description === '' ? undefined : description;
+): SuccessResponse | undefined => {
+  for (const code of successResponseCodes(responses)) {
+    const content = responseContent(doc, responses, code);
+    if (!content) continue;
+    const description = resolveIfRef<OpenAPIV3.ResponseObject>(doc, responses![code]!).description;
+    return {code, content, description: description === '' ? undefined : description};
+  }
+  return undefined;
 };
 
 /**
@@ -115,6 +111,24 @@ export const lastPathSegment = (path: string): string | null => {
 export const templateFallbackName = (method: HttpMethod, path: string): string =>
   `${method}${path.replace(/[^a-zA-Z0-9]/g, '_')}`;
 
+/**
+ * The name an operation is named from, uncased: its base name (the `operationName` hook's, else its operationId),
+ * else its last path segment (cased by `caseSegment`, for a language whose fallback keeps it close to the path), else
+ * its method and path.
+ */
+export const operationNameSource = (
+  op: Pick<RawOperation, 'method' | 'path'>,
+  baseName: string | undefined,
+  caseSegment: (segment: string) => string = (segment) => segment,
+): string => {
+  if (baseName !== undefined) return baseName;
+  const segment = lastPathSegment(op.path);
+  return segment === null ? templateFallbackName(op.method, op.path) : caseSegment(segment);
+};
+
+/** An operation's key: `GET /pets`, unique in a document, and how messages name an operation. */
+export const operationKey = (op: Pick<RawOperation, 'method' | 'path'>): string => `${op.method.toUpperCase()} ${op.path}`;
+
 /** How a query parameter's array is put on the wire, read from its `style`/`explode`. */
 export type QueryArrayEncoding =
   /** The OAS default (`form` + `explode: true`), or a value that is not an array: one entry per item, nothing joined. */
@@ -142,10 +156,7 @@ export const getQueryArrayEncoding = (param: RawParameter): QueryArrayEncoding =
 const objectSchemaOf = (schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): OpenAPIV3.SchemaObject | null => {
   const branch = getNullableWrapperBranch(schema);
   const effective = branch ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, branch) : schema;
-  const types = getNonNullTypes(effective);
-  const isObject =
-    types.includes('object') || (types.length === 0 && (effective.properties !== undefined || hasAdditionalProperties(effective)));
-  return isObject ? effective : null;
+  return isObjectShaped(effective) ? effective : null;
 };
 
 /**

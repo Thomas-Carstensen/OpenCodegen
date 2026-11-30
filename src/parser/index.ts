@@ -7,9 +7,8 @@ import {convertSwagger2, loadSwagger2Converter, type Swagger2ConverterLoader} fr
 export type {OpenAPIV3} from 'openapi-types';
 export {resolveRef, resolveIfRef, isRef} from './resolver.js';
 
-const isUrl = (source: string): boolean => {
-  return source.startsWith('http://') || source.startsWith('https://');
-};
+/** Whether a spec source is an `http(s)://` URL rather than a file path. */
+export const isUrl = (source: string): boolean => source.startsWith('http://') || source.startsWith('https://');
 
 /** Determine format from content-type header or URL/path extension; throws if it can't. */
 const getFormat = (source: string, contentType?: string): 'json' | 'yaml' => {
@@ -70,7 +69,7 @@ export const parseOpenApiSpec = async (
 
   const format = getFormat(source, contentType);
   const parsed = parseContent(content, format);
-  const doc = isSwagger2(parsed) ? await convertSwagger2(parsed, parsed.swagger, loadConverter) : parsed;
+  const doc = isSwagger2(parsed) ? await convertSwagger2(parsed, loadConverter) : parsed;
 
   validateOpenApiDoc(doc);
 
@@ -78,7 +77,7 @@ export const parseOpenApiSpec = async (
 };
 
 /** A document that declares `swagger: "2.0"`, the one Swagger version `swagger2openapi` converts. */
-const isSwagger2 = (doc: unknown): doc is {swagger: string} =>
+const isSwagger2 = (doc: unknown): doc is object =>
   typeof doc === 'object' && doc !== null && (doc as {swagger?: unknown}).swagger === '2.0';
 
 /**

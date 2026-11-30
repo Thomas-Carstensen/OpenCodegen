@@ -1,7 +1,8 @@
 import {isPlainCsharpIdentifier} from '../../config/csharp-namespace.js';
 import {assertEnumVarNamesAreIdentifiers} from '../schema-extensions.js';
+import {JSON_EXCEPTION, JSON_OPTIONS} from './bcl.js';
 import {enumValueToPascalIdentifier, formatCsharpStringLiteral, formatXmlDoc} from './identifiers.js';
-import {uniqueMemberNames} from '../naming.js';
+import {firstFreeName, uniqueNamesWithWarning} from '../naming.js';
 
 /**
  * Collected enum (top-level or inline-synthesized) awaiting emission into Types.cs.
@@ -13,14 +14,15 @@ export interface InlineEnum {
   name: string;
   values: (string | number | null)[];
   isNumeric: boolean;
+  /** The generated `JsonConverter<T>` of a string enum, as the name table settled it; absent for a numeric enum. */
+  converter?: string;
   varNames?: string[];
   description?: string;
   deprecated?: boolean;
 }
 
-
-/** Name of the generated `JsonConverter<T>` for a string enum (takes the already-sanitized enum name). */
-export const enumConverterName = (sanitizedEnumName: string): string => `${sanitizedEnumName}JsonConverter`;
+/** How the generated `JsonConverter<T>` of a string enum is named, from the enum's type name; the name table claims it. */
+export const enumConverterName = (enumTypeName: string): string => `${enumTypeName}JsonConverter`;
 
 /**
  * The member name of each non-null value, in order. `varNames` takes priority when present and is used as written,
@@ -29,16 +31,12 @@ export const enumConverterName = (sanitizedEnumName: string): string => `${sanit
  */
 const memberNames = (enumName: string, entries: {v: string | number; originalIndex: number}[], varNames?: string[]): string[] => {
   if (varNames) return entries.map(({originalIndex}) => varNames[originalIndex]!);
-  const {names, renamed} = uniqueMemberNames(
+  return uniqueNamesWithWarning(
     entries.map(({v}) => ({wireName: String(v), name: enumValueToPascalIdentifier(v)})),
     '',
     new Set([enumName]),
+    `values of enum '${enumName}' become the same C# member name`,
   );
-  if (renamed.length > 0) {
-    const listed = renamed.map((member) => `${JSON.stringify(member.wireName)} -> ${member.name}`).join(', ');
-    console.warn(`Warning: values of enum '${enumName}' become the same C# member name, so a numeral suffix was added: ${listed}.`);
-  }
-  return names;
 };
 
 /** A member of a string enum: its C# name and the wire string it stands for. */
@@ -47,18 +45,13 @@ interface StringMember {
   wire: string;
 }
 
-const JSON_EXCEPTION = 'global::System.Text.Json.JsonException';
-
 /**
  * The name of an open enum's member for values the spec does not list: `Unknown`, or `UnknownValue` (then
  * `UnknownValue2`, ...) when a declared member already holds it.
  */
 const unknownMemberName = (memberNames: string[]): string => {
   const taken = new Set(memberNames);
-  if (!taken.has('Unknown')) return 'Unknown';
-  let candidate = 'UnknownValue';
-  for (let n = 2; taken.has(candidate); n++) candidate = `UnknownValue${n}`;
-  return candidate;
+  return taken.has('Unknown') ? firstFreeName('UnknownValue', taken) : 'Unknown';
 };
 
 /**
@@ -82,7 +75,7 @@ const readMethodLines = (enumName: string, members: StringMember[], unknownMembe
     ? `${enumName}.${unknownMember}`
     : `throw new ${JSON_EXCEPTION}($"Unknown ${enumName} value: \\"{value}\\".")`;
   return [
-    `    public override ${enumName} Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type typeToConvert, global::System.Text.Json.JsonSerializerOptions options)`,
+    `    public override ${enumName} Read(ref global::System.Text.Json.Utf8JsonReader reader, global::System.Type typeToConvert, ${JSON_OPTIONS} options)`,
     '    {',
     '        if (reader.TokenType != global::System.Text.Json.JsonTokenType.String)',
     '        {',
@@ -105,6 +98,7 @@ const readMethodLines = (enumName: string, members: StringMember[], unknownMembe
 const stringEnumDeclaration = (
   header: string,
   enumName: string,
+  converter: string,
   members: StringMember[],
   unknownMember: string | null,
 ): string => {
@@ -113,17 +107,16 @@ const stringEnumDeclaration = (
   );
   // The unknown member stands for no wire value, so it carries no `[EnumMember]`.
   const unknown = unknownMember ? [`    /// <summary>A value the OpenAPI spec does not list.</summary>\n    ${unknownMember},`] : [];
-  const converter = enumConverterName(enumName);
   return `${header}[global::System.Text.Json.Serialization.JsonConverter(typeof(${converter}))]\npublic enum ${enumName}\n{\n${[...declared, ...unknown].join('\n')}\n}`;
 };
 
 /** The string enum's converter: `Read`, then `ToWire`, the one member-to-wire map, which `Write` and parameters share. */
-const stringEnumConverter = (enumName: string, members: StringMember[], unknownMember: string | null): string => {
+const stringEnumConverter = (enumName: string, converter: string, members: StringMember[], unknownMember: string | null): string => {
   const unknownWire = unknownMember
     ? [`        ${enumName}.${unknownMember} => throw new ${JSON_EXCEPTION}("${enumName}.${unknownMember} stands for a value the spec does not list, so it has no wire value."),`]
     : [];
   return [
-    `public sealed class ${enumConverterName(enumName)} : global::System.Text.Json.Serialization.JsonConverter<${enumName}>`,
+    `public sealed class ${converter} : global::System.Text.Json.Serialization.JsonConverter<${enumName}>`,
     '{',
     ...readMethodLines(enumName, members, unknownMember),
     '',
@@ -138,7 +131,7 @@ const stringEnumConverter = (enumName: string, members: StringMember[], unknownM
     `        _ => throw new ${JSON_EXCEPTION}($"Unknown ${enumName} value: {value}."),`,
     '    };',
     '',
-    `    public override void Write(global::System.Text.Json.Utf8JsonWriter writer, ${enumName} value, global::System.Text.Json.JsonSerializerOptions options) =>`,
+    `    public override void Write(global::System.Text.Json.Utf8JsonWriter writer, ${enumName} value, ${JSON_OPTIONS} options) =>`,
     '        writer.WriteStringValue(ToWire(value));',
     '}',
   ].join('\n');
@@ -154,7 +147,7 @@ const stringEnumConverter = (enumName: string, members: StringMember[], unknownM
  * @param openEnums - Whether a string enum gets a member that values the spec does not list read as.
  */
 export const generateCsharpEnum = (enumInfo: InlineEnum, openEnums: boolean): string => {
-  const {name: enumName, values, isNumeric, varNames, description, deprecated} = enumInfo;
+  const {name: enumName, values, isNumeric, converter, varNames, description, deprecated} = enumInfo;
   if (varNames) assertEnumVarNamesAreIdentifiers(varNames, enumName, 'C#', isPlainCsharpIdentifier);
 
   const hasNull = values.includes(null);
@@ -177,8 +170,10 @@ export const generateCsharpEnum = (enumInfo: InlineEnum, openEnums: boolean): st
     const members = nonNull.map(({v}, i) => `    ${names[i]} = ${v},`).join('\n');
     return `${header}public enum ${enumName}\n{\n${members}\n}`;
   }
+  if (converter === undefined) throw new Error(`The string enum '${enumName}' has no converter name. This is an OpenCodegen bug.`);
 
   const members = nonNull.map(({v}, i) => ({name: names[i]!, wire: String(v)}));
   const unknownMember = openEnums ? unknownMemberName(names) : null;
-  return `${stringEnumDeclaration(header, enumName, members, unknownMember)}\n\n${stringEnumConverter(enumName, members, unknownMember)}`;
+  const declaration = stringEnumDeclaration(header, enumName, converter, members, unknownMember);
+  return `${declaration}\n\n${stringEnumConverter(enumName, converter, members, unknownMember)}`;
 };

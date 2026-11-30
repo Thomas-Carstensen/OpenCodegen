@@ -15,16 +15,9 @@ import {
 } from '../../../src/codegen/csharp/identifiers.js';
 import {generateCsharpEnum} from '../../../src/codegen/csharp/enums.js';
 import {classifyPolymorphism} from '../../../src/codegen/csharp/polymorphism.js';
+import {openApiDoc} from '../../helpers/documents.js';
 
 const fixturesDir = join(import.meta.dir, '../../fixtures');
-
-const createDoc = (schemas: Record<string, unknown>, paths: Record<string, unknown> = {}): OpenAPIV3.Document =>
-  ({
-    openapi: '3.1.0',
-    info: {title: 'Test', version: '1.0.0'},
-    paths,
-    components: {schemas},
-  }) as unknown as OpenAPIV3.Document;
 
 describe('identifiers', () => {
   test('verbatimIdentifier escapes an exact keyword match with a leading @', () => {
@@ -115,7 +108,7 @@ describe('generateCsharpEnum', () => {
     const decl = generateCsharpEnum({
       name: 'Status',
       values: ['in-progress', 'on hold', 'n/a'],
-      isNumeric: false,
+      isNumeric: false, converter: 'StatusJsonConverter',
     }, false);
 
     expect(decl).toContain('[global::System.Text.Json.Serialization.JsonConverter(typeof(StatusJsonConverter))]');
@@ -133,7 +126,7 @@ describe('generateCsharpEnum', () => {
   test('a null value in the enum array is dropped with a warning rather than silently miscounted', () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const decl = generateCsharpEnum({name: 'Flag', values: ['on', null], isNumeric: false}, false);
+      const decl = generateCsharpEnum({name: 'Flag', values: ['on', null], isNumeric: false, converter: 'FlagJsonConverter'}, false);
       expect(decl).toContain('On');
       expect(decl).not.toMatch(/=>\s*null/);
       expect(warnSpy).toHaveBeenCalled();
@@ -145,7 +138,7 @@ describe('generateCsharpEnum', () => {
 
 describe('resolveCsharpNullability', () => {
   test('unwraps the ASP.NET nullable-wrapper oneOf shape into nullable + the non-null branch', () => {
-    const doc = createDoc({Address: {type: 'object', properties: {city: {type: 'string'}}}});
+    const doc = openApiDoc({Address: {type: 'object', properties: {city: {type: 'string'}}}});
     const ctx = createCsharpContext(doc);
     const schema = {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Address'}]} as OpenAPIV3.SchemaObject;
 
@@ -156,7 +149,7 @@ describe('resolveCsharpNullability', () => {
   });
 
   test('a true multi-branch oneOf (no null branch) is left alone for schemaToCsharpType to reject', () => {
-    const doc = createDoc({A: {type: 'object'}, B: {type: 'object'}});
+    const doc = openApiDoc({A: {type: 'object'}, B: {type: 'object'}});
     const ctx = createCsharpContext(doc);
     const schema = {
       oneOf: [{$ref: '#/components/schemas/A'}, {$ref: '#/components/schemas/B'}],
@@ -169,7 +162,7 @@ describe('resolveCsharpNullability', () => {
   });
 
   test('recognizes plain nullable: true (OAS 3.0 form)', () => {
-    const doc = createDoc({});
+    const doc = openApiDoc({});
     const ctx = createCsharpContext(doc);
     const {nullable} = resolveCsharpNullability({type: 'string', nullable: true} as OpenAPIV3.SchemaObject, ctx);
     expect(nullable).toBe(true);
@@ -178,7 +171,7 @@ describe('resolveCsharpNullability', () => {
 
 describe('schemaToCsharpType', () => {
   test('maps formats to their pinned CLR types', () => {
-    const doc = createDoc({});
+    const doc = openApiDoc({});
     const ctx = createCsharpContext(doc);
     expect(schemaToCsharpType({type: 'string', format: 'date-time'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.DateTimeOffset');
     expect(schemaToCsharpType({type: 'string', format: 'date'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.DateOnly');
@@ -189,13 +182,13 @@ describe('schemaToCsharpType', () => {
 
   test('a $ref to a top-level bare-primitive-alias schema resolves straight through to the primitive type', () => {
     // FilePart is never emitted as its own class, so a $ref to it must not fall back to sanitizeIdentifier(name) — a type that doesn't exist.
-    const doc = createDoc({FilePart: {type: 'string', format: 'binary', nullable: true}});
+    const doc = openApiDoc({FilePart: {type: 'string', format: 'binary', nullable: true}});
     const ctx = createCsharpContext(doc);
     expect(schemaToCsharpType({$ref: '#/components/schemas/FilePart'} as OpenAPIV3.ReferenceObject, ctx)).toBe('string');
   });
 
   test('a true undiscriminated union throws a codegen-time error naming the schema', () => {
-    const doc = createDoc({A: {type: 'string'}, B: {type: 'integer'}});
+    const doc = openApiDoc({A: {type: 'string'}, B: {type: 'integer'}});
     const ctx = createCsharpContext(doc);
     const schema = {
       oneOf: [{$ref: '#/components/schemas/A'}, {$ref: '#/components/schemas/B'}],
@@ -205,7 +198,7 @@ describe('schemaToCsharpType', () => {
   });
 
   test('a generic instantiation substitutes the bound type directly, never emitting a concrete name', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       PagedResult: {
         type: 'object',
         $defs: {T: {$dynamicAnchor: 'T'}},
@@ -406,7 +399,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
   });
 
   test('a synthesized inline object name taken by a components.schemas entry gets a numeral suffix', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Asset: {type: 'object', properties: {data: {type: 'object', properties: {x: {type: 'string'}}}}},
       AssetData: {type: 'object', properties: {y: {type: 'string'}}},
     });
@@ -417,7 +410,7 @@ describe('generateCsharpTypes (fixture spec)', () => {
   });
 
   test('two synthesized inline object names that meet are suffixed in location order', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       FooBar: {type: 'object', properties: {baz: {type: 'object', properties: {y: {type: 'string'}}}}},
       Foo: {type: 'object', properties: {barBaz: {type: 'object', properties: {x: {type: 'string'}}}}},
     });
@@ -479,7 +472,7 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
   });
 
   test('a broken extension stops generation with its location', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Broken: {type: 'object', 'x-dictionary-key': '#/components/schemas/Missing', additionalProperties: {type: 'integer'}},
     });
 
@@ -489,7 +482,7 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
 
 describe('primitive-alias schemas (resolve-through — C# has no type-alias equivalent)', () => {
   test('a top-level bare-primitive schema (with a non-default format) emits no declaration; a required $ref to it resolves to the mapped primitive with correct nullability', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       LongId: {type: 'integer', format: 'int64', nullable: true},
       Thing: {type: 'object', required: ['id'], properties: {id: {$ref: '#/components/schemas/LongId'}}},
     });
@@ -501,13 +494,13 @@ describe('primitive-alias schemas (resolve-through — C# has no type-alias equi
   });
 
   test('an unreferenced primitive-alias schema does not throw and emits nothing', () => {
-    const doc = createDoc({Unused: {type: 'string'}});
+    const doc = openApiDoc({Unused: {type: 'string'}});
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
     expect(output).not.toContain('Unused');
   });
 
   test('a top-level array schema is still rejected — only the bare-primitive case is supported by this deviation', () => {
-    const doc = createDoc({Ids: {type: 'array', items: {type: 'string'}}});
+    const doc = openApiDoc({Ids: {type: 'array', items: {type: 'string'}}});
     expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/Ids/);
   });
 });
@@ -517,7 +510,7 @@ describe('synthesized inline type name collisions', () => {
   // suffix (never the component), with one warning listing each location.
 
   test('an inline enum taken by a components.schemas entry is suffixed, the component keeps its name', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Pet: {type: 'object', properties: {status: {type: 'string', enum: ['active', 'inactive']}}},
       PetStatus: {type: 'object', properties: {unrelated: {type: 'string'}}},
     });
@@ -528,7 +521,7 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test('a synthesized inline enum meeting a synthesized inline object is suffixed, the object first by location', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Foo: {type: 'object', properties: {BarBaz: {type: 'object', properties: {x: {type: 'integer'}}}}},
       FooBar: {type: 'object', properties: {Baz: {type: 'string', enum: ['open', 'closed']}}},
     });
@@ -538,13 +531,13 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test('a generated type name is never taken: the inline type is suffixed', () => {
-    const doc = createDoc({Api: {type: 'object', properties: {exception: {type: 'string', enum: ['a']}}}});
+    const doc = openApiDoc({Api: {type: 'object', properties: {exception: {type: 'string', enum: ['a']}}}});
     expect(generateCsharpTypes(doc, {namespace: 'Test.Api'})).toContain('public enum ApiException2');
   });
 
   test('identical inline enums share the name of the first location, in both properties and parameters', () => {
     const measure = {type: 'string', enum: ['kWh', 'm3'], 'x-enum-varnames': ['KWh', 'M3']};
-    const doc = createDoc(
+    const doc = openApiDoc(
       {Reading: {type: 'object', properties: {measureType: measure}}},
       {
         '/b': {get: {operationId: 'getB', parameters: [{name: 'measureType', in: 'query', schema: measure}], responses: {'204': {description: 'ok'}}}},
@@ -559,7 +552,7 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test('enums with other values, or other x-enum-varnames, are not shared', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       A: {type: 'object', properties: {kind: {type: 'integer', enum: [1, 2], 'x-enum-varnames': ['One', 'Two']}}},
       B: {type: 'object', properties: {kind: {type: 'integer', enum: [1, 2], 'x-enum-varnames': ['Uno', 'Dos']}}},
       C: {type: 'object', properties: {kind: {type: 'integer', enum: [2, 1], 'x-enum-varnames': ['Two', 'One']}}},
@@ -569,7 +562,7 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test('the same inline schema resolved twice dedups rather than throwing', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Pet: {type: 'object', properties: {status: {type: 'string', enum: ['active', 'inactive']}}},
     });
     const output = generateCsharpTypes(doc, {namespace: 'Test.Api'});
@@ -577,7 +570,7 @@ describe('synthesized inline type name collisions', () => {
   });
 
   test("a schema named like a string enum's generated converter stops generation, naming both and the hook", () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Pet: {type: 'object', properties: {status: {type: 'string', enum: ['active']}}},
       PetStatusJsonConverter: {type: 'object', properties: {x: {type: 'string'}}},
     });
@@ -589,7 +582,7 @@ describe('synthesized inline type name collisions', () => {
 
 describe('every type in Types.cs', () => {
   test('an inline type of an operation is declared in Types.cs, after the component schemas, and in no client file', () => {
-    const doc = createDoc(
+    const doc = openApiDoc(
       {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
       {
         '/pets': {
@@ -631,7 +624,7 @@ describe('ASP.NET quoted-number shape (type: [numeric, string])', () => {
 
   test('an uncorroborated multi-type array still throws, and does not advise adding a discriminator', () => {
     // No format/pattern: could genuinely mean "a number or a string" from a non-.NET producer, so collapsing would silently under-type it.
-    const doc = createDoc({
+    const doc = openApiDoc({
       Thing: {type: 'object', properties: {value: {type: ['number', 'string']}}},
     });
 
@@ -641,7 +634,7 @@ describe('ASP.NET quoted-number shape (type: [numeric, string])', () => {
   });
 
   test('a genuinely unrelated multi-type array (no string member) is not collapsed', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Thing: {type: 'object', properties: {value: {type: ['number', 'boolean'], format: 'double'}}},
     });
     expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
@@ -655,7 +648,7 @@ describe('remaining C# correctness guards', () => {
     const decl = generateCsharpEnum({
       name: 'Flag',
       values: [null, 'a', 'b'],
-      isNumeric: false,
+      isNumeric: false, converter: 'FlagJsonConverter',
       varNames: ['Unknown', 'A', 'B'],
     }, false);
 
@@ -667,7 +660,7 @@ describe('remaining C# correctness guards', () => {
   test('a pattern alone does not collapse a genuine number-or-string union', () => {
     // In JSON Schema `pattern` constrains only the string member, so it is exactly what a real
     // union looks like — a numeric `format` is the only accepted corroboration.
-    const doc = createDoc({
+    const doc = openApiDoc({
       Thing: {type: 'object', properties: {value: {type: ['number', 'string'], pattern: '^[a-z]+$'}}},
     });
     expect(() => generateCsharpTypes(doc, {namespace: 'Test.Api'})).toThrow(/multi-type array/);
@@ -676,7 +669,7 @@ describe('remaining C# correctness guards', () => {
 
 describe('string enum wire values', () => {
   test('the converter exposes one member-to-wire map, used by both serialization paths', () => {
-    const output = generateCsharpEnum({name: 'Status', values: ['in-progress', 'on hold', 'n/a'], isNumeric: false}, false);
+    const output = generateCsharpEnum({name: 'Status', values: ['in-progress', 'on hold', 'n/a'], isNumeric: false, converter: 'StatusJsonConverter'}, false);
     expect(output).toContain('public static string ToWire(Status value) => value switch');
     expect(output).toContain('Status.InProgress => "in-progress",');
     expect(output).toContain('Status.OnHold => "on hold",');
@@ -687,7 +680,7 @@ describe('string enum wire values', () => {
 });
 
 describe('any-JSON schema ({} maps to JsonElement)', () => {
-  const docWith = (schemas: Record<string, unknown>) => createDoc(schemas);
+  const docWith = (schemas: Record<string, unknown>) => openApiDoc(schemas);
 
   test('a top-level {} schema emits no declaration and every $ref to it resolves to JsonElement', () => {
     const doc = docWith({
@@ -725,7 +718,7 @@ describe('any-JSON schema ({} maps to JsonElement)', () => {
 });
 
 describe('partial declarations', () => {
-  const doc = createDoc({
+  const doc = openApiDoc({
     Pet: {oneOf: [{$ref: '#/components/schemas/Cat'}], discriminator: {propertyName: 'kind'}},
     Cat: {type: 'object', properties: {kind: {type: 'string'}, name: {type: 'string'}}},
     Base: {type: 'object', properties: {id: {type: 'integer'}}},
@@ -765,7 +758,7 @@ describe('discriminator values match the TypeScript side', () => {
 });
 
 describe('a property named like its own type (CS0542)', () => {
-  const generate = (schemas: Record<string, unknown>) => generateCsharpTypes(createDoc(schemas), {namespace: 'Test.Api'});
+  const generate = (schemas: Record<string, unknown>) => generateCsharpTypes(openApiDoc(schemas), {namespace: 'Test.Api'});
 
   test('is renamed {Type}Value and keeps its wire name', () => {
     const code = generate({Address: {type: 'object', properties: {address: {type: 'string'}, city: {type: 'string'}}}});
@@ -795,7 +788,7 @@ describe('a property named like its own type (CS0542)', () => {
 describe('numeric enums declared as OAS 3.1 type arrays', () => {
   test('type: [integer, null] still emits a numeric enum', () => {
     const code = generateCsharpTypes(
-      createDoc({Level: {type: ['integer', 'null'], enum: [1, 2, null], 'x-enum-varnames': ['Low', 'High', 'None']}}),
+      openApiDoc({Level: {type: ['integer', 'null'], enum: [1, 2, null], 'x-enum-varnames': ['Low', 'High', 'None']}}),
       {namespace: 'Test.Api'},
     );
 
@@ -838,7 +831,7 @@ describe('allOf inheritance (third-party shapes)', () => {
   });
 
   test('a flattened property the base chain declares with another type stops generation naming both', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Base: {type: 'object', properties: {links: {type: 'array', items: {type: 'string'}}}},
       Other: {type: 'object', properties: {links: {type: 'string'}}},
       Combined: {allOf: [{$ref: '#/components/schemas/Base'}, {$ref: '#/components/schemas/Other'}]},
@@ -849,7 +842,7 @@ describe('allOf inheritance (third-party shapes)', () => {
   });
 
   test('a flattened member recurses through its own allOf', () => {
-    const doc = createDoc({
+    const doc = openApiDoc({
       Root: {type: 'object', properties: {id: {type: 'string'}}},
       Named: {type: 'object', properties: {name: {type: 'string'}}},
       Labelled: {allOf: [{$ref: '#/components/schemas/Named'}], properties: {label: {type: 'string'}}},

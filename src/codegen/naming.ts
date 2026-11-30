@@ -1,8 +1,18 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {NamingHooks, OperationNameInput} from '../config/schema.js';
+import {isNumericSchema, isRef} from '../parser/resolver.js';
+import type {DocumentAnalysis} from './document-analysis.js';
 import type {GenericsClassification} from './generics.js';
-import {collectInlineSites, compareSitePaths, operationScopePath, schemaScopePath, sitePathKey, type InlineSite} from './inline-sites.js';
-import {lastPathSegment, templateFallbackName, type RawOperation} from './operations.js';
+import {
+  collectInlineSites,
+  compareSites,
+  describeSite,
+  siteKey,
+  type InlineSite,
+  type OperationRole,
+  type SiteScope,
+} from './inline-sites.js';
+import {operationKey, operationNameSource, type RawOperation} from './operations.js';
 
 /**
  * Every name the spec gives a generated declaration, settled once per run by `analyseDocument` and read by both
@@ -18,15 +28,15 @@ export interface NameTable {
   operations: ReadonlyMap<string, OperationBaseName>;
   /** `operationKey` -> the identifier its inline types are named from (`PostContactPersons`, never with `Async`). */
   operationTypes: ReadonlyMap<string, string>;
-  /** `sitePathKey` of an inline site -> the type name synthesised there (`MeasureType2`, or a deduplicated enum's). */
+  /** `siteKey` of an inline site -> the type name synthesised there (`MeasureType2`, or a deduplicated enum's). */
   inline: ReadonlyMap<string, string>;
+  /**
+   * An enum's type name -> the companion type the generator declares beside it (TypeScript's `<Enum>Key` for an enum
+   * a dictionary is keyed by, C#'s `<Enum>JsonConverter` for a string enum), for each enum that gets one.
+   */
+  companions: ReadonlyMap<string, string>;
   /** The inline names that took a numeral suffix, in location order, for the one warning `generateCode` prints. */
   suffixed: readonly SuffixedInlineName[];
-  /**
-   * Every type name settled here, inline ones included -> what holds it, worded for an error message ("the
-   * components.schemas entry 'Pet'"). A name a generator derives later (a dictionary key type) is checked against it.
-   */
-  taken: ReadonlyMap<string, string>;
   /** With C#'s `clientInterfaces`, the interface of every client and the aggregate client; undefined without it. */
   clientInterfaces?: ClientInterfaceNames;
 }
@@ -71,35 +81,44 @@ export interface OperationBaseName {
   fromHook: boolean;
 }
 
-/**
- * What `buildNameTable` needs beside the document: the naming hooks, the suffix every client class carries, and the
- * type names the target language's generator declares itself, which no schema, tag or inline type may take.
- */
-export interface NamingOptions extends NamingHooks {
+/** What the target language's generator declares that the name table must know about, beside the hooks. */
+export interface LanguageNaming {
+  /** The suffix every client class carries. */
   clientSuffix: string;
+  /** The type names the generator declares itself, which no schema, tag or inline type may take. */
   generatedTypeNames: readonly string[];
+  /** Whether the language names a union or intersection at an operation's parameter, body or response (TypeScript). */
+  nameCompositionsAtOperations: boolean;
+  /** The type the language declares beside some enums, named from the enum. */
+  enumCompanion: EnumCompanionNaming;
   /** Set when the generator declares client interfaces and an aggregate client (C#'s `clientInterfaces`). */
   clientInterfaces?: ClientInterfaceOptions;
 }
+
+/** A type a generator derives from an enum's name and declares beside it, such as C#'s `<Enum>JsonConverter`. */
+export interface EnumCompanionNaming {
+  /** Which enums get one: every string enum, or every enum a dictionary is keyed by (`x-dictionary-key`). */
+  of: 'stringEnums' | 'dictionaryKeyEnums';
+  /** What it is, for messages: `converter class`, `key type`. */
+  what: string;
+  /** Its name, from the enum's type name. */
+  name: (enumTypeName: string) => string;
+}
+
+/** What `buildNameTable` needs beside the document: the naming hooks, and what the target language declares itself. */
+export interface NamingOptions extends NamingHooks, LanguageNaming {}
 
 /** How the aggregate client is named: `aggregateClientName` when set, else `info.title` plus the client suffix. */
 export interface ClientInterfaceOptions {
   aggregateClientName?: string;
 }
 
-/** The naming options of a run, picked from a `codegen` config so no other option travels with them. */
-export const namingOptions = (
-  hooks: NamingHooks,
-  clientSuffix: string,
-  generatedTypeNames: readonly string[],
-  clientInterfaces?: ClientInterfaceOptions,
-): NamingOptions => ({
+/** The naming options of a run: the hooks picked from a `codegen` config, so no other option travels with them. */
+export const namingOptions = (hooks: NamingHooks, language: LanguageNaming): NamingOptions => ({
   operationName: hooks.operationName,
   schemaName: hooks.schemaName,
   tagName: hooks.tagName,
-  clientSuffix,
-  generatedTypeNames,
-  clientInterfaces,
+  ...language,
 });
 
 /** A word of an identifier: a letter (any script) or decimal digit, then letters, digits and combining marks. */
@@ -127,6 +146,44 @@ export const toIdentifier = (text: string, origin: string, remedy = 'Rename it i
   }
   const identifier = words.map(capitalise).join('');
   return /^\p{Nd}/u.test(identifier) ? `_${identifier}` : identifier;
+};
+
+/** Throws as `toIdentifier` does when `text` cannot be made an identifier, for a name a later step cases itself. */
+export const validateIdentifier = (text: string, origin: string, remedy?: string): void => {
+  toIdentifier(text, origin, remedy);
+};
+
+/**
+ * The camelCase form of the shared identifier rule, for parameters, arguments and TypeScript methods: the identifier
+ * with its first letter lower-cased (`X-Tenant-Id` -> `xTenantId`, `hent_ørred` -> `hentØrred`, `1st` -> `_1st`).
+ */
+export const toCamelIdentifier = (text: string, origin: string, remedy?: string): string => {
+  const identifier = toIdentifier(text, origin, remedy);
+  return identifier.charAt(0).toLowerCase() + identifier.slice(1);
+};
+
+/**
+ * A language's check of a spec name emitted as an identifier as it is, such as a generic type parameter from
+ * `$dynamicAnchor`, which must match its `$dynamicRef`s exactly and so is not a name the name table owns. Spec text is
+ * untrusted, so a name `isIdentifier` refuses throws naming `origin` rather than being written into the code.
+ */
+export const verbatimIdentifierOf =
+  (language: string, isIdentifier: (name: string) => boolean) =>
+  (name: string, origin: string): string => {
+    if (!isIdentifier(name)) {
+      throw new Error(
+        `${origin} ${JSON.stringify(name)} is not a valid ${language} identifier, so OpenCodegen cannot emit it. ` +
+          'Rename it in the OpenAPI spec.',
+      );
+    }
+    return name;
+  };
+
+/** `wanted` when nothing in `taken` holds it, else the first free `{wanted}{separator}{n}` from 2. */
+export const firstFreeName = (wanted: string, taken: {has: (name: string) => boolean}, separator: '' | '_' = ''): string => {
+  let name = wanted;
+  for (let n = 2; taken.has(name); n++) name = `${wanted}${separator}${n}`;
+  return name;
 };
 
 /**
@@ -184,8 +241,7 @@ export const uniqueMemberNames = (
   const renamed: MemberName[] = [];
   for (const i of order) {
     const wanted = members[i]!.name;
-    let name = wanted;
-    for (let n = 2; used.has(name); n++) name = `${wanted}${separator}${n}`;
+    const name = firstFreeName(wanted, used, separator);
     used.add(name);
     names[i] = name;
     if (name !== wanted) renamed.push({wireName: members[i]!.wireName, name});
@@ -193,37 +249,55 @@ export const uniqueMemberNames = (
   return {names, renamed};
 };
 
-/** An operation's key in the name table: `GET /pets`, unique in a document. */
-export const operationKey = (op: Pick<RawOperation, 'method' | 'path'>): string => `${op.method.toUpperCase()} ${op.path}`;
+/**
+ * The members' identifiers made unique as `uniqueMemberNames` does, with one warning listing the renamed members:
+ * `Warning: <what>, so a numeral suffix was added: "a b" -> AB2.`
+ */
+export const uniqueNamesWithWarning = (
+  members: readonly MemberName[],
+  separator: '' | '_',
+  reserved: ReadonlySet<string>,
+  what: string,
+): string[] => {
+  const {names, renamed} = uniqueMemberNames(members, separator, reserved);
+  if (renamed.length > 0) {
+    const listed = renamed.map((member) => `${JSON.stringify(member.wireName)} -> ${member.name}`).join(', ');
+    console.warn(`Warning: ${what}, so a numeral suffix was added: ${listed}.`);
+  }
+  return names;
+};
 
 /**
- * What an inline type is named under: a schema, a role of an operation (its parameters of one kind, its form fields,
- * or the operation itself for `Body` and `Response`), or the inline object enclosing it. A generator passes one down
- * wherever it may synthesise a type, and reads the name settled for `scope` plus a property from the table.
+ * What an inline type is named under, as a generator passes it down wherever it may synthesise a type: the location
+ * the name table knows it by, and the type name its inline types are named from. The generator reads the name
+ * settled for `location` plus a property from the table.
  */
 export interface InlineScope {
-  /** The scope's location, as `collectInlineSites` writes it. */
-  path: readonly string[];
+  location: SiteScope;
   /** The type name the scope's inline types are named from (`Pet`, `PostContactPersons`, `AssetData`). */
   name: string;
 }
 
 /** The scope of a `components.schemas` entry's properties. */
 export const schemaScope = (names: NameTable, key: string): InlineScope => ({
-  path: schemaScopePath(key),
+  location: {kind: 'schema', key},
   name: schemaTypeName(names, key),
 });
 
-/** The scope of an operation (`Body`, `Response`), or of one of its roles (`'parameters', 'query'`; `'multipart'`). */
-export const operationScope = (names: NameTable, op: Pick<RawOperation, 'method' | 'path'>, ...role: string[]): InlineScope => {
+/** The scope of an operation (`Body`, `Response`), or of one of its roles (its parameters of one location, its form fields). */
+export const operationScope = (
+  names: NameTable,
+  op: Pick<RawOperation, 'method' | 'path'>,
+  role: OperationRole = {kind: 'operation'},
+): InlineScope => {
   const name = names.operationTypes.get(operationKey(op));
   if (name === undefined) throw new Error(`No name was settled for the operation '${operationKey(op)}'. This is an OpenCodegen bug.`);
-  return {path: operationScopePath(op, ...role), name};
+  return {location: {kind: 'operation', method: op.method, path: op.path, role}, name};
 };
 
 /** The type name settled for the inline enum or object at `scope.property`. */
 export const inlineTypeName = (names: NameTable, scope: InlineScope, property: string): string => {
-  const name = names.inline.get(sitePathKey([...scope.path, property]));
+  const name = names.inline.get(siteKey(scope.location, property));
   if (name === undefined) {
     throw new Error(`No name was settled for the inline schema at '${scope.name}.${property}'. This is an OpenCodegen bug.`);
   }
@@ -232,9 +306,16 @@ export const inlineTypeName = (names: NameTable, scope: InlineScope, property: s
 
 /** The scope of an inline object's own properties: its location, named by the name settled for it. */
 export const inlineObjectScope = (names: NameTable, scope: InlineScope, property: string): InlineScope => ({
-  path: [...scope.path, property],
+  location: {kind: 'inline', parent: scope.location, property},
   name: inlineTypeName(names, scope, property),
 });
+
+/** The companion type declared beside an enum (see `NameTable.companions`). An enum the table gave none is a codegen bug. */
+export const enumCompanionName = (names: NameTable, enumTypeName: string): string => {
+  const companion = names.companions.get(enumTypeName);
+  if (companion === undefined) throw new Error(`No companion name was settled for the enum '${enumTypeName}'. This is an OpenCodegen bug.`);
+  return companion;
+};
 
 /** The identifier of the type generated for a `components.schemas` key, which must exist in the document. */
 export const schemaTypeName = (names: NameTable, key: string): string => {
@@ -264,17 +345,23 @@ interface Holder {
 
 type HolderKind = 'schema' | 'tag' | 'tagInterface' | 'aggregate' | 'aggregateInterface';
 
-/** Per holder kind: how a message names it, the config entry that renames it, and how `taken` words it. */
-const HOLDER_KINDS: Record<HolderKind, {word: string; renamedBy: string; describe: (source: string) => string}> = {
-  schema: {word: 'Schema', renamedBy: '`schemaName` hook', describe: (source) => `the components.schemas entry '${source}'`},
-  tag: {word: 'Tag', renamedBy: '`tagName` hook', describe: (source) => `the client class of the tag '${source}'`},
-  tagInterface: {word: 'Tag', renamedBy: '`tagName` hook', describe: (source) => `the client interface of the tag '${source}'`},
-  aggregate: {word: 'Aggregate client', renamedBy: '`aggregateClientName` option', describe: (source) => `the aggregate client '${source}'`},
-  aggregateInterface: {
-    word: 'Aggregate client',
-    renamedBy: '`aggregateClientName` option',
-    describe: (source) => `the interface of the aggregate client '${source}'`,
-  },
+/** How a message names a holder, and the config entry that renames it. */
+interface HolderWording {
+  word: string;
+  renamedBy: string;
+}
+
+const SCHEMA: HolderWording = {word: 'Schema', renamedBy: '`schemaName` hook'};
+const TAG: HolderWording = {word: 'Tag', renamedBy: '`tagName` hook'};
+const AGGREGATE: HolderWording = {word: 'Aggregate client', renamedBy: '`aggregateClientName` option'};
+
+/** Per holder kind: its wording, and how `taken` describes what it holds. */
+const HOLDER_KINDS: Record<HolderKind, HolderWording & {describe: (source: string) => string}> = {
+  schema: {...SCHEMA, describe: (source) => `the components.schemas entry '${source}'`},
+  tag: {...TAG, describe: (source) => `the client class of the tag '${source}'`},
+  tagInterface: {...TAG, describe: (source) => `the client interface of the tag '${source}'`},
+  aggregate: {...AGGREGATE, describe: (source) => `the aggregate client '${source}'`},
+  aggregateInterface: {...AGGREGATE, describe: (source) => `the interface of the aggregate client '${source}'`},
 };
 
 const generatedNameError = (name: string, holder: Holder): Error =>
@@ -327,7 +414,7 @@ const tagsInOrder = (operations: RawOperation[]): string[] => [...new Set(operat
  */
 interface NameClaims {
   claim: (name: string, holder: Holder) => void;
-  /** Every claimed name -> its holder, worded for `NameTable.taken`. */
+  /** Every claimed and generated name -> what holds it, worded for a message ("the components.schemas entry 'Pet'"). */
   taken: () => Map<string, string>;
 }
 
@@ -443,7 +530,7 @@ const settleOperationNames = (operations: RawOperation[], options: NamingOptions
       names.set(key, {name: op.operationId, fromHook: false});
       continue;
     }
-    toIdentifier(renamed, `the \`operationName\` hook's name for '${key}',`, 'Return a name with a letter or digit.');
+    validateIdentifier(renamed, `the \`operationName\` hook's name for '${key}',`, 'Return a name with a letter or digit.');
     names.set(key, {name: renamed, fromHook: true});
   }
   return names;
@@ -457,26 +544,9 @@ const settleOperationTypeNames = (operations: RawOperation[], operationNames: Ma
   const names = new Map<string, string>();
   for (const op of operations) {
     const key = operationKey(op);
-    const base = operationNames.get(key)?.name ?? lastPathSegment(op.path) ?? templateFallbackName(op.method, op.path);
-    names.set(key, toIdentifier(base, `the operation '${key}', named`));
+    names.set(key, toIdentifier(operationNameSource(op, operationNames.get(key)?.name), `the operation '${key}', named`));
   }
   return names;
-};
-
-/** How a site's location reads in a message: `Pet.status`, `GET /reports query parameter 'measureType'`. */
-const describeSite = (path: readonly string[]): string => {
-  if (path[0] === 'components') return path.slice(1).join('.');
-  const [, apiPath, method, role, ...rest] = path;
-  const operation = `${method!.toUpperCase()} ${apiPath}`;
-  if (role === 'parameters') {
-    const [location, name, ...nested] = rest;
-    return [`${operation} ${location} parameter '${name}'`, ...nested].join('.');
-  }
-  if (role === 'multipart') {
-    const [name, ...nested] = rest;
-    return [`${operation} form field '${name}'`, ...nested].join('.');
-  }
-  return [`${operation} ${role === 'Body' ? 'request body' : 'response'}`, ...rest].join('.');
 };
 
 /** The inline names of a run, and those of them that had to take a suffix. */
@@ -485,73 +555,150 @@ interface SettledInlineNames {
   suffixed: SuffixedInlineName[];
 }
 
+/** The type name a scope's inline types are named from: a schema's, an operation's, or an inline object's settled so far. */
+const scopeName = (
+  scope: SiteScope,
+  schemas: ReadonlyMap<string, string>,
+  operationTypes: ReadonlyMap<string, string>,
+  inline: ReadonlyMap<string, string>,
+): string => {
+  const name =
+    scope.kind === 'schema'
+      ? schemas.get(scope.key)
+      : scope.kind === 'operation'
+        ? operationTypes.get(operationKey(scope))
+        : inline.get(siteKey(scope.parent, scope.property));
+  if (name === undefined) {
+    throw new Error(`No scope name for an inline site under ${JSON.stringify(scope)}. This is an OpenCodegen bug.`);
+  }
+  return name;
+};
+
 /**
  * Names every inline site, in location order, so reordering the spec renames nothing. An enum with the ordered values
  * and `x-enum-varnames` of one named before it shares that name. Any other site takes `{scope}{Property}`, or, when a
- * schema, a generated type or an earlier site holds that, the first free `{scope}{Property}{n}` from 2: nobody can
- * rename an inline schema in a third-party spec, so a clash is settled rather than reported. `taken` gains each name.
+ * schema, a generated type, an enum companion or an earlier site holds that, the first free `{scope}{Property}{n}`
+ * from 2: nobody can rename an inline schema in a third-party spec, so a clash is settled rather than reported.
+ * `taken` gains each name, and the companion of an inline enum that gets one.
  */
 const settleInlineNames = (
   sites: Map<string, InlineSite>,
   schemas: ReadonlyMap<string, string>,
   operationTypes: ReadonlyMap<string, string>,
   taken: Map<string, string>,
+  companions: CompanionClaims,
 ): SettledInlineNames => {
   const inline = new Map<string, string>();
   const bySignature = new Map<string, string>();
   const suffixed: SuffixedInlineName[] = [];
 
-  const scopeName = (scopePath: string[]): string => {
-    const name =
-      inline.get(sitePathKey(scopePath)) ??
-      (scopePath[0] === 'components'
-        ? schemas.get(scopePath[1]!)
-        : operationTypes.get(operationKey({method: scopePath[2]! as RawOperation['method'], path: scopePath[1]!})));
-    if (name === undefined) throw new Error(`No scope name for the inline site '${sitePathKey(scopePath)}'. This is an OpenCodegen bug.`);
-    return name;
-  };
-
-  // A parent's path is a prefix of its children's, so an enclosing object is always named before what it holds.
-  for (const site of [...sites.values()].sort((a, b) => compareSitePaths(a.path, b.path))) {
-    const key = sitePathKey(site.path);
-    const shared = site.signature === undefined ? undefined : bySignature.get(site.signature);
+  // A parent sorts before its children, so an enclosing object is always named before what it holds.
+  for (const site of [...sites.values()].sort(compareSites)) {
+    const key = siteKey(site.scope, site.property);
+    const shared = site.kind === 'enum' ? bySignature.get(site.signature) : undefined;
     if (shared !== undefined) {
       inline.set(key, shared);
       continue;
     }
 
-    const location = describeSite(site.path);
-    const wanted = toIdentifier(`${scopeName(site.scopePath)} ${site.property}`, `the inline schema at '${location}', named`);
-    let name = wanted;
-    for (let n = 2; taken.has(name); n++) name = `${wanted}${n}`;
+    const location = describeSite(site.scope, site.property);
+    const scope = scopeName(site.scope, schemas, operationTypes, inline);
+    const wanted = toIdentifier(`${scope} ${site.property}`, `the inline schema at '${location}', named`);
+    const name = firstFreeName(wanted, taken);
     if (name !== wanted) suffixed.push({location, wanted, name, heldBy: taken.get(wanted)!});
 
     taken.set(name, `the inline ${site.kind} at '${location}'`);
     inline.set(key, name);
-    if (site.signature !== undefined) bySignature.set(site.signature, name);
+    if (site.kind !== 'enum') continue;
+    bySignature.set(site.signature, name);
+    if (companions.isStringEnumCompanion && !site.numeric) companions.claim(name, name, taken);
   }
   return {inline, suffixed};
 };
 
+/** The enum companions settled so far, and how to settle one more. */
+interface CompanionClaims {
+  companions: Map<string, string>;
+  /** Whether every string enum gets a companion (C#'s converters); otherwise only dictionary-key enums do. */
+  isStringEnumCompanion: boolean;
+  /**
+   * Settles the companion of the enum `enumTypeName` (named `source` in messages) and adds it to `taken`. Something
+   * already holding its name stops generation naming both, since the schema or tag that holds it can be renamed.
+   */
+  claim: (enumTypeName: string, source: string, taken: Map<string, string>) => void;
+}
+
+const createCompanionClaims = (naming: EnumCompanionNaming): CompanionClaims => {
+  const companions = new Map<string, string>();
+  return {
+    companions,
+    isStringEnumCompanion: naming.of === 'stringEnums',
+    claim: (enumTypeName, source, taken) => {
+      const companion = naming.name(enumTypeName);
+      const holder = taken.get(companion);
+      if (holder !== undefined) {
+        throw new Error(
+          `Enum '${source}' gets the generated ${naming.what} '${companion}', which collides with ${holder}. ` +
+            'Rename one of them with the `schemaName` or `tagName` hook in the config.',
+        );
+      }
+      companions.set(enumTypeName, companion);
+      taken.set(companion, `the ${naming.what} of the enum '${enumTypeName}'`);
+    },
+  };
+};
+
 /**
- * Settles every name of a run: schema identifiers, client names per tag, operation base names after the hooks, and
- * the name of every inline type either generator synthesises.
+ * The companion of every component enum that gets one: each string enum, or each enum a dictionary is keyed by,
+ * as the language says. Settled before the inline names, which then take a suffix rather than a companion's name.
  */
-export const buildNameTable = (
+const settleComponentCompanions = (
   doc: OpenAPIV3.Document,
-  operations: RawOperation[],
-  generics: GenericsClassification,
-  options: NamingOptions,
-): NameTable => {
+  sources: NameTableSources,
+  schemas: ReadonlyMap<string, string>,
+  companions: CompanionClaims,
+  taken: Map<string, string>,
+): void => {
+  const {generics, dictionaryKeys} = sources;
+  for (const [key, schema] of Object.entries(doc.components?.schemas ?? {})) {
+    if (isRef(schema) || !Array.isArray(schema.enum)) continue;
+    if (generics.concreteInstantiations.has(key) || generics.genericTemplates.has(key)) continue;
+    const gets = companions.isStringEnumCompanion ? !isNumericSchema(schema) : dictionaryKeys.has(key);
+    if (gets) companions.claim(schemas.get(key)!, key, taken);
+  }
+};
+
+/** What the name table is settled from beside the document: the parts of the document analysis read before it. */
+export type NameTableSources = Pick<DocumentAnalysis, 'operations' | 'generics' | 'mergedProperties' | 'dictionaryKeys'>;
+
+/**
+ * Settles every name of a run: schema identifiers, client names per tag, operation base names after the hooks, the
+ * name of every inline type either generator synthesises, and the companion of every enum that gets one.
+ */
+export const buildNameTable = (doc: OpenAPIV3.Document, sources: NameTableSources, options: NamingOptions): NameTable => {
+  const {operations, generics, mergedProperties} = sources;
   const claims = createNameClaims(options.generatedTypeNames);
   const schemas = settleSchemaNames(doc, generics, options, claims);
   const clients = settleClientNames(operations, options, claims);
   const clientInterfaces = options.clientInterfaces && settleClientInterfaceNames(doc, clients, options, options.clientInterfaces, claims);
   const operationNames = settleOperationNames(operations, options);
   const operationTypes = settleOperationTypeNames(operations, operationNames);
+
   const taken = claims.taken();
-  const {inline, suffixed} = settleInlineNames(collectInlineSites(doc, operations, generics), schemas, operationTypes, taken);
-  return {schemas, clients, operations: operationNames, operationTypes, inline, suffixed, taken, clientInterfaces};
+  const companions = createCompanionClaims(options.enumCompanion);
+  settleComponentCompanions(doc, sources, schemas, companions, taken);
+  const sites = collectInlineSites(doc, operations, generics, mergedProperties, options.nameCompositionsAtOperations);
+  const {inline, suffixed} = settleInlineNames(sites, schemas, operationTypes, taken, companions);
+  return {
+    schemas,
+    clients,
+    operations: operationNames,
+    operationTypes,
+    inline,
+    suffixed,
+    companions: companions.companions,
+    clientInterfaces,
+  };
 };
 
 /**

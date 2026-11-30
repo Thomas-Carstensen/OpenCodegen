@@ -3,7 +3,7 @@ import {isRef, extractRefName} from '../../../parser/resolver.js';
 import {isErrorCode, type RawOperation, type RawParameter} from '../../operations.js';
 import type {ResolvedContentType} from '../../content-types.js';
 import type {DateAnalysis, DateKind, DateLayout} from '../dates.js';
-import {findSuccessResponse, getErrorResponseSchema} from './type-resolution.js';
+import {getErrorResponseSchema, resolveSuccessBody} from './type-resolution.js';
 
 /** How a date parameter is written: its kind, and whether the value is an array of dates. */
 export interface ParamDateFormat {
@@ -31,7 +31,7 @@ export const resolveOperationDates = (
   doc: OpenAPIV3.Document,
   body: ResolvedContentType | null,
 ): OperationDates => {
-  const success = findSuccessResponse(raw.responses, doc, operationName);
+  const success = resolveSuccessBody(raw.responses, doc, operationName);
   const response = success.kind === 'json' ? analysis.layoutOf(success.schema, `${operationName} response`) : undefined;
 
   return {

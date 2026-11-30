@@ -1,9 +1,8 @@
-export {createGenerationContext, declareSchemas, renderTypesFile, generateTypes, generateInterface, schemaToTypeString} from './types/index.js';
+export {createGenerationContext, declareSchemas, renderTypesFile, generateInterface, schemaToTypeString} from './types/index.js';
 export {operationTypeString, needsOperationTypeName} from './types/operation-types.js';
 export {generateEnum} from './types/enums.js';
 export {
   toCamelCase,
-  toPascalCase,
   formatPropertyName,
   quotedKey,
   isValidIdentifier,
@@ -11,6 +10,7 @@ export {
   formatJsDoc,
   jsDocText,
   jsDocLines,
+  dictionaryKeyTypeName,
   enumKeyedRecordType,
 } from './types/identifiers.js';
 export type {GenerationContext} from './types/index.js';

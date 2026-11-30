@@ -7,33 +7,36 @@ import {
   resolveIfRef,
   getNonNullTypes,
   extractRefName,
+  isNumericSchema,
   schemaRef,
   unwrapNullable,
   withType,
+  type MergedPropertiesOf,
   type NullableUnwrap,
 } from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {escapeReservedKeyword, verbatimIdentifier} from './identifiers.js';
-import {inlineObjectScope, inlineTypeName as settledInlineName, schemaTypeName, type InlineScope, type NameTable} from '../naming.js';
+import {
+  enumCompanionName,
+  inlineObjectScope,
+  inlineTypeName as settledInlineName,
+  schemaTypeName,
+  type InlineScope,
+  type NameTable,
+} from '../naming.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
 import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import {numericStringPairType, readDictionaryKeyEnum, readEnumVarNames} from '../schema-extensions.js';
-import {enumConverterName, type InlineEnum} from './enums.js';
+import {DICTIONARY, JSON_ELEMENT, LIST} from './bcl.js';
+import type {InlineEnum} from './enums.js';
 
 export type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 
-/*
- * Every BCL type the generated code names is written `global::`-qualified, and no generated file has a `using`
- * directive: a schema named `Task`, `Stream` or `Guid` is a type in the generated namespace, which a simple name
- * would resolve to before any `using`.
- */
-
 /** The C# list type of `itemType`. */
-export const csharpList = (itemType: string): string => `global::System.Collections.Generic.List<${itemType}>`;
+export const csharpList = (itemType: string): string => `${LIST}<${itemType}>`;
 
 /** The C# dictionary type from `keyType` to `valueType`. */
-export const csharpDictionary = (keyType: string, valueType: string): string =>
-  `global::System.Collections.Generic.Dictionary<${keyType}, ${valueType}>`;
+export const csharpDictionary = (keyType: string, valueType: string): string => `${DICTIONARY}<${keyType}, ${valueType}>`;
 
 /**
  * An inline object schema (fixed `properties`, no `$ref`/name in `components.schemas`)
@@ -63,6 +66,8 @@ export interface CsharpGenerationContext {
   synthesizedNames: Set<string>;
   /** The run's settled names: every schema's type name, and the name of every inline type. */
   names: NameTable;
+  /** Every component schema's properties through its `allOf`, merged once per run. */
+  mergedProperties: MergedPropertiesOf;
   genericTemplates: Set<string>;
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
   templateAnchors: Map<string, string[]>;
@@ -82,6 +87,7 @@ export const createCsharpContext = (
     inlineObjects: [],
     synthesizedNames: new Set(),
     names: analysis.names,
+    mergedProperties: analysis.mergedProperties,
     genericTemplates,
     concreteInstantiations,
     templateAnchors,
@@ -152,10 +158,6 @@ const resolveInstantiation = (
   const parts = typeParams.map((binding) => resolveNullableType(bindingToSchema(binding), ctx, scope));
   return `${csharpSchemaName(ctx, template)}<${parts.join(', ')}>`;
 };
-
-/** Whether an enum's values are numbers: `integer`/`number`, including OAS 3.1's `['integer', 'null']`. */
-export const isNumericSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
-  getNonNullTypes(schema).some((t) => t === 'integer' || t === 'number');
 
 /**
  * Claims a synthesized name for emission. The name table already settled it unique (suffixed on a clash, shared by
@@ -322,17 +324,19 @@ export const schemaToCsharpType = (
       );
     }
     const values: (string | number | null)[] = schemaObj.enum;
-    const sanitizedEnumName = inlineTypeName(ctx, scope, propertyName);
+    const settledName = settledInlineName(ctx.names, scope, propertyName);
+    const enumName = escapeReservedKeyword(settledName);
 
     // Queued once: a site resolved again, or another location sharing this enum, would re-emit it and its converter.
-    if (claimSynthesizedName(sanitizedEnumName, ctx)) {
-      return sanitizedEnumName;
+    if (claimSynthesizedName(enumName, ctx)) {
+      return enumName;
     }
 
-    const varNames = readEnumVarNames(schemaObj, sanitizedEnumName, values.length);
+    const varNames = readEnumVarNames(schemaObj, enumName, values.length);
     const isNumeric = isNumericSchema(schemaObj);
-    ctx.inlineEnums.push({name: sanitizedEnumName, values, isNumeric, varNames, description: schemaObj.description});
-    return sanitizedEnumName;
+    const converter = isNumeric ? undefined : enumCompanionName(ctx.names, settledName);
+    ctx.inlineEnums.push({name: enumName, values, isNumeric, converter, varNames, description: schemaObj.description});
+    return enumName;
   }
 
   switch (schemaObj.type) {
@@ -393,7 +397,7 @@ export const schemaToCsharpType = (
         return handleObjectType(schemaObj, ctx, location, scope, propertyName);
       }
 
-      if (isAnyJsonSchema(schemaObj)) return 'global::System.Text.Json.JsonElement';
+      if (isAnyJsonSchema(schemaObj)) return JSON_ELEMENT;
 
       throw new Error(
         `Schema '${location}' has no recognized shape (no type, properties, enum, allOf, or oneOf/anyOf). Cannot generate a C# type.`,
@@ -543,17 +547,15 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   return 'object';
 };
 
-const enumWire = (schema: OpenAPIV3.SchemaObject, sanitizedEnumName: string): WireValue =>
-  isNumericSchema(schema)
-    ? {kind: 'int-enum'}
-    : {kind: 'string-enum', converter: enumConverterName(sanitizedEnumName)};
-
-/** The C# name of the enum a parameter's value is: the referenced schema's, or the one settled for the inline enum. */
+/**
+ * The settled name of the enum a parameter's value is, which its converter is named from: the referenced schema's,
+ * or the one settled for the inline enum.
+ */
 const wireEnumName = (schema: SchemaOrRef, ctx: CsharpGenerationContext, scope: InlineScope, propertyName: string): string => {
-  if (!isRef(schema)) return inlineTypeName(ctx, scope, propertyName);
+  if (!isRef(schema)) return settledInlineName(ctx.names, scope, propertyName);
   const refName = extractRefName(schema.$ref);
   if (!refName) throw new Error(`Unsupported $ref format: ${schema.$ref}`);
-  return csharpSchemaName(ctx, refName);
+  return schemaTypeName(ctx.names, refName);
 };
 
 /**
@@ -582,7 +584,10 @@ export const resolveParamWire = (
   }
 
   if (resolved.enum && Array.isArray(resolved.enum)) {
-    return {value: enumWire(resolved, wireEnumName(effective, ctx, scope, propertyName)), itemNullable: false};
+    const value: WireValue = isNumericSchema(resolved)
+      ? {kind: 'int-enum'}
+      : {kind: 'string-enum', converter: enumCompanionName(ctx.names, wireEnumName(effective, ctx, scope, propertyName))};
+    return {value, itemNullable: false};
   }
 
   return {value: {kind: 'scalar', format: scalarWireFormat(resolved)}, itemNullable: false};

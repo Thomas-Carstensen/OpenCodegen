@@ -1241,7 +1241,7 @@ describe('query array style/explode serialization', () => {
 
   test('the override uses a plain key for an identifier-shaped name and a quoted one otherwise, with no params?. inside the params test (T13)', () => {
     const pipe = (name: string) =>
-      ({name, in: 'query', style: 'pipeDelimited', schema: {type: 'array', items: {type: 'integer'}}}) as unknown as OpenAPIV3.ParameterObject;
+      ({name, in: 'query', style: 'pipeDelimited', schema: {type: 'array', items: {type: 'integer'}}}) satisfies OpenAPIV3.ParameterObject;
     const doc = createDoc({'/items': {get: {tags: ['items'], operationId: 'listItems', parameters: [pipe('ids'), pipe('page-ids')], responses: {'200': {description: 'OK'}}}}});
 
     const content = generateClients(doc, defaultConfig).get('items-client.ts')!;
@@ -1684,6 +1684,21 @@ describe('header and cookie parameters', () => {
 
     expect(content).toContain('"X-Tenant-Id": String(xTenantId)');
     expect(content).toContain('xTenantId: string');
+  });
+
+  test('a header name keeps letters of every script in its argument name', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [{name: 'X-Hent-Ørred', in: 'header', required: true, schema: {type: 'string'}}],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(generateClients(doc, defaultConfig).get('items-client.ts')!).toContain('xHentØrred: string');
   });
 
   test('optional header param goes into headerParams object', () => {
@@ -3012,6 +3027,12 @@ describe('operationId naming: camelCase, and the {Tag}_ prefix stripped', () => 
     const content = clientFor([{id: 'GetFaculties', path: '/a'}, {id: 'AuditLog_Get_by-id', path: '/b'}]).get('audit-log-client.ts')!;
     expect(content).toContain('async getFaculties(');
     expect(content).toContain('async getById(');
+  });
+
+  test('a declared id keeps letters of every script, by the identifier rule C# uses (T2)', () => {
+    const content = clientFor([{id: 'hent_ørred', path: '/a'}, {id: '_leading_separator', path: '/b'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async hentØrred(');
+    expect(content).toContain('async leadingSeparator(');
   });
 
   test('nothing is stripped when nothing would remain, or when the prefix is another tag', () => {

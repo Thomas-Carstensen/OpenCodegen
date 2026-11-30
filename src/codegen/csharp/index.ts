@@ -26,11 +26,6 @@ export const generateCsharpCode = (
   const ctx = createCsharpContext(doc, analysis, config);
   const clientFiles = generateCsharpClients(analysis, ctx);
 
-  const files = new Map<string, string>();
-  files.set('Types.cs', generateCsharpTypes(ctx));
-  files.set('BaseClient.cs', generateCsharpBase(config));
   // A tag cannot overwrite `BaseClient.cs`: the name table reserves `BaseClient` for the base class.
-  for (const [fileName, content] of clientFiles) files.set(fileName, content);
-
-  return files;
+  return new Map([['Types.cs', generateCsharpTypes(ctx)], ['BaseClient.cs', generateCsharpBase(config)], ...clientFiles]);
 };

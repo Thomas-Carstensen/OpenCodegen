@@ -62,6 +62,27 @@ export const withType = (schema: OpenAPIV3.SchemaObject, type: string): OpenAPIV
   ({...schema, type}) as unknown as OpenAPIV3.SchemaObject;
 
 /**
+ * OAS 3.1 fields `openapi-types` does not declare (or declares as 3.0 has them), read through one shape everywhere.
+ * A schema or a parameter is assignable to it, so a reader needs no cast. `examples` is `unknown`, since a parameter
+ * declares it as a map and a 3.1 schema as an array.
+ */
+export interface Schema31 {
+  $dynamicRef?: string;
+  const?: unknown;
+  type?: string | string[];
+  prefixItems?: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[];
+  /** `false` closes a 3.1 tuple. */
+  items?: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | false;
+  'x-enum-varnames'?: unknown;
+  example?: unknown;
+  examples?: unknown;
+}
+
+/** Whether an enum's values are numbers: `integer`/`number`, including OAS 3.1's `['integer', 'null']`. */
+export const isNumericSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
+  getNonNullTypes(schema).some((t) => t === 'integer' || t === 'number');
+
+/**
  * A `multipart/form-data` field FormData cannot hold: an object with declared properties. An object without a
  * `properties` list is not nested, and a binary `format` is a file.
  */
@@ -93,6 +114,43 @@ export const hasAdditionalProperties = (schema: ObjectShape): boolean =>
 /** A dictionary: extra keys and no fixed properties. */
 export const isPureDictionary = (schema: ObjectShape): boolean =>
   !hasFixedProperties(schema) && hasAdditionalProperties(schema);
+
+/**
+ * An object, with or without `type: object`: the type says so (an OAS 3.1 type array included), or there is no type
+ * and the schema declares `properties` (even empty ones) or extra keys.
+ */
+export const isObjectShaped = (schema: OpenAPIV3.SchemaObject): boolean => {
+  const types = getNonNullTypes(schema);
+  return types.includes('object') || (types.length === 0 && (schema.properties !== undefined || hasAdditionalProperties(schema)));
+};
+
+/** The JSON types a schema's `type` can name; anything else leaves the value untyped. */
+const KNOWN_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
+
+/**
+ * A schema that says nothing about the value's type, so it is typed as "anything": no known type, no enum or
+ * `const`, no composition, no `$dynamicRef`, and no `properties` or extra keys (`{}`, `{description: '...'}`).
+ * A type array with several non-null members, or only `null`, does say something. A nullable wrapper is its branch.
+ */
+const isUntypedSchema = (schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject): boolean => {
+  if (isRef(schema)) return false;
+  const s: Schema31 = schema;
+  if (s.$dynamicRef) return false;
+  const branch = getNullableWrapperBranch(schema);
+  if (branch) return isUntypedSchema(branch);
+  const types = getNonNullTypes(schema);
+  if (Array.isArray(s.type) && types.length !== 1) return false;
+  if (types.some((type) => KNOWN_TYPES.has(type))) return false;
+  if (s.const !== undefined || Array.isArray(schema.enum)) return false;
+  if (schema.allOf || schema.oneOf || schema.anyOf) return false;
+  return schema.properties === undefined && !hasAdditionalProperties(schema);
+};
+
+/** Whether a schema's extra keys may hold anything: `additionalProperties` is `true`, or a schema that types nothing. */
+export const isUntypedAdditionalProperties = (schema: OpenAPIV3.SchemaObject): boolean => {
+  const extra = schema.additionalProperties;
+  return extra === true || (typeof extra === 'object' && isUntypedSchema(extra));
+};
 
 /**
  * Resolve a $ref pointer to its target. Only internal `#/...` references are
@@ -160,6 +218,7 @@ const SCHEMA_REF_PREFIX = '#/components/schemas/';
  * Converters such as swagger2openapi write springfox names like `Page«List«Item»»` in either form.
  */
 const decodePointerSegment = (segment: string, ref: string): string => {
+  if (!segment.includes('%') && !segment.includes('~')) return segment;
   let decoded: string;
   try {
     decoded = decodeURIComponent(segment);
@@ -169,8 +228,11 @@ const decodePointerSegment = (segment: string, ref: string): string => {
   return decoded.replace(/~1/g, '/').replace(/~0/g, '~');
 };
 
+/** A key as one JSON Pointer segment (RFC 6901): `~` written `~0` and `/` written `~1`, in that order. */
+export const escapePointerSegment = (key: string): string => key.replace(/~/g, '~0').replace(/\//g, '~1');
+
 /** The inverse of `decodePointerSegment`: a key written as one pointer segment of a URI fragment. */
-const encodePointerSegment = (key: string): string => encodeURIComponent(key.replace(/~/g, '~0').replace(/\//g, '~1'));
+const encodePointerSegment = (key: string): string => encodeURIComponent(escapePointerSegment(key));
 
 /** The `$ref` string of a `components.schemas` entry; the inverse of `extractRefName`. */
 export const schemaRef = (name: string): string => `${SCHEMA_REF_PREFIX}${encodePointerSegment(name)}`;
@@ -227,6 +289,25 @@ export const mergeAllOf = (doc: OpenAPIV3.Document, owner: string, schema: Schem
 
   visit(owner, schema, isRef(schema) ? new Set() : new Set([owner]));
   return [...properties.values()].map((property) => ({...property, required: required.has(property.name)}));
+};
+
+/** `mergeAllOf` of a `components.schemas` entry by name, the properties owned as `mergeAllOf` owns them. */
+export type MergedPropertiesOf = (name: string) => readonly MergedProperty[];
+
+/**
+ * `mergeAllOf` of each `components.schemas` entry, computed once per name per run: a schema many others extend is
+ * otherwise merged again for each of them. A name that is not a schema throws `resolveRef`'s error.
+ */
+export const memoizeMergeAllOf = (doc: OpenAPIV3.Document): MergedPropertiesOf => {
+  const merged = new Map<string, MergedProperty[]>();
+  return (name) => {
+    let properties = merged.get(name);
+    if (!properties) {
+      properties = mergeAllOf(doc, '', {$ref: schemaRef(name)});
+      merged.set(name, properties);
+    }
+    return properties;
+  };
 };
 
 /** Whether a schema can be null, and the schema its type comes from once the nullability is taken out. */

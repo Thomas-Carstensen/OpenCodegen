@@ -1,5 +1,15 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, hasFixedProperties, isNullBranch, mergeAllOf, schemaRef, withType} from '../../parser/resolver.js';
+import {
+  isRef,
+  extractRefName,
+  getNonNullTypes,
+  hasFixedProperties,
+  isNullBranch,
+  mergeAllOf,
+  schemaRef,
+  withType,
+  type MergedPropertiesOf,
+} from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
 import {TS_HEADER_LINE} from '../file-headers.js';
@@ -145,8 +155,13 @@ const unresolvableUnion = (location: string, branch: string): Error =>
  * Records where every schema's `date` and `date-time` values sit, following the shapes the type
  * emitter turns into dates. Whether a schema reaches a date is a fixpoint over all schemas, so
  * mutually recursive schemas are judged together. Throws for a date the walk cannot place.
+ * `mergedProperties` is the run's merge of each component schema through its `allOf`.
  */
-export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsClassification): DateAnalysis => {
+export const analyzeDateLayouts = (
+  doc: OpenAPIV3.Document,
+  generics: GenericsClassification,
+  mergedProperties: MergedPropertiesOf,
+): DateAnalysis => {
   const schemas = doc.components?.schemas ?? {};
   // Concrete instantiations are never stored: each reference to one names its template instead.
   const names = Object.keys(schemas).filter((name) => !generics.concreteInstantiations.has(name));
@@ -243,13 +258,24 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     return {layout: {kind: 'all', members: reached.map((member) => member.layout)}, ...mergeReach(reached)};
   };
 
-  /** Whether a property the schema or an inline member declares is also one a referenced member declares. */
+  /**
+   * Whether a property the schema or an inline member declares is also one a referenced member declares. It depends
+   * on the document alone, so it is worked out once per schema, not on every pass of the fixpoint.
+   */
+  const replacing = new WeakMap<OpenAPIV3.SchemaObject, boolean>();
   const replacesMemberProperty = (schema: OpenAPIV3.SchemaObject, members: Schema[]): boolean => {
+    const known = replacing.get(schema);
+    if (known !== undefined) return known;
     const own = new Set([
       ...Object.keys(schema.properties ?? {}),
       ...members.flatMap((member) => (isRef(member) ? [] : Object.keys(member.properties ?? {}))),
     ]);
-    return members.some((member) => isRef(member) && mergeAllOf(doc, '', member).some((property) => own.has(property.name)));
+    const replaces = members.some((member) => {
+      const name = isRef(member) ? extractRefName(member.$ref) : null;
+      return name !== null && mergedProperties(name).some((property) => own.has(property.name));
+    });
+    replacing.set(schema, replaces);
+    return replaces;
   };
 
   const analyseUnion = (schema: OpenAPIV3.SchemaObject, variants: Schema[], scope: Scope): Analysed | null => {

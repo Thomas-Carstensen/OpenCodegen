@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {classifyGenerics} from '../../../src/codegen/generics.js';
+import {memoizeMergeAllOf} from '../../../src/parser/resolver.js';
 import {analyzeDateLayouts, type DateLayout} from '../../../src/codegen/typescript/dates.js';
 import {generateTypes} from '../../helpers/generators.js';
 import {generateCode} from '../../../src/codegen/index.js';
@@ -16,7 +17,7 @@ const createDoc = (schemas: Record<string, unknown>): OpenAPIV3.Document =>
     components: {schemas},
   }) as unknown as OpenAPIV3.Document;
 
-const analyze = (doc: OpenAPIV3.Document) => analyzeDateLayouts(doc, classifyGenerics(doc));
+const analyze = (doc: OpenAPIV3.Document) => analyzeDateLayouts(doc, classifyGenerics(doc), memoizeMergeAllOf(doc));
 
 const layoutsOf = (schemas: Record<string, unknown>): Map<string, DateLayout> => analyze(createDoc(schemas)).layouts;
 
@@ -365,7 +366,7 @@ describe('analyzeDateLayouts', () => {
 describe('agreement with the type emitter', () => {
   const config: CodegenConfig = {dateType: 'Date', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
   const classification = classifyGenerics(fixture);
-  const {layouts} = analyzeDateLayouts(fixture, classification);
+  const {layouts} = analyzeDateLayouts(fixture, classification, memoizeMergeAllOf(fixture));
   const types = generateTypes(fixture, config);
 
   /** The property names a layout describes directly, looking through allOf members. */

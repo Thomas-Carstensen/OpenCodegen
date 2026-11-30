@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {parseOpenApiSpec} from '../../src/parser/index.js';
 import {generateCode, writeGeneratedFiles} from '../../src/codegen/index.js';
 import type {CSharpCodegenConfig, CSharpConfig} from '../../src/config/schema.js';
+import {buildCsharp, dotnetAvailable} from '../helpers/dotnet.js';
 
 // Compile-correctness smoke test: generates a client into the fixture .csproj and runs a real `dotnet build`.
 // Gated behind OPENCODEGEN_CSHARP_SMOKE so plain `bun test` never needs a .NET SDK; `bun run test:smoke:csharp` sets it and hard-requires the SDK (a missing SDK fails loudly, never a silent skip).
@@ -46,12 +47,7 @@ const FIXTURES: {spec: string; folder: string; options: Omit<CSharpCodegenConfig
 /** The fixture project's target frameworks: the net8.0 floor, and net10.0 for the NET9_0_OR_GREATER branch. */
 const TARGET_FRAMEWORKS = ['net8.0', 'net10.0'];
 
-const dotnetSdkAvailable = (): boolean => {
-  const result = spawnSync('dotnet', ['--version'], {encoding: 'utf-8'});
-  return result.status === 0;
-};
-
-if (RUN_CSHARP_SMOKE && !dotnetSdkAvailable()) {
+if (RUN_CSHARP_SMOKE && !dotnetAvailable()) {
   throw new Error(
     'OPENCODEGEN_CSHARP_SMOKE=1 was set but no local .NET SDK was found (`dotnet --version` failed). ' +
       'test:smoke:csharp hard-requires a .NET SDK - install one (net8.0 or later) rather than skipping this gate.',
@@ -75,7 +71,7 @@ const generateFixtures = async (objectStyle: 'class' | 'record'): Promise<void> 
 };
 
 const expectCleanBuild = (objectStyle: string): void => {
-  const result = spawnSync('dotnet', ['build', CSPROJ_PATH, '--nologo'], {encoding: 'utf-8'});
+  const result = buildCsharp(CSPROJ_PATH);
 
   if (result.status !== 0) {
     throw new Error(

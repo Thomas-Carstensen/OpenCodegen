@@ -1,7 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import {
   hasAdditionalProperties,
+  isNumericSchema,
+  isObjectShaped,
   isPureDictionary,
   isRef,
   resolveIfRef,
@@ -12,27 +13,36 @@ import {
 } from '../../parser/resolver.js';
 import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, verbatimIdentifier} from './identifiers.js';
 import {readEnumVarNames} from '../schema-extensions.js';
-import {enumConverterName, generateCsharpEnum, type InlineEnum} from './enums.js';
-import {classifyPolymorphism, generatePolymorphicAttributes, type PolymorphismClassification, type VariantInfo} from './polymorphism.js';
+import {JSON_ELEMENT} from './bcl.js';
+import {generateCsharpEnum} from './enums.js';
+import {
+  classifyPolymorphism,
+  generatePolymorphicAttributes,
+  type PolymorphismClassification,
+  type VariantInfo,
+} from './polymorphism.js';
 import {
   csharpDictionary,
   csharpSchemaName,
   dictionaryType,
-  isNumericSchema,
   isResolvedThroughRef,
   resolveRequiredNullableType,
   type CsharpGenerationContext,
   type InlineObjectType,
   type SchemaOrRef,
 } from './type-map.js';
-import {schemaScope, uniqueMemberNames, type InlineScope} from '../naming.js';
+import {enumCompanionName, schemaScope, schemaTypeName, uniqueNamesWithWarning, type InlineScope} from '../naming.js';
 import {CSHARP_FILE_HEADER} from '../file-headers.js';
-
-type FullCSharpConfig = ResolvedCSharpCodegenConfig;
 
 /** A schema's own `properties`, owned by the schema itself. */
 const ownProperties = (owner: string, schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): MergedProperty[] =>
   mergeAllOf(doc, owner, {properties: schema.properties, required: schema.required});
+
+/** The first `$ref` member of an `allOf`, the base class as NSwag keeps it, and the schema it names (null when none). */
+const allOfBase = (allOf: SchemaOrRef[]): {ref: OpenAPIV3.ReferenceObject; name: string | null} | undefined => {
+  const ref = allOf.find(isRef);
+  return ref && {ref, name: extractRefName(ref.$ref)};
+};
 
 /** What an `allOf` type is made of: the base it derives from, and the properties it declares itself. */
 interface AllOfMembers {
@@ -44,29 +54,42 @@ interface AllOfMembers {
 
 const splitAllOfMembers = (name: string, schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): AllOfMembers => {
   const allOf = schema.allOf ?? [];
-  const baseRef = allOf.find(isRef);
-  const baseName = baseRef ? extractRefName(baseRef.$ref) : null;
-  if (baseRef && !baseName) throw new Error(`Unsupported $ref format in '${name}'.allOf: ${baseRef.$ref}`);
-  const flattened = allOf.filter((member) => member !== baseRef);
-  return {baseName, declared: mergeAllOf(doc, name, {allOf: flattened, properties: schema.properties, required: schema.required})};
+  const base = allOfBase(allOf);
+  if (base && !base.name) throw new Error(`Unsupported $ref format in '${name}'.allOf: ${base.ref.$ref}`);
+  const flattened = allOf.filter((member) => member !== base?.ref);
+  return {
+    baseName: base?.name ?? null,
+    declared: mergeAllOf(doc, name, {allOf: flattened, properties: schema.properties, required: schema.required}),
+  };
 };
 
+/** Every property a base chain declares, by name, for the `allOf` types of one run; each chain is walked once. */
+type InheritedProperties = (baseName: string) => ReadonlyMap<string, MergedProperty>;
+
 /** Every property a base chain declares, by name: the base's own declarations first, then its base's, and so on. */
-const inheritedProperties = (baseName: string, doc: OpenAPIV3.Document): Map<string, MergedProperty> => {
-  const inherited = new Map<string, MergedProperty>();
-  const seen = new Set<string>();
-  let current: string | null = baseName;
-  while (current !== null && !seen.has(current)) {
-    seen.add(current);
-    const schema: SchemaOrRef | undefined = doc.components?.schemas?.[current];
-    if (!schema || isRef(schema)) break;
-    const members: AllOfMembers = schema.allOf
-      ? splitAllOfMembers(current, schema, doc)
-      : {baseName: null, declared: ownProperties(current, schema, doc)};
-    for (const property of members.declared) if (!inherited.has(property.name)) inherited.set(property.name, property);
-    current = members.baseName;
-  }
-  return inherited;
+const memoizeInheritedProperties = (doc: OpenAPIV3.Document): InheritedProperties => {
+  const chains = new Map<string, Map<string, MergedProperty>>();
+  return (baseName) => {
+    const known = chains.get(baseName);
+    if (known) return known;
+    const inherited = new Map<string, MergedProperty>();
+    const seen = new Set<string>();
+    let current: string | null = baseName;
+    while (current !== null && !seen.has(current)) {
+      seen.add(current);
+      const schema: SchemaOrRef | undefined = doc.components?.schemas?.[current];
+      if (!schema || isRef(schema)) break;
+      const members: AllOfMembers = schema.allOf
+        ? splitAllOfMembers(current, schema, doc)
+        : {baseName: null, declared: ownProperties(current, schema, doc)};
+      for (const property of members.declared) {
+        if (!inherited.has(property.name)) inherited.set(property.name, property);
+      }
+      current = members.baseName;
+    }
+    chains.set(baseName, inherited);
+    return inherited;
+  };
 };
 
 /**
@@ -106,7 +129,6 @@ const generatePropertyDeclaration = (
   isRequired: boolean,
   ctx: CsharpGenerationContext,
   scope: InlineScope,
-  config: FullCSharpConfig,
 ): string => {
   const resolved = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchema);
   // Shared with method.ts's parameter resolution so the required/nullable cross-product
@@ -114,7 +136,7 @@ const generatePropertyDeclaration = (
   const {type: fullType} = resolveRequiredNullableType(propSchema, ctx, isRequired, scope, propName);
 
   const requiredModifier = isRequired ? 'required ' : '';
-  const accessor = config.setterStyle === 'set' ? 'get; set;' : 'get; init;';
+  const accessor = ctx.config.setterStyle === 'set' ? 'get; set;' : 'get; init;';
 
   const description = resolved.description;
   const isDeprecated = resolved.deprecated === true;
@@ -144,7 +166,6 @@ const generateProperties = (
   properties: MergedProperty[],
   ctx: CsharpGenerationContext,
   typeName: string,
-  config: FullCSharpConfig,
   {exclude, scope}: PropertyOptions = {},
 ): string[] => {
   const entries = properties.filter((property) => !exclude?.has(property.name));
@@ -153,7 +174,7 @@ const generateProperties = (
     typeName,
   );
   const clash = entries.find((_, i) => csNames[i] === EXTENSION_DATA_NAME);
-  if (clash && config.additionalProperties === 'extensionData') {
+  if (clash && ctx.config.additionalProperties === 'extensionData') {
     throw new Error(
       `Schema '${typeName}' has the property '${clash.name}', which becomes '${EXTENSION_DATA_NAME}', the member ` +
         `additionalProperties: 'extensionData' adds for unknown fields. Rename the property in the spec, or use 'ignore'.`,
@@ -167,7 +188,6 @@ const generateProperties = (
       property.required,
       ctx,
       scope ?? schemaScope(ctx.names, property.owner),
-      config,
     ),
   );
 };
@@ -183,59 +203,61 @@ const resolveMemberNames = (propNames: string[], typeCsName: string): string[] =
     const name = sanitizeIdentifier(wireName);
     return {wireName, name: name === typeCsName ? `${typeCsName}Value` : name};
   });
-  const {names, renamed} = uniqueMemberNames(members, '', new Set([typeCsName]));
-  if (renamed.length > 0) {
-    const listed = renamed.map((member) => `${JSON.stringify(member.wireName)} -> ${member.name}`).join(', ');
-    console.warn(`Warning: properties of '${typeCsName}' become the same C# name, so a numeral suffix was added: ${listed}.`);
-  }
-  return names;
+  return uniqueNamesWithWarning(
+    members,
+    '',
+    new Set([typeCsName]),
+    `properties of '${typeCsName}' become the same C# name`,
+  );
 };
-
-/** The STJ extension-data member added when an object has both fixed properties and additionalProperties. */
-const EXTENSION_DATA_PROPERTY =
-  '    [global::System.Text.Json.Serialization.JsonExtensionData]\n' +
-  `    public ${csharpDictionary('string', 'object?')} AdditionalProperties { get; set; } = new();`;
 
 /** The name of the extension-data member, as NSwag names it. */
 const EXTENSION_DATA_NAME = 'AdditionalProperties';
 
-/** The extension-data member of `additionalProperties: 'extensionData'`, initialised empty. */
-const JSON_ELEMENT_EXTENSION_DATA_PROPERTY =
+/** The `[JsonExtensionData]` member that keeps the JSON fields a type does not declare, of `type` and initialised by `init`. */
+const extensionDataProperty = (type: string, init: string): string =>
   '    [global::System.Text.Json.Serialization.JsonExtensionData]\n' +
-  `    public global::System.Collections.Generic.IDictionary<string, global::System.Text.Json.JsonElement> ${EXTENSION_DATA_NAME} { get; set; } = ` +
-  `new ${csharpDictionary('string', 'global::System.Text.Json.JsonElement')}();`;
+  `    public ${type} ${EXTENSION_DATA_NAME} { get; set; } = ${init};`;
+
+/** The STJ extension-data member added when an object has both fixed properties and additionalProperties. */
+const UNTYPED_EXTENSION_DATA_PROPERTY = extensionDataProperty(csharpDictionary('string', 'object?'), 'new()');
+
+/** The extension-data member of `additionalProperties: 'extensionData'`, initialised empty. */
+const JSON_ELEMENT_EXTENSION_DATA_PROPERTY = extensionDataProperty(
+  `global::System.Collections.Generic.IDictionary<string, ${JSON_ELEMENT}>`,
+  `new ${csharpDictionary('string', JSON_ELEMENT)}()`,
+);
 
 /**
  * The extension-data member of a root type (a type with no generated base) under `additionalProperties:
  * 'extensionData'`, unless its schema forbids additional properties. Only roots get one, since System.Text.Json
  * rejects a second extension-data member in one hierarchy, and a derived type reads its unknown fields into its root's.
  */
-const rootExtensionData = (schema: OpenAPIV3.SchemaObject, config: FullCSharpConfig): string[] =>
-  config.additionalProperties === 'extensionData' && schema.additionalProperties !== false ? [JSON_ELEMENT_EXTENSION_DATA_PROPERTY] : [];
+const rootExtensionData = (schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationContext): string[] =>
+  ctx.config.additionalProperties === 'extensionData' && schema.additionalProperties !== false
+    ? [JSON_ELEMENT_EXTENSION_DATA_PROPERTY]
+    : [];
 
 /**
  * The extension-data member of a plain or inline object, which is always a root. With `'ignore'`, an object that
  * declares both fixed properties and `additionalProperties` still keeps its extra fields, as untyped values, with a
  * warning naming `label`, as it did before the option existed.
  */
-const objectExtensionData = (label: string, schema: OpenAPIV3.SchemaObject, config: FullCSharpConfig): string[] => {
-  if (config.additionalProperties === 'extensionData') return rootExtensionData(schema, config);
+const objectExtensionData = (label: string, schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationContext): string[] => {
+  if (ctx.config.additionalProperties === 'extensionData') return rootExtensionData(schema, ctx);
   if (!hasAdditionalProperties(schema)) return [];
   console.warn(
     `Warning: ${label} has fixed properties and additionalProperties. Extra wire fields are captured via [JsonExtensionData] as untyped values rather than a precisely typed intersection (C# has no intersection types).`,
   );
-  return [EXTENSION_DATA_PROPERTY];
+  return [UNTYPED_EXTENSION_DATA_PROPERTY];
 };
 
 /** `class` or `record`, per `objectStyle`. */
-const typeKeyword = (config: FullCSharpConfig): string => (config.objectStyle === 'record' ? 'record' : 'class');
+const typeKeyword = (ctx: CsharpGenerationContext): string =>
+  ctx.config.objectStyle === 'record' ? 'record' : 'class';
 
 /** `abstract` for a discriminated-union base, plain for an `allOf` base class, `sealed` otherwise. */
-const classModifier = (
-  name: string,
-  allOfBaseNames: Set<string>,
-  polymorphism: PolymorphismClassification,
-): string => {
+const classModifier = (name: string, allOfBaseNames: Set<string>, polymorphism: PolymorphismClassification): string => {
   if (polymorphism.bases.has(name)) return 'abstract';
   if (allOfBaseNames.has(name)) return '';
   return 'sealed';
@@ -268,14 +290,18 @@ const generateGenericTemplateType = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
 ): string => {
   // Anchor names are emitted verbatim (matching $dynamicAnchor exactly, e.g. "T"), not
   // PascalCased like member names — only escaped for a reserved-keyword collision.
-  const anchors = (ctx.templateAnchors.get(name) ?? []).map((anchor) => verbatimIdentifier(anchor, `Generic template '${name}' has the $dynamicAnchor`));
+  const anchors = (ctx.templateAnchors.get(name) ?? []).map((anchor) =>
+    verbatimIdentifier(anchor, `Generic template '${name}' has the $dynamicAnchor`),
+  );
   const typeName = csharpSchemaName(ctx, name);
-  const props = [...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config), ...rootExtensionData(schema, config)];
-  return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(config), typeName, '', props, anchors.join(', '));
+  const props = [
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName),
+    ...rootExtensionData(schema, ctx),
+  ];
+  return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(ctx), typeName, '', props, anchors.join(', '));
 };
 
 /** Abstract polymorphic base: `[JsonPolymorphic]`/`[JsonDerivedType]` + `public abstract class Pet { ... }`. */
@@ -283,7 +309,6 @@ const generatePolymorphicBaseType = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
   polymorphism: PolymorphismClassification,
 ): string => {
   const base = polymorphism.bases.get(name)!;
@@ -293,10 +318,10 @@ const generatePolymorphicBaseType = (
   // variant: [JsonPolymorphic]/[JsonDerivedType] own it entirely.
   const exclude = new Set([base.discriminatorProperty]);
   const props = [
-    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config, {exclude}),
-    ...rootExtensionData(schema, config),
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, {exclude}),
+    ...rootExtensionData(schema, ctx),
   ];
-  return wrapDeclaration(schema.description, attrLines, 'abstract', typeKeyword(config), typeName, '', props);
+  return wrapDeclaration(schema.description, attrLines, 'abstract', typeKeyword(ctx), typeName, '', props);
 };
 
 /** A discriminated variant: `public sealed class Cat : Pet { ... }`, discriminator property excluded. */
@@ -304,7 +329,6 @@ const generateVariantType = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
   variantInfo: VariantInfo,
   allOfBaseNames: Set<string>,
   polymorphism: PolymorphismClassification,
@@ -314,9 +338,9 @@ const generateVariantType = (
     // A $ref to the variant's own base (the canonical OAS idiom, e.g. Cat: allOf:
     // [{$ref: Pet}, {...}]) is redundant, not a conflict — only a $ref to a *different*
     // schema is a genuine C# single-inheritance conflict.
-    const otherBaseRefs = [...new Set(refs.map((r) => extractRefName(r.$ref)).filter((n): n is string => n !== null))].filter(
-      (refName) => refName !== variantInfo.base,
-    );
+    const otherBaseRefs = [
+      ...new Set(refs.map((r) => extractRefName(r.$ref)).filter((n): n is string => n !== null)),
+    ].filter((refName) => refName !== variantInfo.base);
     if (otherBaseRefs.length > 0) {
       throw new Error(
         `Schema '${name}' is a discriminated variant of '${variantInfo.base}' but its 'allOf' also references ` +
@@ -328,11 +352,23 @@ const generateVariantType = (
   // Only inline (non-$ref) allOf fragments merge into the body — the self-ref to the
   // base would duplicate members already provided by `: Pet` inheritance.
   const inlineFragments = (schema.allOf ?? []).filter((member) => !isRef(member));
-  const properties = mergeAllOf(ctx.doc, name, {allOf: inlineFragments, properties: schema.properties, required: schema.required});
+  const properties = mergeAllOf(ctx.doc, name, {
+    allOf: inlineFragments,
+    properties: schema.properties,
+    required: schema.required,
+  });
   const typeName = csharpSchemaName(ctx, name);
-  const props = generateProperties(properties, ctx, typeName, config, {exclude: new Set([variantInfo.discriminatorProperty])});
+  const props = generateProperties(properties, ctx, typeName, {exclude: new Set([variantInfo.discriminatorProperty])});
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
-  return wrapDeclaration(schema.description, [], modifier, typeKeyword(config), typeName, ` : ${csharpSchemaName(ctx, variantInfo.base)}`, props);
+  return wrapDeclaration(
+    schema.description,
+    [],
+    modifier,
+    typeKeyword(ctx),
+    typeName,
+    ` : ${csharpSchemaName(ctx, variantInfo.base)}`,
+    props,
+  );
 };
 
 /**
@@ -343,19 +379,24 @@ const generateAllOfType = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
+  inheritedProperties: InheritedProperties,
   allOfBaseNames: Set<string>,
   polymorphism: PolymorphismClassification,
 ): string => {
   const {baseName, declared} = splitAllOfMembers(name, schema, ctx.doc);
-  const inherited = baseName ? inheritedProperties(baseName, ctx.doc) : new Map<string, MergedProperty>();
-  const ownDeclared = declared.filter((property) => !isDeclaredByBase(name, property, inherited.get(property.name), ctx));
+  const inherited = baseName ? inheritedProperties(baseName) : new Map<string, MergedProperty>();
+  const ownDeclared = declared.filter(
+    (property) => !isDeclaredByBase(name, property, inherited.get(property.name), ctx),
+  );
 
   const typeName = csharpSchemaName(ctx, name);
-  const props = [...generateProperties(ownDeclared, ctx, typeName, config), ...(baseName ? [] : rootExtensionData(schema, config))];
+  const props = [
+    ...generateProperties(ownDeclared, ctx, typeName),
+    ...(baseName ? [] : rootExtensionData(schema, ctx)),
+  ];
   const extendsClause = baseName ? ` : ${csharpSchemaName(ctx, baseName)}` : '';
   const modifier = classModifier(name, allOfBaseNames, polymorphism);
-  return wrapDeclaration(schema.description, [], modifier, typeKeyword(config), typeName, extendsClause, props);
+  return wrapDeclaration(schema.description, [], modifier, typeKeyword(ctx), typeName, extendsClause, props);
 };
 
 /** Plain object: fixed properties and/or additionalProperties (including the pure-dictionary shape). */
@@ -363,7 +404,6 @@ const generateObjectType = (
   name: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
   allOfBaseNames: Set<string>,
   polymorphism: PolymorphismClassification,
 ): string => {
@@ -373,14 +413,22 @@ const generateObjectType = (
   if (isPureDictionary(schema)) {
     // Always `class`, never `record`, regardless of `objectStyle`: C# records may only
     // inherit from `object` or another record (CS8864), and `Dictionary<,>` is neither.
-    return wrapDeclaration(schema.description, [], modifier, 'class', typeName, ` : ${dictionaryType(schema, ctx, name, schemaScope(ctx.names, name))}`, []);
+    return wrapDeclaration(
+      schema.description,
+      [],
+      modifier,
+      'class',
+      typeName,
+      ` : ${dictionaryType(schema, ctx, name, schemaScope(ctx.names, name))}`,
+      [],
+    );
   }
 
   const props = [
-    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName, config),
-    ...objectExtensionData(`'${name}'`, schema, config),
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, typeName),
+    ...objectExtensionData(`'${name}'`, schema, ctx),
   ];
-  return wrapDeclaration(schema.description, [], modifier, typeKeyword(config), typeName, '', props);
+  return wrapDeclaration(schema.description, [], modifier, typeKeyword(ctx), typeName, '', props);
 };
 
 /**
@@ -388,56 +436,39 @@ const generateObjectType = (
  * `registerInlineObjectType`). Always `sealed` — a synthesized type is never a
  * polymorphic base or an allOf base, since nothing in the spec can `$ref` it.
  */
-const generateInlineObjectType = (
-  {name, schema, scope}: InlineObjectType,
-  ctx: CsharpGenerationContext,
-  config: FullCSharpConfig,
-): string => {
+const generateInlineObjectType = ({name, schema, scope}: InlineObjectType, ctx: CsharpGenerationContext): string => {
   const props = [
-    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, name, config, {scope}),
-    ...objectExtensionData(`synthesized inline type '${name}'`, schema, config),
+    ...generateProperties(ownProperties(name, schema, ctx.doc), ctx, name, {scope}),
+    ...objectExtensionData(`synthesized inline type '${name}'`, schema, ctx),
   ];
-  return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(config), name, '', props);
+  return wrapDeclaration(schema.description, [], 'sealed', typeKeyword(ctx), name, '', props);
 };
 
-/**
- * One enum declaration, and for a string enum its converter class. The converter's name is derived from the enum's
- * (`enumConverterName`), so the name table never settled it: a schema or inline type that holds it stops generation
- * here, naming both, rather than failing the consumer's build with a duplicate type (CS0101).
- */
-const generateEnumDeclaration = (enumInfo: InlineEnum, ctx: CsharpGenerationContext): string => {
-  if (!enumInfo.isNumeric) {
-    const converter = enumConverterName(enumInfo.name);
-    const holder = ctx.names.taken.get(converter);
-    if (holder !== undefined) {
-      throw new Error(
-        `String enum '${enumInfo.name}' gets the generated converter class '${converter}', which collides with ${holder}. ` +
-          'Rename the schema with the `schemaName` hook in the config.',
-      );
-    }
-  }
-  return generateCsharpEnum(enumInfo, ctx.config.openEnums);
-};
-
-/** Named top-level enum. */
+/** Named top-level enum, with the converter the name table settled for a string one. */
 const generateNamedEnumType = (name: string, schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationContext): string => {
   const values: (string | number | null)[] = schema.enum!;
   const varNames = readEnumVarNames(schema, name, values.length);
   const isNumeric = isNumericSchema(schema);
-  return generateEnumDeclaration({
-    name: csharpSchemaName(ctx, name),
-    values,
-    isNumeric,
-    varNames,
-    description: schema.description,
-    deprecated: schema.deprecated === true,
-  }, ctx);
+  return generateCsharpEnum(
+    {
+      name: csharpSchemaName(ctx, name),
+      values,
+      isNumeric,
+      converter: isNumeric ? undefined : enumCompanionName(ctx.names, schemaTypeName(ctx.names, name)),
+      varNames,
+      description: schema.description,
+      deprecated: schema.deprecated === true,
+    },
+    ctx.config.openEnums,
+  );
 };
 
 /** What is unsupported about a top-level schema, in the schema's own terms, for the error message. */
 const describeUnsupportedShape = (schema: OpenAPIV3.SchemaObject): string => {
   const types = getNonNullTypes(schema);
-  return types.length > 0 ? `type: ${types.map((t) => `'${t}'`).join(' | ')}` : 'no recognized type, properties or composition';
+  return types.length > 0
+    ? `type: ${types.map((t) => `'${t}'`).join(' | ')}`
+    : 'no recognized type, properties or composition';
 };
 
 /** Pre-scan: names that are the first $ref of some other schema's `allOf`, so its base class — emitted unsealed. */
@@ -445,22 +476,21 @@ const collectAllOfBaseNames = (schemas: Record<string, SchemaOrRef>): Set<string
   const bases = new Set<string>();
   for (const schema of Object.values(schemas)) {
     if (isRef(schema) || !schema.allOf) continue;
-    const baseRef = schema.allOf.find(isRef);
-    const baseName = baseRef ? extractRefName(baseRef.$ref) : null;
+    const baseName = allOfBase(schema.allOf)?.name;
     if (baseName) bases.add(baseName);
   }
   return bases;
 };
 
-
 /**
  * One declaration per `components.schemas` entry C# emits, in spec order. An inline type a schema reaches is queued
  * on `ctx`, and declared after them.
  */
-const generateSchemaDeclarations = (ctx: CsharpGenerationContext, config: FullCSharpConfig): string[] => {
+const generateSchemaDeclarations = (ctx: CsharpGenerationContext): string[] => {
   const schemas = ctx.doc.components?.schemas ?? {};
   const polymorphism = classifyPolymorphism(schemas);
   const allOfBaseNames = collectAllOfBaseNames(schemas);
+  const inheritedProperties = memoizeInheritedProperties(ctx.doc);
 
   const declarations: string[] = [];
   for (const [name, schema] of Object.entries(schemas)) {
@@ -468,20 +498,20 @@ const generateSchemaDeclarations = (ctx: CsharpGenerationContext, config: FullCS
 
     if (ctx.genericTemplates.has(name)) {
       if (isRef(schema)) throw new Error(`Generic template '${name}' cannot be a bare $ref.`);
-      declarations.push(generateGenericTemplateType(name, schema, ctx, config));
+      declarations.push(generateGenericTemplateType(name, schema, ctx));
       continue;
     }
 
     if (polymorphism.bases.has(name)) {
       if (isRef(schema)) throw new Error(`Polymorphic base '${name}' cannot be a bare $ref.`);
-      declarations.push(generatePolymorphicBaseType(name, schema, ctx, config, polymorphism));
+      declarations.push(generatePolymorphicBaseType(name, schema, ctx, polymorphism));
       continue;
     }
 
     const variantInfo = polymorphism.variantOf.get(name);
     if (variantInfo) {
       if (isRef(schema)) throw new Error(`Discriminated variant '${name}' cannot be a bare $ref.`);
-      declarations.push(generateVariantType(name, schema, ctx, config, variantInfo, allOfBaseNames, polymorphism));
+      declarations.push(generateVariantType(name, schema, ctx, variantInfo, allOfBaseNames, polymorphism));
       continue;
     }
 
@@ -497,7 +527,7 @@ const generateSchemaDeclarations = (ctx: CsharpGenerationContext, config: FullCS
     }
 
     if (schema.allOf) {
-      declarations.push(generateAllOfType(name, schema, ctx, config, allOfBaseNames, polymorphism));
+      declarations.push(generateAllOfType(name, schema, ctx, inheritedProperties, allOfBaseNames, polymorphism));
       continue;
     }
 
@@ -510,13 +540,8 @@ const generateSchemaDeclarations = (ctx: CsharpGenerationContext, config: FullCS
       );
     }
 
-    const isObjectShaped =
-      schema.type === 'object' ||
-      (schema.type === undefined &&
-        (schema.properties !== undefined || hasAdditionalProperties(schema)));
-
-    if (isObjectShaped) {
-      declarations.push(generateObjectType(name, schema, ctx, config, allOfBaseNames, polymorphism));
+    if (isObjectShaped(schema)) {
+      declarations.push(generateObjectType(name, schema, ctx, allOfBaseNames, polymorphism));
       continue;
     }
 
@@ -541,10 +566,10 @@ const generateSchemaDeclarations = (ctx: CsharpGenerationContext, config: FullCS
  * Every inline object queued on `ctx`. Re-reads `.length` each iteration (not `for...of`) because emitting one can
  * queue further nested inline objects and enums, so the enums are declared only after this has run.
  */
-const generateInlineObjectDeclarations = (ctx: CsharpGenerationContext, config: FullCSharpConfig): string[] => {
+const generateInlineObjectDeclarations = (ctx: CsharpGenerationContext): string[] => {
   const declarations: string[] = [];
   for (let i = 0; i < ctx.inlineObjects.length; i++) {
-    declarations.push(generateInlineObjectType(ctx.inlineObjects[i]!, ctx, config));
+    declarations.push(generateInlineObjectType(ctx.inlineObjects[i]!, ctx));
   }
   return declarations;
 };
@@ -555,10 +580,9 @@ const generateInlineObjectDeclarations = (ctx: CsharpGenerationContext, config: 
  * client files, so the inline types of operations are queued on `ctx` too and every type of the run lands here.
  */
 export const generateCsharpTypes = (ctx: CsharpGenerationContext): string => {
-  const {config} = ctx;
-  const schemaDeclarations = generateSchemaDeclarations(ctx, config);
-  const objectDeclarations = generateInlineObjectDeclarations(ctx, config);
-  const enumDeclarations = ctx.inlineEnums.map((enumInfo) => generateEnumDeclaration(enumInfo, ctx));
+  const schemaDeclarations = generateSchemaDeclarations(ctx);
+  const objectDeclarations = generateInlineObjectDeclarations(ctx);
+  const enumDeclarations = ctx.inlineEnums.map((enumInfo) => generateCsharpEnum(enumInfo, ctx.config.openEnums));
 
   const sections: [string, string[]][] = [
     ['// Schemas', schemaDeclarations],
@@ -574,7 +598,7 @@ export const generateCsharpTypes = (ctx: CsharpGenerationContext): string => {
     '',
     '#nullable enable',
     '',
-    `namespace ${config.namespace};`,
+    `namespace ${ctx.config.namespace};`,
     '',
     ...(body.length > 0 ? body : ['// The OpenAPI spec declares no type to generate.', '']),
   ].join('\n');

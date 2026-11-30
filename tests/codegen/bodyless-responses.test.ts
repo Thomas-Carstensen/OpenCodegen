@@ -16,15 +16,25 @@ const doc: OpenAPIV3.Document = {
   },
 };
 
-const typescript: OpenCodegenConfig = {source: 's', target: 't', codegen: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'}};
-const csharp: OpenCodegenConfig = {source: 's', target: 't', language: 'csharp', codegen: {namespace: 'Test'}};
+/** Each language's config, acknowledging the given bodyless operations. */
+const configs: [string, (acknowledgedBodylessOperations?: string[]) => OpenCodegenConfig][] = [
+  [
+    'TypeScript',
+    (acknowledgedBodylessOperations) => ({
+      source: 's',
+      target: 't',
+      codegen: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null', acknowledgedBodylessOperations},
+    }),
+  ],
+  ['C#', (acknowledgedBodylessOperations) => ({source: 's', target: 't', language: 'csharp', codegen: {namespace: 'Test', acknowledgedBodylessOperations}})],
+];
 
 describe('a success response that declares no content', () => {
-  for (const [name, config] of [['TypeScript', typescript], ['C#', csharp]] as const) {
+  for (const [name, configWith] of configs) {
     test(`${name}: one warning lists each such operation, and a 204, a HEAD or an operation with a body elsewhere is not listed`, () => {
       const warn = spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        generateCode(structuredClone(doc), config);
+        generateCode(structuredClone(doc), configWith());
 
         expect(warn).toHaveBeenCalledTimes(1);
         const message = String(warn.mock.calls[0]![0]);
@@ -41,18 +51,14 @@ describe('a success response that declares no content', () => {
     test(`${name}: an operation listed in acknowledgedBodylessOperations is not warned about (T15)`, () => {
       const withBodyless = structuredClone(doc);
       withBodyless.paths['/health'] = {get: {tags: ['r'], responses: {'200': {description: 'OK'}}}};
-      const acknowledging = (acknowledged: string[]): OpenCodegenConfig => ({
-        ...config,
-        codegen: {...config.codegen, acknowledgedBodylessOperations: acknowledged},
-      }) as OpenCodegenConfig;
       const warn = spyOn(console, 'warn').mockImplementation(() => {});
       try {
         // One by operationId, the other (which has none) as METHOD /path: nothing is left to warn about.
-        generateCode(structuredClone(withBodyless), acknowledging(['getReport', 'GET /health']));
+        generateCode(structuredClone(withBodyless), configWith(['getReport', 'GET /health']));
         expect(warn).not.toHaveBeenCalled();
 
         // An unlisted one still warns, alone.
-        generateCode(structuredClone(withBodyless), acknowledging(['getReport']));
+        generateCode(structuredClone(withBodyless), configWith(['getReport']));
         expect(warn).toHaveBeenCalledTimes(1);
         const message = String(warn.mock.calls[0]![0]);
         expect(message).toContain('GET /health');

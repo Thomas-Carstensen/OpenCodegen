@@ -41,15 +41,11 @@ export const loadSwagger2Converter: Swagger2ConverterLoader = async () => {
  * Converts a Swagger 2.0 document in memory. Without `swagger2openapi` installed this throws what 0.4.0 said about
  * every Swagger 2.0 document, plus the install command.
  */
-export const convertSwagger2 = async (
-  swagger: object,
-  version: string,
-  load: Swagger2ConverterLoader = loadSwagger2Converter,
-): Promise<object> => {
+export const convertSwagger2 = async (swagger: object, load: Swagger2ConverterLoader = loadSwagger2Converter): Promise<object> => {
   const convert = await load();
   if (!convert) {
     throw new Error(
-      `Invalid OpenAPI document: this is a Swagger ${version} (OpenAPI 2.x) spec, which is not supported without the ` +
+      'Invalid OpenAPI document: this is a Swagger 2.0 (OpenAPI 2.x) spec, which is not supported without the ' +
         `optional swagger2openapi package. OpenCodegen requires OpenAPI 3.0+. Install swagger2openapi ` +
         `(\`${SWAGGER2OPENAPI_INSTALL}\`) to have OpenCodegen convert it, or convert your spec with a tool like ` +
         `swagger2openapi (https://github.com/Mermade/oas-kit).`,

@@ -533,7 +533,7 @@ Then inject `PetsClient`/`StoreClient` directly wherever you need them. Auth, re
 
 #### Interfaces and the aggregate client
 
-With `clientInterfaces: true`, each client implements an interface of its public methods (`PetsClient : BaseClient, IPetsClient`), and one aggregate client exposes every client through its interface (`api.Pets`, `api.Store`), built from one `HttpClient`. The aggregate is named `aggregateClientName`, or else from `info.title` plus the client suffix (`Petstore` gives `PetstoreClient`), and its interface is `I` plus that name. Register either with the standard typed-client call. The generated code registers nothing itself, so it keeps needing no NuGet package:
+With `clientInterfaces: true`, each client implements an interface of its public methods (`PetsClient : BaseClient, IPetsClient`), and one aggregate client exposes every client through its interface (`api.Pets`, `api.Store`), each built from one `HttpClient` the first time it is read. The aggregate is named `aggregateClientName`, or else from `info.title` plus the client suffix (`Petstore` gives `PetstoreClient`), and its interface is `I` plus that name. Register either with the standard typed-client call. The generated code registers nothing itself, so it keeps needing no NuGet package:
 
 ```csharp
 // The whole API behind one interface

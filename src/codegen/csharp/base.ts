@@ -1,5 +1,6 @@
 import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import {CSHARP_FILE_HEADER} from '../file-headers.js';
+import {JSON_OPTIONS} from './bcl.js';
 
 /**
  * Every member the generated `BaseClient` declares. A client method named like one hides it (CS0108, an error under
@@ -98,10 +99,10 @@ const apiExceptionLines = (): string[] => [
   '    }',
   '',
   '    /// <summary>The web defaults the clients read with, so a camelCase body binds to PascalCase properties.</summary>',
-  '    private static readonly global::System.Text.Json.JsonSerializerOptions WebJsonOptions = new(global::System.Text.Json.JsonSerializerDefaults.Web);',
+  `    private static readonly ${JSON_OPTIONS} WebJsonOptions = new(global::System.Text.Json.JsonSerializerDefaults.Web);`,
   '',
   '    /// <summary>Best-effort deserialization of <see cref="ResponseBody"/> as <typeparamref name="T"/>, with web defaults unless <paramref name="options"/> is given.</summary>',
-  '    public T? ReadBodyAs<T>(global::System.Text.Json.JsonSerializerOptions? options = null)',
+  `    public T? ReadBodyAs<T>(${JSON_OPTIONS}? options = null)`,
   '    {',
   '        if (ResponseBody is null) return default;',
   '        return global::System.Text.Json.JsonSerializer.Deserialize<T>(ResponseBody, options ?? WebJsonOptions);',
@@ -182,9 +183,9 @@ const deriveJsonOptionsLines = (config: ResolvedCSharpCodegenConfig): string[] =
   '    /// type: [number, string] under that setting, and the generator collapses them to the plain numeric type.',
   ...(config.omitNullProperties ? ['    /// Null properties are left out of request bodies (the generator\'s omitNullProperties option).'] : []),
   '    /// </summary>',
-  '    private static global::System.Text.Json.JsonSerializerOptions DeriveJsonOptions(global::System.Text.Json.JsonSerializerOptions source)',
+  `    private static ${JSON_OPTIONS} DeriveJsonOptions(${JSON_OPTIONS} source)`,
   '    {',
-  '        var options = new global::System.Text.Json.JsonSerializerOptions(source)',
+  `        var options = new ${JSON_OPTIONS}(source)`,
   '        {',
   '            NumberHandling = source.NumberHandling | global::System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString,',
   ...(config.omitNullProperties
@@ -293,7 +294,7 @@ const partialHookLines = (): string[] => [
   '    /// Called once for each set of serializer options the clients derive (the default, and each instance passed to',
   '    /// a constructor), after the generated settings are applied, so an implementation can add converters or change them.',
   '    /// </summary>',
-  '    static partial void UpdateJsonSerializerSettings(global::System.Text.Json.JsonSerializerOptions settings);',
+  `    static partial void UpdateJsonSerializerSettings(${JSON_OPTIONS} settings);`,
 ];
 
 /** The failure-side helpers: response headers and the two `EnsureSuccessAsync` overloads. */
@@ -431,23 +432,23 @@ const baseClientLines = (config: ResolvedCSharpCodegenConfig): string[] => [
   '/// Shared base class for every generated `{Tag}Client`. Constructed with a consumer-owned',
   '/// <see cref="global::System.Net.Http.HttpClient"/> (typed-client / `IHttpClientFactory` pattern — set',
   '/// <see cref="global::System.Net.Http.HttpClient.BaseAddress"/> on it; this class never sets a base URL itself)',
-  '/// and optional <see cref="global::System.Text.Json.JsonSerializerOptions"/> for request/response (de)serialization.',
+  `/// and optional <see cref="${JSON_OPTIONS}"/> for request/response (de)serialization.`,
   '/// </summary>',
   'public abstract partial class BaseClient',
   '{',
   '    /// <summary>Shared by every client built without options: System.Text.Json caches its type metadata per options instance, and typed clients are transient.</summary>',
-  '    private static readonly global::System.Text.Json.JsonSerializerOptions DefaultJsonOptions = DeriveJsonOptions(new global::System.Text.Json.JsonSerializerOptions(global::System.Text.Json.JsonSerializerDefaults.Web));',
+  `    private static readonly ${JSON_OPTIONS} DefaultJsonOptions = DeriveJsonOptions(new ${JSON_OPTIONS}(global::System.Text.Json.JsonSerializerDefaults.Web));`,
   '',
   '    /// <summary>The options derived from each consumer-supplied instance, built once per source: a transient client would otherwise copy them on every resolution and lose the per-instance metadata cache of System.Text.Json. Weak, so a source that is collected takes its derived copy with it.</summary>',
-  '    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Text.Json.JsonSerializerOptions, global::System.Text.Json.JsonSerializerOptions> DerivedJsonOptions = new();',
+  `    private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<${JSON_OPTIONS}, ${JSON_OPTIONS}> DerivedJsonOptions = new();`,
   '',
   '    /// <summary>The client every request is sent through, as the consumer configured it.</summary>',
   '    protected global::System.Net.Http.HttpClient HttpClient { get; }',
   '',
   '    /// <summary>The options request and response bodies are (de)serialized with.</summary>',
-  '    protected global::System.Text.Json.JsonSerializerOptions JsonOptions { get; }',
+  `    protected ${JSON_OPTIONS} JsonOptions { get; }`,
   '',
-  '    protected BaseClient(global::System.Net.Http.HttpClient httpClient, global::System.Text.Json.JsonSerializerOptions? options = null)',
+  `    protected BaseClient(global::System.Net.Http.HttpClient httpClient, ${JSON_OPTIONS}? options = null)`,
   '    {',
   '        HttpClient = httpClient;',
   '        JsonOptions = options is null ? DefaultJsonOptions : DerivedJsonOptions.GetValue(options, DeriveJsonOptions);',

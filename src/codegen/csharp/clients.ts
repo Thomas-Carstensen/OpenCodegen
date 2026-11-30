@@ -3,12 +3,10 @@ import {assertUniqueMethodNames, groupOperationsByTag, type RawOperation} from '
 import {clientNames, methodNamesForTag, type ClientInterfaceNames} from '../naming.js';
 import {CSHARP_FILE_HEADER} from '../file-headers.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
+import {HTTP_CLIENT, JSON_OPTIONS} from './bcl.js';
 import {formatXmlDoc} from './identifiers.js';
 import {buildCsharpMethod, renderCsharpMethod, renderInterfaceMember, resolveCsharpMethodName, type CsharpMethod} from './method.js';
 import type {CsharpGenerationContext} from './type-map.js';
-
-const HTTP_CLIENT = 'global::System.Net.Http.HttpClient';
-const JSON_OPTIONS = 'global::System.Text.Json.JsonSerializerOptions';
 
 /** Every client file opens the same way: the generated header, nullable context and the namespace. */
 const fileStart = (ctx: CsharpGenerationContext): string[] => [...CSHARP_FILE_HEADER, '', '#nullable enable', '', `namespace ${ctx.config.namespace};`, ''];
@@ -60,23 +58,31 @@ const generateClientFile = (tag: string, tagOperations: RawOperation[], ctx: Csh
   ].join('\n');
 };
 
-/** One client the aggregate exposes: the property, named by the tag's identifier, and the client behind it. */
+/** One client the aggregate exposes: the property, named by the tag's identifier, its field, and the client behind it. */
 interface AggregateMember {
   property: string;
+  field: string;
   className: string;
   interfaceName: string;
 }
 
+/** The aggregate's fields holding its constructor arguments, which every tag client is built from. */
+const AGGREGATE_ARGUMENT_FIELDS = ['_httpClient', '_options'];
+
+/** The field a tag client is kept in once built: the property's name, camelCased, after `_` (`Pets` -> `_pets`). */
+const aggregateFieldName = (property: string): string => `_${property.charAt(0).toLowerCase()}${property.slice(1)}`;
+
 /**
- * The aggregate client's file: its interface, and the class that builds every tag client from one `HttpClient` and
- * exposes each through its interface. It registers nothing, so the output keeps needing no NuGet package; the
- * consumer registers it with `services.AddHttpClient<IAggregate, Aggregate>(...)`.
+ * The aggregate client's file: its interface, and the class that exposes every tag client through its interface,
+ * each built from the one `HttpClient` the first time it is read, so a consumer pays only for the clients it uses.
+ * It registers nothing, so the output keeps needing no NuGet package; the consumer registers it with
+ * `services.AddHttpClient<IAggregate, Aggregate>(...)`.
  */
 const generateAggregateFile = (names: ClientInterfaceNames, tags: string[], ctx: CsharpGenerationContext): string => {
   const {aggregateClassName, aggregateInterfaceName} = names;
   const members: AggregateMember[] = tags.map((tag) => {
     const {identifier, className} = clientNames(ctx.names, tag);
-    return {property: identifier, className, interfaceName: names.interfaces.get(tag)!};
+    return {property: identifier, field: aggregateFieldName(identifier), className, interfaceName: names.interfaces.get(tag)!};
   });
   // A member named like its type is CS0542. A tag's identifier can only be the aggregate's name when that ends in the
   // tag's own suffix, so the remedy is renaming the aggregate.
@@ -85,6 +91,13 @@ const generateAggregateFile = (names: ClientInterfaceNames, tags: string[], ctx:
     throw new Error(
       `The aggregate client '${aggregateClassName}' would expose the client '${clash.className}' as a property named like ` +
         'itself, which C# rejects. Set `aggregateClientName` in the config.',
+    );
+  }
+  const fieldClash = members.find((member) => AGGREGATE_ARGUMENT_FIELDS.includes(member.field));
+  if (fieldClash) {
+    throw new Error(
+      `The aggregate client '${aggregateClassName}' would keep the client '${fieldClash.className}' in the field ` +
+        `'${fieldClash.field}', which holds a constructor argument. Rename the tag with the \`tagName\` hook in the config.`,
     );
   }
 
@@ -100,12 +113,22 @@ const generateAggregateFile = (names: ClientInterfaceNames, tags: string[], ctx:
     `/// <summary>Every client of the API, built from one <see cref="global::System.Net.Http.HttpClient"/>.</summary>`,
     `public sealed partial class ${aggregateClassName} : ${aggregateInterfaceName}`,
     '{',
+    `    private readonly ${HTTP_CLIENT} _httpClient;`,
+    `    private readonly ${JSON_OPTIONS}? _options;`,
+    ...members.map((member) => `    private ${member.className}? ${member.field};`),
+    '',
     `    public ${aggregateClassName}(${HTTP_CLIENT} httpClient, ${JSON_OPTIONS}? options = null)`,
     '    {',
-    ...members.map((member) => `        ${member.property} = new ${member.className}(httpClient, options);`),
+    '        _httpClient = httpClient;',
+    '        _options = options;',
     '    }',
     '',
-    members.map((member) => `    /// <inheritdoc/>\n    public ${member.interfaceName} ${member.property} { get; }`).join('\n\n'),
+    members
+      .map(
+        (member) =>
+          `    /// <inheritdoc/>\n    public ${member.interfaceName} ${member.property} => ${member.field} ??= new ${member.className}(_httpClient, _options);`,
+      )
+      .join('\n\n'),
     '}',
     '',
   ].join('\n');

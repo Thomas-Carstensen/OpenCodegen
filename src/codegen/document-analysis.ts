@@ -1,4 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
+import {memoizeMergeAllOf, type MergedPropertiesOf} from '../parser/resolver.js';
 import {resolveDictionaryKeys, type DictionaryKeyEnum} from './dictionary-keys.js';
 import {classifyGenerics, type GenericsClassification} from './generics.js';
 import {buildNameTable, type NameTable, type NamingOptions} from './naming.js';
@@ -10,6 +11,8 @@ export interface DocumentAnalysis {
   dictionaryKeys: Map<string, DictionaryKeyEnum>;
   generics: GenericsClassification;
   operations: RawOperation[];
+  /** Every component schema's properties through its `allOf`, merged once per schema for every reader in the run. */
+  mergedProperties: MergedPropertiesOf;
   /** Every schema, client and operation name, settled once so both generators read the same names. */
   names: NameTable;
 }
@@ -23,5 +26,7 @@ export const analyseDocument = (doc: OpenAPIV3.Document, naming: NamingOptions):
   const dictionaryKeys = resolveDictionaryKeys(doc);
   const generics = classifyGenerics(doc);
   const operations = walkOperations(doc);
-  return {dictionaryKeys, generics, operations, names: buildNameTable(doc, operations, generics, naming)};
+  const mergedProperties = memoizeMergeAllOf(doc);
+  const names = buildNameTable(doc, {dictionaryKeys, generics, operations, mergedProperties}, naming);
+  return {dictionaryKeys, generics, operations, mergedProperties, names};
 };

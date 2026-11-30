@@ -2,8 +2,7 @@ import {formatCsharpStringLiteral} from './identifiers.js';
 import {isArraySchema} from '../../parser/resolver.js';
 import {getQueryArrayEncoding, type RawParameter} from '../operations.js';
 import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
-
-const INVARIANT_CULTURE = 'global::System.Globalization.CultureInfo.InvariantCulture';
+import {INVARIANT_CULTURE} from './bcl.js';
 
 /** `global::System.Uri.EscapeDataString(value)`. */
 const escapeData = (value: string): string => `global::System.Uri.EscapeDataString(${value})`;

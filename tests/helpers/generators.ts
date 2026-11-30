@@ -15,14 +15,20 @@ import {
 } from '../../src/codegen/typescript/clients.js';
 import {
   createGenerationContext,
-  generateTypes as generateTypesWithAnalysis,
+  declareSchemas,
+  renderTypesFile,
   type GenerationContext,
 } from '../../src/codegen/typescript/types.js';
 import {analyzeDateLayouts} from '../../src/codegen/typescript/dates.js';
 import {generateCsharpCode as generateCsharpCodeWithAnalysis} from '../../src/codegen/csharp/index.js';
 import {generateCsharpClients as generateCsharpClientsWithAnalysis} from '../../src/codegen/csharp/clients.js';
+import {buildCsharpMethod, renderCsharpMethod} from '../../src/codegen/csharp/method.js';
 import {generateCsharpTypes as generateCsharpTypesWithAnalysis} from '../../src/codegen/csharp/types.js';
-import {createCsharpContext as createCsharpContextWithAnalysis} from '../../src/codegen/csharp/type-map.js';
+import {
+  createCsharpContext as createCsharpContextWithAnalysis,
+  type CsharpGenerationContext,
+} from '../../src/codegen/csharp/type-map.js';
+import type {RawOperation} from '../../src/codegen/operations.js';
 
 /**
  * The inner generators take a config with its defaults applied and the document analysis `generateCode` ran once.
@@ -31,13 +37,17 @@ import {createCsharpContext as createCsharpContextWithAnalysis} from '../../src/
  */
 
 const analyseTs = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): DocumentAnalysis =>
-  analyseDocument(doc, typeScriptNamingOptions(config));
+  analyseDocument(doc, typeScriptNamingOptions({language: 'typescript', codegen: applyCodegenDefaults(config), naming: config}));
 
 const analyseCsharp = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): DocumentAnalysis =>
-  analyseDocument(doc, csharpNamingOptions(config));
+  analyseDocument(doc, csharpNamingOptions({language: 'csharp', codegen: applyCSharpCodegenDefaults(config), naming: config}));
 
-export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): string =>
-  generateTypesWithAnalysis(doc, applyCodegenDefaults(config), analyseTs(doc, config));
+/** The `types.ts` of the component schemas alone, with no operation resolved. */
+export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): string => {
+  const analysis = analyseTs(doc, config);
+  const ctx = createGenerationContext(doc, applyCodegenDefaults(config), analysis);
+  return renderTypesFile(ctx, declareSchemas(ctx, analysis));
+};
 
 export const collectErrorTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): Set<string> => {
   const analysis = analyseTs(doc, config);
@@ -48,7 +58,7 @@ export const generateClients = (doc: OpenAPIV3.Document, config: Partial<Codegen
   const fullConfig = applyCodegenDefaults(config);
   const analysis = analyseTs(doc, config);
   // With dateType 'string' nothing is analysed, as in `generateCode`.
-  const dates = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics);
+  const dates = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics, analysis.mergedProperties);
   return generateClientsWithAnalysis(createGenerationContext(doc, fullConfig, analysis), analysis, dates);
 };
 
@@ -90,3 +100,7 @@ export const generateCsharpBase = (config: CSharpCodegenConfig): string => gener
 
 export const createCsharpContext = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig = {namespace: 'Test.Api'}) =>
   createCsharpContextWithAnalysis(doc, analyseCsharp(doc, config), applyCSharpCodegenDefaults(config));
+
+/** One C# client method, rendered as a member of its client class, named by its full base name. */
+export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext): string =>
+  renderCsharpMethod(buildCsharpMethod(raw, ctx));

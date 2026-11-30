@@ -1,19 +1,11 @@
 import {describe, expect, test} from 'bun:test';
-import type {OpenAPIV3} from 'openapi-types';
 import {generateCsharpBase, generateCsharpCode, generateCsharpTypes} from '../../helpers/generators.js';
 import {generateCsharpEnum} from '../../../src/codegen/csharp/enums.js';
 import type {CSharpCodegenConfig} from '../../../src/config/schema.js';
+import {openApiDoc} from '../../helpers/documents.js';
 
 // The enum and type options of the C# target, and the enum behaviour they sit on. The runtime side (that an open enum
 // reads Unknown, that extension data round-trips, that nulls are left out) is proven by the C# smoke project.
-
-const createDoc = (schemas: Record<string, unknown>, paths: Record<string, unknown> = {}): OpenAPIV3.Document =>
-  ({
-    openapi: '3.1.0',
-    info: {title: 'Test', version: '1.0.0'},
-    paths,
-    components: {schemas},
-  }) as unknown as OpenAPIV3.Document;
 
 const config: CSharpCodegenConfig = {namespace: 'Test.Api'};
 
@@ -28,7 +20,7 @@ const declarationOf = (typesCs: string, name: string): string => {
 
 describe('[EnumMember] (C5)', () => {
   test('every member of a string enum carries its wire value, escaped', () => {
-    const decl = generateCsharpEnum({name: 'Supply', values: ['District_Heating', 'a"b'], isNumeric: false}, false);
+    const decl = generateCsharpEnum({name: 'Supply', values: ['District_Heating', 'a"b'], isNumeric: false, converter: 'SupplyJsonConverter'}, false);
     expect(decl).toContain('[global::System.Runtime.Serialization.EnumMember(Value = "District_Heating")]\n    DistrictHeating,');
     expect(decl).toContain('[global::System.Runtime.Serialization.EnumMember(Value = "a\\"b")]');
   });
@@ -40,13 +32,13 @@ describe('[EnumMember] (C5)', () => {
 
 describe('string enum converters', () => {
   test('a non-string token is a JsonException (C8)', () => {
-    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false}, false);
+    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false, converter: 'SupplyJsonConverter'}, false);
     expect(decl).toContain('if (reader.TokenType != global::System.Text.Json.JsonTokenType.String)');
     expect(decl).toContain('throw new global::System.Text.Json.JsonException($"Expected a string for Supply, got {reader.TokenType}.");');
   });
 
   test('a value matches case-insensitively only when no other value matches it that way (S9)', () => {
-    const decl = generateCsharpEnum({name: 'Grade', values: ['d', 'D', 'Gas'], isNumeric: false}, false);
+    const decl = generateCsharpEnum({name: 'Grade', values: ['d', 'D', 'Gas'], isNumeric: false, converter: 'GradeJsonConverter'}, false);
     expect(decl).toContain('_ when string.Equals(value, "Gas", global::System.StringComparison.OrdinalIgnoreCase) => Grade.Gas,');
     expect(decl).not.toContain('string.Equals(value, "d"');
     expect(decl).not.toContain('string.Equals(value, "D"');
@@ -55,13 +47,13 @@ describe('string enum converters', () => {
   });
 
   test('a closed enum throws for an unlisted value', () => {
-    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false}, false);
+    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false, converter: 'SupplyJsonConverter'}, false);
     expect(decl).toContain('_ => throw new global::System.Text.Json.JsonException($"Unknown Supply value: \\"{value}\\"."),');
     expect(decl).not.toContain('Unknown,');
   });
 
   test('openEnums adds an Unknown member that unlisted values read as, with no wire value of its own', () => {
-    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false}, true);
+    const decl = generateCsharpEnum({name: 'Supply', values: ['Gas'], isNumeric: false, converter: 'SupplyJsonConverter'}, true);
     expect(decl).toContain('    Unknown,\n}');
     expect(decl).toContain('_ => Supply.Unknown,');
     expect(decl).toContain('Supply.Unknown => throw new global::System.Text.Json.JsonException(');
@@ -69,7 +61,7 @@ describe('string enum converters', () => {
   });
 
   test('openEnums names the member UnknownValue when a declared value already takes Unknown', () => {
-    const decl = generateCsharpEnum({name: 'State', values: ['Unknown', 'Known'], isNumeric: false}, true);
+    const decl = generateCsharpEnum({name: 'State', values: ['Unknown', 'Known'], isNumeric: false, converter: 'StateJsonConverter'}, true);
     expect(decl).toContain('"Unknown" => State.Unknown,');
     expect(decl).toContain('_ => State.UnknownValue,');
   });
@@ -80,7 +72,7 @@ describe('string enum converters', () => {
 });
 
 describe('number and date-time types (C9, C10)', () => {
-  const doc = createDoc({
+  const doc = openApiDoc({
     Reading: {
       type: 'object',
       properties: {
@@ -116,7 +108,7 @@ describe('TimeSpan (C16)', () => {
 
   test("ASP.NET's exact TimeSpan pattern maps to TimeSpan; a similar pattern stays a string", () => {
     const types = generateCsharpTypes(
-      createDoc({
+      openApiDoc({
         Slot: {
           type: 'object',
           properties: {
@@ -132,7 +124,7 @@ describe('TimeSpan (C16)', () => {
   });
 
   test('a TimeSpan parameter goes on the wire in the invariant constant format', () => {
-    const doc = createDoc({}, {
+    const doc = openApiDoc({}, {
       '/slots': {
         get: {
           operationId: 'listSlots',
@@ -146,7 +138,7 @@ describe('TimeSpan (C16)', () => {
 });
 
 describe('extension data (C11)', () => {
-  const doc = createDoc({
+  const doc = openApiDoc({
     Root: {type: 'object', properties: {id: {type: 'string'}}},
     Derived: {allOf: [{$ref: '#/components/schemas/Root'}, {type: 'object', properties: {name: {type: 'string'}}}]},
     Closed: {type: 'object', properties: {id: {type: 'string'}}, additionalProperties: false},
@@ -167,7 +159,7 @@ describe('extension data (C11)', () => {
   });
 
   test('a schema with its own AdditionalProperties property stops generation, naming it', () => {
-    const clash = createDoc({Bag: {type: 'object', properties: {additionalProperties: {type: 'string'}}}});
+    const clash = openApiDoc({Bag: {type: 'object', properties: {additionalProperties: {type: 'string'}}}});
     expect(() => generateCsharpTypes(clash, {...config, additionalProperties: 'extensionData'})).toThrow(
       "Schema 'Bag' has the property 'additionalProperties', which becomes 'AdditionalProperties'",
     );

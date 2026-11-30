@@ -1,4 +1,3 @@
-import type {OpenAPIV3} from 'openapi-types';
 import {getQueryArrayEncoding, isOpaqueObjectParameter, type RawParameter} from '../../operations.js';
 import type {InlineScope} from '../../naming.js';
 import {formatPropertyName, type GenerationContext} from '../types.js';

@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Naming hooks** `operationName`, `schemaName` and `tagName`, in both languages, rename what a third-party spec names without editing it.
 - **`acknowledgedBodylessOperations`** silences the bodyless-response warning for the listed operations, by operationId or `METHOD /path`.
 - **`openEnums`**, in both languages: TypeScript widens enum types with `| (string & {})`, C# gives string enums an `Unknown` member for unlisted values.
-- **C# client interfaces and an aggregate client** (`clientInterfaces`, `aggregateClientName`): each client implements `I{Tag}Client`, and one aggregate client exposes every client through its interface. Register it with `services.AddHttpClient<IXClient, XClient>(...)`.
+- **C# client interfaces and an aggregate client** (`clientInterfaces`, `aggregateClientName`): each client implements `I{Tag}Client`, and one aggregate client exposes every client through its interface, building each the first time it is read. Register it with `services.AddHttpClient<IXClient, XClient>(...)`.
 - **C# partial hooks on `BaseClient`** with NSwag's System.Text.Json signatures: `PrepareRequest`, `ProcessResponse` and the static `UpdateJsonSerializerSettings`.
 - **C# options for NSwag parity:** `numberType` (`'double'` or `'decimal'`), `dateTimeType` (`'DateTimeOffset'` or `'DateTime'`), `additionalProperties: 'extensionData'` and `omitNullProperties`.
 - **`[EnumMember(Value = ...)]`** on every C# string-enum member, and string enums read a differently cased value when exactly one member matches.
@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **C# `format: decimal` and `float` map to `decimal` and `float`**, where they were `double`.
 - **C# `x-enum-varnames` entries are used as written**, as TypeScript already did: `off_mode` stays `off_mode`, where 0.4.0 made it `OffMode`. Every entry must be a valid identifier, or generation stops naming it.
 - **C# member names keep non-ASCII letters** (`æble` gives `Æble`), and some enum member names change in both languages: `"200_ok"` gives `_200Ok`, `""` gives `Empty`.
+- **TypeScript method and argument names follow the identifier rule of C#**, keeping non-ASCII letters: `hent_ørred` gives `hentØrred`, was `hentRred`, and a leading separator no longer capitalises the first word (`_leading_separator` gives `leadingSeparator`).
+- **An inline type that would take a generated enum companion's name** (C# `<Enum>JsonConverter`, TypeScript `<Enum>Key`) gets a numeral suffix, where it stopped generation. A schema or tag holding one still stops generation, naming both.
 - **TypeScript nested inline enums are named under their inline object**: `Pet.owner.status` gives `PetOwnerStatus`, was `PetStatus`.
 - **A TypeScript request body the spec does not mark `required` is optional** (`body?`).
 - **A declared upload content type wins over `Blob.type`** in TypeScript. The `Blob`'s type is used only for a wildcard declaration. This reverses 0.4.0.

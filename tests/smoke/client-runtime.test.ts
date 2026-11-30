@@ -448,7 +448,6 @@ describe('a binary request body', () => {
   });
 });
 
-
 describe('a JSON request body with a declared content type', () => {
   const sendPatch = async (requestOptions?: {headers: Record<string, string>}) => {
     const client = new (await generateClient({}))({baseUrl: 'https://api.test'});

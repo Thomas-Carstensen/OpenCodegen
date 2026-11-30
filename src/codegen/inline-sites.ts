@@ -1,177 +1,276 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {
+  escapePointerSegment,
   extractRefName,
   getNonNullTypes,
   getNullableWrapperBranch,
-  hasAdditionalProperties,
   hasFixedProperties,
+  isNumericSchema,
+  isObjectShaped,
   isRef,
-  mergeAllOf,
   withType,
+  type MergedPropertiesOf,
+  type Schema31,
 } from '../parser/resolver.js';
 import {pickContentType} from './content-types.js';
 import {tryParseInstantiation, type GenericsClassification} from './generics.js';
-import {findSuccessContent, type RawOperation} from './operations.js';
+import {findSuccessResponse, operationKey, type HttpMethod, type RawOperation} from './operations.js';
 
 type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 
 /**
+ * The part of an operation an inline type is named under: the operation itself (its `Body` and `Response`), its
+ * parameters of one location (which keeps a query parameter named `body` apart from the body), or its form fields.
+ */
+export type OperationRole = {kind: 'operation'} | {kind: 'parameters'; in: string} | {kind: 'multipart'};
+
+/**
+ * What an inline type is named under: a `components.schemas` entry, a role of an operation, or the inline object at
+ * `parent`'s `property`, whose own inline types are named under it.
+ */
+export type SiteScope =
+  | {kind: 'schema'; key: string}
+  | {kind: 'operation'; method: HttpMethod; path: string; role: OperationRole}
+  | {kind: 'inline'; parent: SiteScope; property: string};
+
+/**
  * A place in the document where a generator synthesises a named type from an inline schema: an inline enum, or an
  * inline object with properties, under a property (or an operation's parameter, body, response or form field), and
- * at an operation's parameter, body, response or form field also a union or an intersection.
- * Found once, before any generator runs, so every synthesised name can be settled in location order.
+ * where the language names them (TypeScript), at an operation's parameter, body, response or form field also a union
+ * or an intersection. Found once, before any generator runs, so every synthesised name can be settled in location
+ * order.
  */
-export interface InlineSite {
-  /** The site's location: its scope's path, then the property. Unique per site, and sorted to order the sites. */
-  path: string[];
-  /** The path of the scope the site is named from: a schema, an operation role, or the inline object enclosing it. */
-  scopePath: string[];
+export type InlineSite = {
+  /** What the site is named under. */
+  scope: SiteScope;
   /** The property (or `Body`/`Response`) the name is formed from, after the scope's name. */
   property: string;
-  kind: 'enum' | 'object' | 'union';
-  /** For an enum, what decides that two enums are the same one: the ordered values and the `x-enum-varnames`. */
-  signature?: string;
-}
+} & (
+  | {
+      kind: 'enum';
+      /** What decides that two enums are the same one: the ordered values and the `x-enum-varnames`. */
+      signature: string;
+      numeric: boolean;
+    }
+  | {kind: 'object' | 'union'}
+);
 
-/**
- * The path of a `components.schemas` entry, the scope of its properties. Every scope path starts with
- * `components` or `paths`, so the schemas' sites sort before the operations'.
- */
-export const schemaScopePath = (key: string): string[] => ['components', key];
-
-/**
- * The path of an operation's scope: the operation's own (`Body`, `Response`), or a role under it, which keeps a
- * query parameter named `body` apart from the body (`parameters/query`, `multipart`).
- */
-export const operationScopePath = (op: Pick<RawOperation, 'method' | 'path'>, ...role: string[]): string[] => [
-  'paths',
-  op.path,
-  op.method,
-  ...role,
-];
-
-/** One string per path, so a parent's key is a prefix of its children's (`~` and `/` escaped as in a JSON Pointer). */
-export const sitePathKey = (path: readonly string[]): string =>
-  path.map((segment) => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
-
-/** Orders paths segment by segment, a parent before its children. Code-unit order, so no locale decides it. */
-export const compareSitePaths = (a: readonly string[], b: readonly string[]): number => {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+/** The location of a scope as path segments: `components/<key>`, then `paths/<path>/<method>` and the role's. */
+const scopeSegments = (scope: SiteScope): string[] => {
+  switch (scope.kind) {
+    case 'schema':
+      return ['components', scope.key];
+    case 'inline':
+      return [...scopeSegments(scope.parent), scope.property];
+    case 'operation': {
+      const role =
+        scope.role.kind === 'parameters'
+          ? ['parameters', scope.role.in]
+          : scope.role.kind === 'multipart'
+            ? ['multipart']
+            : [];
+      return ['paths', scope.path, scope.method, ...role];
+    }
   }
-  return a.length - b.length;
 };
 
 /**
- * Every inline site in the document, keyed by `sitePathKey`. The walk follows the shapes the generators synthesise
+ * The key of the site at `scope.property`, for the maps sites and names are kept in: one string per location, a
+ * parent's a prefix of its children's, each segment escaped as in a JSON Pointer.
+ */
+export const siteKey = (scope: SiteScope, property: string): string =>
+  [...scopeSegments(scope), property].map(escapePointerSegment).join('/');
+
+/**
+ * Orders sites segment by segment, a parent before its children, every schema's before any operation's
+ * (`components` sorts before `paths`). Code-unit order, so no locale decides it.
+ */
+export const compareSites = (a: InlineSite, b: InlineSite): number => {
+  const [x, y] = [
+    [...scopeSegments(a.scope), a.property],
+    [...scopeSegments(b.scope), b.property],
+  ];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1;
+  }
+  return x.length - y.length;
+};
+
+/** How the site at `scope.property` reads in a message: `Pet.status`, `GET /reports query parameter 'measureType'`. */
+export const describeSite = (scope: SiteScope, property: string): string => {
+  switch (scope.kind) {
+    case 'schema':
+      return `${scope.key}.${property}`;
+    case 'inline':
+      return `${describeSite(scope.parent, scope.property)}.${property}`;
+    case 'operation': {
+      const operation = operationKey(scope);
+      switch (scope.role.kind) {
+        case 'parameters':
+          return `${operation} ${scope.role.in} parameter '${property}'`;
+        case 'multipart':
+          return `${operation} form field '${property}'`;
+        case 'operation':
+          return `${operation} ${property === 'Body' ? 'request body' : 'response'}`;
+      }
+    }
+  }
+};
+
+/**
+ * What an inline (non-`$ref`) schema is, as far as naming its inline types goes, in the order every reader checks it:
+ * an ASP.NET nullable wrapper (its one branch), a generic (`$dynamicRef` or an inline instantiation), an OAS 3.1 type
+ * array (its non-null types), an enum, a union or intersection (only when the caller names those), an array, an
+ * inline object with properties, or something that holds no inline type (`const`, a primitive, a dictionary).
+ */
+export type InlineSchemaShape =
+  | {kind: 'wrapper'; branch: SchemaOrRef}
+  | {kind: 'generic'}
+  | {kind: 'typeArray'; types: string[]}
+  | {kind: 'enum'}
+  | {kind: 'composition'}
+  | {kind: 'array'; tuple?: SchemaOrRef[]; items?: SchemaOrRef}
+  | {kind: 'object'}
+  | {kind: 'other'};
+
+/**
+ * The one classification of an inline schema's shape that the inline-site walk and TypeScript's operation types both
+ * switch on, so the sites found and the names asked for cannot drift. `compositions` says whether the caller names a
+ * union or intersection here; when it does not, such a schema is classified by what else it is.
+ */
+export const classifyInlineSchema = (
+  schema: OpenAPIV3.SchemaObject,
+  generics: Pick<GenericsClassification, 'genericTemplates' | 'templateAnchors'>,
+  compositions: boolean,
+): InlineSchemaShape => {
+  const branch = getNullableWrapperBranch(schema);
+  if (branch) return {kind: 'wrapper', branch};
+  const s: Schema31 = schema;
+  if (
+    s.$dynamicRef !== undefined ||
+    tryParseInstantiation(schema, generics.genericTemplates, generics.templateAnchors)
+  ) {
+    return {kind: 'generic'};
+  }
+  if (Array.isArray(s.type)) return {kind: 'typeArray', types: getNonNullTypes(schema)};
+  if (s.const !== undefined) return {kind: 'other'};
+  if (Array.isArray(schema.enum)) return {kind: 'enum'};
+  if (compositions && isComposition(schema)) return {kind: 'composition'};
+  if (schema.type === 'array') return {kind: 'array', tuple: s.prefixItems, items: s.items || undefined};
+  if (isInlineObject(schema)) return {kind: 'object'};
+  return {kind: 'other'};
+};
+
+/**
+ * Every inline site in the document, keyed by `siteKey`. The walk follows the shapes the generators synthesise
  * through (arrays, 3.1 type arrays, nullable wrappers, a `$ref` to a named nullable wrapper, inline objects'
- * properties) and stops where neither names a type (references, unions, dictionary values, generic bindings).
+ * properties) and stops where neither names a type (references, dictionary values, generic bindings), and at a
+ * union unless `nameCompositionsAtOperations` (TypeScript) names one at an operation.
  * It may find a site one language never asks for, which only takes a name, never changes another one's shape.
  */
 export const collectInlineSites = (
   doc: OpenAPIV3.Document,
   operations: RawOperation[],
   generics: GenericsClassification,
+  mergedProperties: MergedPropertiesOf,
+  nameCompositionsAtOperations: boolean,
 ): Map<string, InlineSite> => {
   const sites = new Map<string, InlineSite>();
 
-  const addSite = (scopePath: string[], property: string, kind: InlineSite['kind'], signature?: string): string[] => {
-    const path = [...scopePath, property];
-    const key = sitePathKey(path);
-    // A site reached twice (a property merged into several schemas, a tuple's items) is one site.
-    if (!sites.has(key)) sites.set(key, {path, scopePath, property, kind, signature});
-    return path;
+  /** Records the site, once: a site reached twice (a property merged into several schemas, a tuple's items) is one site. */
+  const addSite = (site: InlineSite): SiteScope => {
+    const key = siteKey(site.scope, site.property);
+    if (!sites.has(key)) sites.set(key, site);
+    return {kind: 'inline', parent: site.scope, property: site.property};
+  };
+
+  const visitProperties = (properties: Record<string, SchemaOrRef> | undefined, scope: SiteScope): void => {
+    for (const [name, propertySchema] of Object.entries(properties ?? {})) visit(propertySchema, scope, name);
+  };
+
+  /** The properties of an `allOf`'s inline members, which a named type declares in its own body. */
+  const visitMemberProperties = (allOf: SchemaOrRef[] | undefined, scope: SiteScope): void => {
+    for (const member of allOf ?? []) {
+      if (!isRef(member)) visitProperties(member.properties, scope);
+    }
   };
 
   /**
    * `operationRoot` marks an operation's parameter, body, response or form field itself (and the items of an array
    * one is), where TypeScript also names a union or an intersection, since a client file can only import a name.
    */
-  const visit = (schema: SchemaOrRef, scopePath: string[], property: string | undefined, operationRoot = false): void => {
+  function visit(schema: SchemaOrRef, scope: SiteScope, property: string | undefined, operationRoot = false): void {
     if (isRef(schema)) {
       // A `$ref` to a named nullable wrapper is its one branch, named here; any other reference names its own type.
       // A reference that does not resolve is left for the generator to report in its own words.
       const target = lookUp(doc, schema);
       const branch = target ? getNullableWrapperBranch(target) : null;
-      if (branch) visit(branch, scopePath, property, operationRoot);
-      return;
-    }
-    const branch = getNullableWrapperBranch(schema);
-    if (branch) {
-      visit(branch, scopePath, property, operationRoot);
-      return;
-    }
-    const s = schema;
-    if ((s as {$dynamicRef?: unknown}).$dynamicRef !== undefined) return;
-    if (tryParseInstantiation(s, generics.genericTemplates, generics.templateAnchors)) return;
-
-    if (Array.isArray((s as {type?: unknown}).type)) {
-      for (const type of getNonNullTypes(s)) visit(withType(s, type), scopePath, property, operationRoot);
-      return;
-    }
-    if ((s as {const?: unknown}).const !== undefined) return;
-
-    if (Array.isArray(s.enum)) {
-      if (property !== undefined) addSite(scopePath, property, 'enum', enumSignature(s));
+      if (branch) visit(branch, scope, property, operationRoot);
       return;
     }
 
-    if (operationRoot && property !== undefined && isComposition(s)) {
-      const path = addSite(scopePath, property, s.allOf ? 'object' : 'union');
-      // An intersection's inline members that only add properties are declared in its body, named under it.
-      for (const member of s.allOf ?? []) {
-        if (isRef(member)) continue;
-        for (const [name, propertySchema] of Object.entries(member.properties ?? {})) visit(propertySchema, path, name);
+    const namesComposition = nameCompositionsAtOperations && operationRoot && property !== undefined;
+    const shape = classifyInlineSchema(schema, generics, namesComposition);
+    switch (shape.kind) {
+      case 'wrapper':
+        visit(shape.branch, scope, property, operationRoot);
+        return;
+      case 'typeArray':
+        for (const type of shape.types) visit(withType(schema, type), scope, property, operationRoot);
+        return;
+      case 'enum':
+        if (property !== undefined) addSite({scope, property, kind: 'enum', ...enumIdentity(schema)});
+        return;
+      case 'composition':
+        // An intersection's inline members that only add properties are declared in its body, named under it.
+        visitMemberProperties(
+          schema.allOf,
+          addSite({scope, property: property!, kind: schema.allOf ? 'object' : 'union'}),
+        );
+        return;
+      case 'array':
+        for (const item of shape.tuple ?? []) visit(item, scope, property);
+        if (shape.items) visit(shape.items, scope, property, operationRoot);
+        return;
+      case 'object': {
+        // Without a property (a top-level alias), the object is not named and its properties are named from the scope.
+        const inner = property === undefined ? scope : addSite({scope, property, kind: 'object'});
+        visitProperties(schema.properties, inner);
+        // A named operation object is declared like a component, so its inline `allOf` members' properties are its own.
+        if (operationRoot) visitMemberProperties(schema.allOf, inner);
+        return;
       }
-      return;
+      case 'generic':
+      case 'other':
+        return;
     }
-
-    if (s.type === 'array') {
-      const tuple = (s as {prefixItems?: SchemaOrRef[]}).prefixItems ?? [];
-      for (const item of tuple) visit(item, scopePath, property);
-      const items = (s as {items?: SchemaOrRef | false}).items;
-      if (items) visit(items, scopePath, property, operationRoot);
-      return;
-    }
-
-    if (!isInlineObject(s)) return;
-    // Without a property (a top-level alias), the object is not named and its properties are named from the scope.
-    const innerScope = property === undefined ? scopePath : addSite(scopePath, property, 'object');
-    for (const [name, propertySchema] of Object.entries(s.properties ?? {})) visit(propertySchema, innerScope, name);
-    if (!operationRoot) return;
-    // A named operation object is declared like a component, so its inline `allOf` members' properties are its own.
-    for (const member of s.allOf ?? []) {
-      if (isRef(member)) continue;
-      for (const [name, propertySchema] of Object.entries(member.properties ?? {})) visit(propertySchema, innerScope, name);
-    }
-  };
+  }
 
   for (const [key, schema] of Object.entries(doc.components?.schemas ?? {})) {
     if (generics.concreteInstantiations.has(key) || isRef(schema)) continue;
     // Each property under the schema that declares it, so a flattened `allOf` member names its inline types once.
-    for (const property of mergeAllOf(doc, key, schema)) visit(property.schema, schemaScopePath(property.owner), property.name);
-    visit(schema, schemaScopePath(key), undefined);
+    for (const property of mergedProperties(key))
+      visit(property.schema, {kind: 'schema', key: property.owner}, property.name);
+    visit(schema, {kind: 'schema', key}, undefined);
   }
 
   for (const op of operations) {
+    const at = (role: OperationRole): SiteScope => ({kind: 'operation', method: op.method, path: op.path, role});
     for (const param of op.parameters) {
-      if (param.schema) visit(param.schema, operationScopePath(op, 'parameters', param.in), param.name, true);
+      if (param.schema) visit(param.schema, at({kind: 'parameters', in: param.in}), param.name, true);
     }
-    visitRequestBody(doc, op, visit);
-    const response = pickContentType(findSuccessContent(doc, op.responses));
+    visitRequestBody(doc, op, at, visit);
+    const response = pickContentType(findSuccessResponse(doc, op.responses)?.content);
     const responseSchema = response?.family === 'json' ? response.mediaType.schema : undefined;
-    if (responseSchema) visit(responseSchema, operationScopePath(op), 'Response', true);
+    if (responseSchema) visit(responseSchema, at({kind: 'operation'}), 'Response', true);
   }
 
   return sites;
 };
 
 /** An inline object with declared properties, with or without `type: object`: what a generator names. */
-export const isInlineObject = (schema: OpenAPIV3.SchemaObject): boolean => {
-  const isObject =
-    schema.type === 'object' || (schema.type === undefined && (schema.properties !== undefined || hasAdditionalProperties(schema)));
-  return isObject && hasFixedProperties(schema);
-};
+export const isInlineObject = (schema: OpenAPIV3.SchemaObject): boolean =>
+  isObjectShaped(schema) && hasFixedProperties(schema);
 
 /**
  * A union (`oneOf`/`anyOf`) or an intersection (`allOf`) with no properties of its own, which TypeScript names at an
@@ -184,14 +283,18 @@ export const isComposition = (schema: OpenAPIV3.SchemaObject): boolean => {
   return members !== undefined && !(members.length === 1 && isRef(members[0]));
 };
 
-/** The ordered values and `x-enum-varnames` of an enum, with whether it is numeric, as one comparable string. */
-const enumSignature = (schema: OpenAPIV3.SchemaObject): string => {
-  const numeric = getNonNullTypes(schema).some((type) => type === 'integer' || type === 'number');
-  const varNames: unknown = (schema as {'x-enum-varnames'?: unknown})['x-enum-varnames'];
-  return JSON.stringify([numeric, schema.enum, varNames ?? null]);
+/** Whether an enum is numeric, and its ordered values and `x-enum-varnames` with that, as one comparable string. */
+const enumIdentity = (schema: OpenAPIV3.SchemaObject): {signature: string; numeric: boolean} => {
+  const numeric = isNumericSchema(schema);
+  const s: Schema31 = schema;
+  return {signature: JSON.stringify([numeric, schema.enum, s['x-enum-varnames'] ?? null]), numeric};
 };
 
-/** A schema, or the `components.schemas` entry a reference names. Undefined for a reference that does not resolve. */
+/**
+ * A schema, or the `components.schemas` entry a reference names. Undefined for a reference that does not resolve.
+ * Not `resolveIfRef`, which throws for such a reference: this walk runs before any generator, and a broken `$ref` is
+ * the generator's to report, naming where it is used.
+ */
 const lookUp = (doc: OpenAPIV3.Document, schema: SchemaOrRef): OpenAPIV3.SchemaObject | undefined => {
   if (!isRef(schema)) return schema;
   const target = doc.components?.schemas?.[extractRefName(schema.$ref) ?? ''];
@@ -202,20 +305,22 @@ const lookUp = (doc: OpenAPIV3.Document, schema: SchemaOrRef): OpenAPIV3.SchemaO
 const visitRequestBody = (
   doc: OpenAPIV3.Document,
   op: RawOperation,
-  visit: (schema: SchemaOrRef, scopePath: string[], property: string | undefined, operationRoot: boolean) => void,
+  at: (role: OperationRole) => SiteScope,
+  visit: (schema: SchemaOrRef, scope: SiteScope, property: string | undefined, operationRoot: boolean) => void,
 ): void => {
   const body = pickContentType(op.requestBody?.content);
   const schema = body?.mediaType.schema;
   if (!schema) return;
   if (body.family === 'json') {
-    visit(schema, operationScopePath(op), 'Body', true);
+    visit(schema, at({kind: 'operation'}), 'Body', true);
     return;
   }
   if (body.family !== 'multipart') return;
   for (const [name, rawField] of Object.entries(lookUp(doc, schema)?.properties ?? {})) {
     const field = lookUp(doc, rawField);
     // An array field's items are named from the field, as the generators read them from the resolved field.
-    const named = field && getNonNullTypes(field).includes('array') && 'items' in field && field.items ? field.items : rawField;
-    visit(named, operationScopePath(op, 'multipart'), name, true);
+    const named =
+      field && getNonNullTypes(field).includes('array') && 'items' in field && field.items ? field.items : rawField;
+    visit(named, at({kind: 'multipart'}), name, true);
   }
 };

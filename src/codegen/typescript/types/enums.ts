@@ -1,7 +1,7 @@
 import type {CodegenConfig} from '../../../config/schema.js';
 import {assertEnumVarNamesAreIdentifiers} from '../../schema-extensions.js';
-import {uniqueMemberNames} from '../../naming.js';
-import {enumValueToKey, formatEnumValue, isPlainIdentifier, toPascalCase} from './identifiers.js';
+import {uniqueNamesWithWarning} from '../../naming.js';
+import {enumValueToKey, formatEnumValue, isPlainIdentifier} from './identifiers.js';
 
 /**
  * Collected inline enum that needs to be generated.
@@ -30,15 +30,12 @@ const nonNullValues = (values: (string | number | null)[]): IndexedValue[] =>
  */
 const keysFor = (name: string, indexed: IndexedValue[], varNames?: string[]): string[] => {
   if (varNames) return indexed.map(({i}) => varNames[i]!);
-  const {names, renamed} = uniqueMemberNames(
+  return uniqueNamesWithWarning(
     indexed.map(({v}) => ({wireName: String(v), name: enumValueToKey(v)})),
     '_',
+    new Set(),
+    `values of enum '${name}' become the same key`,
   );
-  if (renamed.length > 0) {
-    const listed = renamed.map((member) => `${JSON.stringify(member.wireName)} -> ${member.name}`).join(', ');
-    console.warn(`Warning: values of enum '${name}' become the same key, so a numeral suffix was added: ${listed}.`);
-  }
-  return names;
 };
 
 /**
@@ -118,5 +115,3 @@ export const generateEnum = (
       return generateTsEnum(name, values, varNames);
   }
 };
-
-export {toPascalCase};

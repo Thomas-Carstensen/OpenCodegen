@@ -1,18 +1,10 @@
-import {enumMemberIdentifier} from '../../naming.js';
+import {enumMemberIdentifier, verbatimIdentifierOf} from '../../naming.js';
 
 /**
  * Convert snake_case or kebab-case to camelCase.
  */
 export const toCamelCase = (str: string): string => {
   return str.replace(/[-_]([a-z])/g, (_, char) => char.toUpperCase());
-};
-
-/**
- * Convert string to PascalCase.
- */
-export const toPascalCase = (str: string): string => {
-  const camel = toCamelCase(str);
-  return camel.charAt(0).toUpperCase() + camel.slice(1);
 };
 
 /** Whether a string is a valid JavaScript/TypeScript identifier. */
@@ -34,20 +26,8 @@ export const JS_RESERVED_WORDS: ReadonlySet<string> = new Set([
 /** Whether a name can be emitted as written where TypeScript expects an identifier: identifier-shaped and not reserved. */
 export const isPlainIdentifier = (name: string): boolean => isValidIdentifier(name) && !JS_RESERVED_WORDS.has(name);
 
-/**
- * A spec name emitted as a TypeScript identifier as it is: a generic type parameter from `$dynamicAnchor`, which
- * must match its `$dynamicRef`s exactly and so is not a name the name table owns. Spec text is untrusted, so a name
- * that is not identifier-shaped throws naming `origin` rather than being written into the code.
- */
-export const verbatimIdentifier = (name: string, origin: string): string => {
-  if (!isValidIdentifier(name)) {
-    throw new Error(
-      `${origin} ${JSON.stringify(name)} is not a valid TypeScript identifier, so OpenCodegen cannot emit it. ` +
-        `Rename it in the OpenAPI spec.`,
-    );
-  }
-  return name;
-};
+/** A spec name emitted as a TypeScript identifier as it is (see `verbatimIdentifierOf`). */
+export const verbatimIdentifier = verbatimIdentifierOf('TypeScript', isValidIdentifier);
 
 /**
  * A string literal, always quoted: the only path for a spec string into a TypeScript string (enum and `const`
@@ -95,12 +75,12 @@ export const formatJsDoc = (description: string | undefined, indent: string = ''
 export const dictionaryKeyTypeName = (enumTypeName: string): string => `${enumTypeName}Key`;
 
 /**
- * The type of a dictionary keyed by an enum's member names. `Partial` because a dictionary may
- * hold any subset of the members. A named key type rather than `keyof typeof X` inline, since the
- * client files' import collection only sees plain type names.
+ * The type of a dictionary keyed by an enum's member names, from the enum's key type (`NameTable.companions`).
+ * `Partial` because a dictionary may hold any subset of the members. A named key type rather than `keyof typeof X`
+ * inline, since the client files' import collection only sees plain type names.
  */
-export const enumKeyedRecordType = (enumTypeName: string, valueType: string): string =>
-  `Partial<Record<${dictionaryKeyTypeName(enumTypeName)}, ${valueType}>>`;
+export const enumKeyedRecordType = (keyTypeName: string, valueType: string): string =>
+  `Partial<Record<${keyTypeName}, ${valueType}>>`;
 
 /**
  * An enum value's key in a const object or TS enum, by the member rule both languages share (`enumMemberIdentifier`):

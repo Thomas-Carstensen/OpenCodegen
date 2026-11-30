@@ -2,12 +2,11 @@ import type {OpenAPIV3} from 'openapi-types';
 import {toCamelCase, isValidIdentifier, type GenerationContext} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
-import {methodNamesForTag, operationBaseName, operationScope, type NameTable} from '../../naming.js';
+import {methodNamesForTag, operationBaseName, operationScope, toCamelIdentifier, type NameTable} from '../../naming.js';
 import {
-  findSuccessContent,
-  lastPathSegment,
-  successResponseDescription,
-  templateFallbackName,
+  findSuccessResponse,
+  operationKey,
+  operationNameSource,
   type HttpMethod,
   type RawOperation,
   type RawParameter,
@@ -15,7 +14,7 @@ import {
 import {acceptedContentTypes, declaredRequestContentType, resolveContentType} from '../../content-types.js';
 import {resolveParameterType} from './params.js';
 import {getMultipartBodyType} from './multipart.js';
-import {findSuccessResponse, getRequestBodyType, getResponseType} from './type-resolution.js';
+import {getRequestBodyType, getResponseType, resolveSuccessBody} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
@@ -32,8 +31,6 @@ export interface ParsedOperation {
   /** Each parameter's type, resolved once, since resolving names the parameter's inline types. */
   paramTypes: Map<RawParameter, string>;
   requestBody?: OpenAPIV3.RequestBodyObject;
-  /** Whether the spec marks the request body `required`; otherwise the caller may leave it out. */
-  bodyRequired: boolean;
   responseType: string;
   /** The `Accept` value from the declared success response (see `acceptedContentTypes`); absent without content. */
   accept?: string;
@@ -59,50 +56,25 @@ export interface ParsedOperation {
   dates?: OperationDates;
 }
 
-/** Converts a string (hyphens, dots, etc.) to a valid JS identifier, e.g. "X-Tenant-Id" → "xTenantId". */
-export const toSafeVarName = (name: string): string => {
-  const parts = name.split(/[^a-zA-Z0-9]+/);
-  return parts
-    .map((part, i) => {
-      if (!part) return '';
-      return i === 0 ? part.charAt(0).toLowerCase() + part.slice(1) : part.charAt(0).toUpperCase() + part.slice(1);
-    })
-    .join('');
-};
-
 /**
- * Derives a method name from a path when operationId is missing — the last non-template segment, camelCased.
- * C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so that segment is the action name.
- * Null when no usable segment exists (e.g. "/" or template-only paths).
+ * A path segment as a method name, kept close to the path: camelCased when it holds `-` or `_`, else with its first
+ * letter lower-cased. C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so the
+ * last segment is the action name.
  */
-const lastPathSegmentToMethodName = (path: string): string | null => {
-  const last = lastPathSegment(path);
-  if (last === null) return null;
-  if (/[-_]/.test(last)) {
-    return toCamelCase(last);
-  }
-  return last.charAt(0).toLowerCase() + last.slice(1);
-};
+const pathSegmentToMethodName = (segment: string): string =>
+  /[-_]/.test(segment) ? toCamelCase(segment) : segment.charAt(0).toLowerCase() + segment.slice(1);
 
 /**
  * The camelCased method name for an operation, given its base name (see `operationBaseName`: the `operationName`
  * hook's, else the operationId, stripped of its client's `{Tag}_` prefix; `undefined` when there is neither). A base
- * name is always camelCased, so `GetFaculties` and `get-faculties` both give `getFaculties`. Without one the name
- * falls back to the last path segment, which is passed through when it is already a valid identifier and sanitized
- * otherwise.
+ * name always goes through the shared identifier rule, so `GetFaculties` and `get-faculties` both give `getFaculties`.
+ * Without one the name falls back to the last path segment (else the method and path), which is passed through when
+ * it is already a valid identifier and made one otherwise.
  */
 export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, baseName: string | undefined): string => {
-  const rawName = baseName ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-  const safe = baseName === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
-  // `toSafeVarName` keeps a leading digit (`2024Summary`), which no JS method name may start with.
-  const name = /^[0-9]/.test(safe) ? `_${safe}` : safe;
-  if (!name) {
-    throw new Error(
-      `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
-        `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
-    );
-  }
-  return name;
+  const rawName = operationNameSource(raw, baseName, pathSegmentToMethodName);
+  if (baseName === undefined && isValidIdentifier(rawName)) return rawName;
+  return toCamelIdentifier(rawName, `the operation '${operationKey(raw)}', named`);
 };
 
 /** One client's operations as that client names them: each method name drops the `{Tag}_` prefix (see `methodNamesForTag`). */
@@ -137,7 +109,7 @@ export const parseOperations = (
     const paramTypes = new Map(
       raw.parameters.map((param) => [
         param,
-        resolveParameterType(param, ctx, operationId, operationScope(analysis.names, raw, 'parameters', param.in)),
+        resolveParameterType(param, ctx, operationId, operationScope(analysis.names, raw, {kind: 'parameters', in: param.in})),
       ]),
     );
 
@@ -145,15 +117,16 @@ export const parseOperations = (
     const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
     const multipartBodyType =
       body?.family === 'multipart'
-        ? getMultipartBodyType(body.mediaType, operationId, ctx, operationScope(analysis.names, raw, 'multipart'))
+        ? getMultipartBodyType(body.mediaType, operationId, ctx, operationScope(analysis.names, raw, {kind: 'multipart'}))
         : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
     const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, ctx, scope);
 
-    const success = findSuccessResponse(raw.responses, doc, operationId);
+    const success = resolveSuccessBody(raw.responses, doc, operationId);
     const responseType = getResponseType(success, ctx, scope);
+    const successResponse = findSuccessResponse(doc, raw.responses);
 
     return {
       method: raw.method,
@@ -164,12 +137,11 @@ export const parseOperations = (
       parameters: raw.parameters,
       paramTypes,
       requestBody: raw.requestBody,
-      bodyRequired: raw.requestBody?.required === true,
       responseType,
-      accept: acceptedContentTypes(findSuccessContent(doc, raw.responses)),
+      accept: acceptedContentTypes(successResponse?.content),
       summary: raw.summary,
       description: raw.description,
-      returnsDescription: successResponseDescription(doc, raw.responses),
+      returnsDescription: successResponse?.description,
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,

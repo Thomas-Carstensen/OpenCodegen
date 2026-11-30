@@ -2,8 +2,8 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {createCsharpContext, generateCsharpBase, generateCsharpClients, generateCsharpCode} from '../../helpers/generators.js';
-import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
+import {createCsharpContext, generateCsharpBase, generateCsharpClients, generateCsharpCode, generateCsharpMethod} from '../../helpers/generators.js';
+import {resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
 import {resolveContentType} from '../../../src/codegen/content-types.js';
 import type {RawParameter} from '../../../src/codegen/operations.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
@@ -1441,12 +1441,12 @@ describe('error content types and 3.1 nullable multipart fields', () => {
 });
 
 describe('the request a method sends', () => {
-  const methodOf = (operation: Record<string, unknown>, path = '/files/{id}'): string => {
+  const methodOf = (operation: Partial<OpenAPIV3.OperationObject>, path = '/files/{id}'): string => {
     const doc = createDoc({[path]: {post: {operationId: 'send', responses: {'204': {description: 'OK'}}, ...operation}}});
     return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
   };
-  const idParam = {name: 'id', in: 'path', required: true, schema: {type: 'string'}};
-  const binaryBody = {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}};
+  const idParam = {name: 'id', in: 'path', required: true, schema: {type: 'string'}} satisfies OpenAPIV3.ParameterObject;
+  const binaryBody = {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}} satisfies OpenAPIV3.RequestBodyObject;
 
   test('Accept lists the JSON types when JSON is declared beside XML (S5), and is not sent with no response content', () => {
     const json = methodOf({

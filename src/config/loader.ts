@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {errorMessage} from '../errors.js';
 import {findIllegalNamespaceSegment} from './csharp-namespace.js';
 import {
   CSHARP_BOOLEAN_OPTIONS,
@@ -36,9 +37,9 @@ export const validateConfig = (config: object, configPath: string): OpenCodegenC
   const codegen = checkCodegenObject(fields.codegen, where);
   const csharp = fields.language === 'csharp';
   checkChoices(codegen, csharp, where);
-  checkBooleans(codegen, csharp, where);
-  checkStringLists(codegen, where);
-  checkHooks(codegen, where);
+  checkOptionType(codegen, csharp ? CSHARP_BOOLEAN_OPTIONS : TS_BOOLEAN_OPTIONS, isBoolean, BOOLEAN, where);
+  checkOptionType(codegen, STRING_LIST_OPTIONS, isStringList, STRING_LIST, where);
+  checkOptionType(codegen, NAMING_HOOKS, isFunction, HOOK, where);
   if (csharp) checkCsharpOptions(codegen, where);
   else checkTypeScriptOptions(codegen, where);
 
@@ -80,35 +81,35 @@ const checkChoices = (codegen: UncheckedCodegen, csharp: boolean, where: string)
   }
 };
 
-const checkBooleans = (codegen: UncheckedCodegen, csharp: boolean, where: string): void => {
-  const booleanOptions: readonly string[] = csharp ? CSHARP_BOOLEAN_OPTIONS : TS_BOOLEAN_OPTIONS;
-  const notABoolean = booleanOptions.find((option) => codegen[option] !== undefined && typeof codegen[option] !== 'boolean');
-  if (notABoolean) {
-    throw new Error(
-      `${where}: \`codegen.${notABoolean}\` must be true or false, got ${JSON.stringify(codegen[notABoolean])}. ` +
-        'Use a boolean, or omit it for the default.',
-    );
-  }
+/** What an option must hold, worded for the error: what it must be, and what to do instead. */
+interface ExpectedType {
+  mustBe: string;
+  remedy: string;
+}
+
+const BOOLEAN: ExpectedType = {mustBe: 'true or false', remedy: 'Use a boolean, or omit it for the default.'};
+const STRING_LIST: ExpectedType = {mustBe: 'an array of strings', remedy: 'Use an array of strings, or omit it for the default.'};
+const HOOK: ExpectedType = {
+  mustBe: 'a function that returns a name or undefined',
+  remedy: 'Use a function, or omit it for the default naming.',
 };
 
+const isBoolean = (value: unknown): boolean => typeof value === 'boolean';
 const isStringList = (value: unknown): boolean => Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+const isFunction = (value: unknown): boolean => typeof value === 'function';
 
-const checkStringLists = (codegen: UncheckedCodegen, where: string): void => {
-  const notAList = STRING_LIST_OPTIONS.find((option) => codegen[option] !== undefined && !isStringList(codegen[option]));
-  if (notAList) {
+/** Throws for the first of `options` that is set to a value `holdsType` refuses. An absent option is fine. */
+const checkOptionType = (
+  codegen: UncheckedCodegen,
+  options: readonly string[],
+  holdsType: (value: unknown) => boolean,
+  expected: ExpectedType,
+  where: string,
+): void => {
+  const wrong = options.find((option) => codegen[option] !== undefined && !holdsType(codegen[option]));
+  if (wrong) {
     throw new Error(
-      `${where}: \`codegen.${notAList}\` must be an array of strings, got ${JSON.stringify(codegen[notAList])}. ` +
-        'Use an array of strings, or omit it for the default.',
-    );
-  }
-};
-
-const checkHooks = (codegen: UncheckedCodegen, where: string): void => {
-  const notAFunction = NAMING_HOOKS.find((hook) => codegen[hook] !== undefined && typeof codegen[hook] !== 'function');
-  if (notAFunction) {
-    throw new Error(
-      `${where}: \`codegen.${notAFunction}\` must be a function that returns a name or undefined, ` +
-        `got ${JSON.stringify(codegen[notAFunction])}. Use a function, or omit it for the default naming.`,
+      `${where}: \`codegen.${wrong}\` must be ${expected.mustBe}, got ${JSON.stringify(codegen[wrong])}. ${expected.remedy}`,
     );
   }
 };
@@ -158,8 +159,7 @@ export const loadConfig = async (configPath: string): Promise<OpenCodegenConfig>
   try {
     configModule = await import(configUrl);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Could not load config file: ${message}`);
+    throw new Error(`Could not load config file: ${errorMessage(err)}`);
   }
 
   const config = configModule.default as object | undefined;

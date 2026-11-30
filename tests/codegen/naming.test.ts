@@ -108,6 +108,22 @@ describe('component name collision', () => {
     const doc = createDoc({'/a': {get: {tags: ['Pets'], operationId: 'a', responses: ok}}}, {PetsClient: {type: 'object'}});
     expect(() => generateCsharpCode(doc, csharp)).toThrow("Schema 'PetsClient' and tag 'Pets' both become the type name 'PetsClient'");
   });
+
+  test("a schema taking a string enum's C# converter name stops C# only, naming both", () => {
+    const doc = createDoc({}, {Status: {type: 'string', enum: ['a']}, StatusJsonConverter: {type: 'object'}});
+    expect(() => generateCsharpCode(doc, csharp)).toThrow(
+      "Enum 'Status' gets the generated converter class 'StatusJsonConverter', which collides with the components.schemas entry 'StatusJsonConverter'",
+    );
+    expect(generateTypes(doc, {})).toContain('export interface StatusJsonConverter {}');
+  });
+
+  test("an inline type that would take a converter's name takes a suffix instead", () => {
+    const inline = {type: 'object', properties: {a: {type: 'string'}}} as const;
+    const doc = createDoc({}, {Status: {type: 'string', enum: ['a']}, StatusJson: {type: 'object', properties: {converter: inline}}});
+    const types = generateCsharpCode(doc, csharp).get('Types.cs')!;
+    expect(types).toContain('public sealed class StatusJsonConverter : ');
+    expect(types).toContain('public sealed partial class StatusJsonConverter2');
+  });
 });
 
 describe('naming hooks', () => {

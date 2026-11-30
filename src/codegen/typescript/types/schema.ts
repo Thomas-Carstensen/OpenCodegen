@@ -1,9 +1,25 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
-import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, resolveIfRef, getNonNullTypes, extractRefName, getNullableWrapperBranch, schemaRef, unwrapNullable, withType} from '../../../parser/resolver.js';
+import {
+  hasAdditionalProperties,
+  hasFixedProperties,
+  isObjectShaped,
+  isPureDictionary,
+  isRef,
+  isUntypedAdditionalProperties,
+  resolveIfRef,
+  getNonNullTypes,
+  extractRefName,
+  getNullableWrapperBranch,
+  schemaRef,
+  unwrapNullable,
+  withType,
+  type MergedPropertiesOf,
+  type Schema31,
+} from '../../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../../generics.js';
 import type {ResolvedCodegenConfig} from '../../../config/schema.js';
-import {inlineObjectScope, inlineTypeName, schemaTypeName, type InlineScope, type NameTable} from '../../naming.js';
+import {enumCompanionName, inlineObjectScope, inlineTypeName, schemaTypeName, type InlineScope, type NameTable} from '../../naming.js';
 import {
   toCamelCase,
   formatPropertyName,
@@ -15,6 +31,7 @@ import {
 } from './identifiers.js';
 import type {InlineEnum} from './enums.js';
 import type {DiscriminatorLiteral} from './discriminator.js';
+import type {DeclarationKind} from './index.js';
 
 /** OAS 3.1 fields not present on OpenAPIV3.SchemaObject, reached via local casts. */
 interface DynamicSchema {
@@ -39,8 +56,12 @@ export interface GenerationContext {
   templateAnchors: Map<string, string[]>;
   /** The run's settled names: every schema's type name, and every type name a synthesised one must not take. */
   names: NameTable;
+  /** Every component schema's properties through its `allOf`, merged once per run. */
+  mergedProperties: MergedPropertiesOf;
   /** The declarations of inline operation schemas named so far (`PostContactPersonsBody`), by type name, for `types.ts`. */
   operationTypes: Map<string, string>;
+  /** How each component schema is declared, classified once per name. */
+  declarationKinds: Map<string, DeclarationKind>;
 }
 
 /** Resolves a generic instantiation (named via concreteInstantiations or inline) to a TypeScript type string like "Template<X, Y>". */
@@ -192,7 +213,7 @@ export const schemaToTypeString = (
       }
 
       // No `type: 'object'`, but properties and/or additionalProperties — an object, as when the type is declared.
-      if (schemaObj.properties !== undefined || hasAdditionalProperties(schemaObj)) {
+      if (isObjectShaped(schemaObj)) {
         return handleObjectType(schemaObj, ctx, scope, propertyName);
       }
 
@@ -244,7 +265,7 @@ export const dictionaryTypeString = (
   const keyEnum = readDictionaryKeyEnum(schema, location);
   if (!keyEnum) return `Record<string, ${valueType}>`;
   const enumTypeName = schemaToTypeString({$ref: schemaRef(keyEnum)}, ctx);
-  return enumKeyedRecordType(enumTypeName, valueType);
+  return enumKeyedRecordType(enumCompanionName(ctx.names, enumTypeName), valueType);
 };
 
 /** Handles object type schemas, including additionalProperties. */
@@ -265,14 +286,10 @@ export const handleObjectType = (
     const innerScope = scope && propertyName !== undefined ? inlineObjectScope(ctx.names, scope, propertyName) : scope;
     const props = generatePropertiesInline(schema, ctx, innerScope);
 
+    if (isUntypedAdditionalProperties(schema)) return `{ ${props}; [key: string]: unknown }`;
     if (hasAdditionalProperties(schema)) {
-      const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
-      if (valueType === 'unknown') {
-        return `{ ${props}; [key: string]: unknown }`;
-      } else {
-        console.warn(`Warning: Mixed properties with typed additionalProperties may have type conflicts`);
-        return `{ ${props} } & Record<string, ${valueType}>`;
-      }
+      console.warn(`Warning: Mixed properties with typed additionalProperties may have type conflicts`);
+      return `{ ${props} } & Record<string, ${getAdditionalPropertiesType(schema.additionalProperties, ctx)}>`;
     }
 
     return `{ ${props} }`;
@@ -332,11 +349,9 @@ export const generateProperty = (opts: PropertyOptions): string => {
   const description = resolved.description;
   const isDeprecated = resolved.deprecated === true;
   // Prefer examples[0] (OAS 3.1 array) over example (OAS 3.0 scalar).
-  const resolvedAny = resolved as unknown as {example?: unknown; examples?: unknown[]};
+  const declared: Schema31 = resolved;
   const exampleValue =
-    Array.isArray(resolvedAny.examples) && resolvedAny.examples.length > 0
-      ? resolvedAny.examples[0]
-      : resolvedAny.example;
+    Array.isArray(declared.examples) && declared.examples.length > 0 ? declared.examples[0] : declared.example;
   const hasExample = exampleValue !== undefined;
 
   // Spec text goes through `jsDocText`, so a `*/` in it cannot end the comment.

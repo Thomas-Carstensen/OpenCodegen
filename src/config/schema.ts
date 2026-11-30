@@ -410,8 +410,19 @@ export type ResolvedCodegenConfig = Required<Omit<CodegenConfig, keyof NamingHoo
  */
 export type ResolvedCSharpCodegenConfig = Required<Omit<CSharpCodegenConfig, keyof NamingHooks | 'aggregateClientName'>>;
 
+/** The options both languages share, with every default applied. */
+type ResolvedSharedOptions = Required<Omit<SharedCodegenOptions, keyof NamingHooks>>;
+
+/** Single source of truth for the defaults of the options both languages share. */
+const applySharedDefaults = (config: SharedCodegenOptions): ResolvedSharedOptions => ({
+  openEnums: config.openEnums ?? false,
+  acknowledgedBodylessOperations: config.acknowledgedBodylessOperations ?? [],
+  cleanTarget: config.cleanTarget ?? true,
+});
+
 /** Single source of truth for `CodegenConfig` defaults. */
 export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCodegenConfig => ({
+  ...applySharedDefaults(config),
   dateType: config.dateType ?? 'string',
   enumType: config.enumType ?? 'constObject',
   propertyNameStyle: config.propertyNameStyle ?? 'original',
@@ -419,23 +430,41 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCo
   methodNameStyle: config.methodNameStyle ?? 'operationId',
   clientSuffix: config.clientSuffix ?? 'Client',
   int64Type: config.int64Type ?? 'number',
-  openEnums: config.openEnums ?? false,
-  acknowledgedBodylessOperations: config.acknowledgedBodylessOperations ?? [],
-  cleanTarget: config.cleanTarget ?? true,
 });
 
 /** Same role as `applyCodegenDefaults`, for the C# arm of the config union. */
 export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): ResolvedCSharpCodegenConfig => ({
+  ...applySharedDefaults(config),
   namespace: config.namespace,
   objectStyle: config.objectStyle ?? 'class',
   setterStyle: config.setterStyle ?? 'init',
   clientSuffix: config.clientSuffix ?? 'Client',
-  openEnums: config.openEnums ?? false,
   numberType: config.numberType ?? 'double',
   dateTimeType: config.dateTimeType ?? 'DateTimeOffset',
   additionalProperties: config.additionalProperties ?? 'ignore',
   omitNullProperties: config.omitNullProperties ?? false,
-  acknowledgedBodylessOperations: config.acknowledgedBodylessOperations ?? [],
-  cleanTarget: config.cleanTarget ?? true,
   clientInterfaces: config.clientInterfaces ?? false,
 });
+
+/** A TypeScript config resolved once for a run: its options with every default applied, and its naming hooks. */
+export interface ResolvedTypeScriptConfig {
+  language: 'typescript';
+  codegen: ResolvedCodegenConfig;
+  naming: NamingHooks;
+}
+
+/** A C# config resolved once for a run: as for TypeScript, plus the aggregate client's name the name table settles. */
+export interface ResolvedCSharpConfig {
+  language: 'csharp';
+  codegen: ResolvedCSharpCodegenConfig;
+  naming: NamingHooks & Pick<CSharpCodegenConfig, 'aggregateClientName'>;
+}
+
+/** A config with its defaults applied, once per run, which everything after loading reads. */
+export type ResolvedConfig = ResolvedTypeScriptConfig | ResolvedCSharpConfig;
+
+/** Applies a config's defaults, the one place a run does. */
+export const resolveConfig = (config: OpenCodegenConfig): ResolvedConfig =>
+  config.language === 'csharp'
+    ? {language: 'csharp', codegen: applyCSharpCodegenDefaults(config.codegen), naming: config.codegen}
+    : {language: 'typescript', codegen: applyCodegenDefaults(config.codegen), naming: config.codegen};
