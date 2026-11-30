@@ -1,6 +1,6 @@
 import {pathToFileURL} from 'node:url';
 import {findIllegalNamespaceSegment} from './csharp-namespace.js';
-import {CSHARP_CODEGEN_CHOICES, TS_CODEGEN_CHOICES, findInvalidChoice, type OpenCodegenConfig} from './schema.js';
+import {CSHARP_CODEGEN_CHOICES, NAMING_HOOKS, TS_CODEGEN_CHOICES, findInvalidChoice, type OpenCodegenConfig} from './schema.js';
 
 /**
  * Checks a loaded config's shape at runtime, because a config file is plain JS that the type
@@ -21,14 +21,20 @@ export const validateConfig = (config: object, configPath: string): OpenCodegenC
     throw new Error(`${where}: missing \`codegen\` object. Add one with the options the README lists for your language.`);
   }
 
-  const invalid = findInvalidChoice(
-    fields.codegen as Record<string, unknown>,
-    fields.language === 'csharp' ? CSHARP_CODEGEN_CHOICES : TS_CODEGEN_CHOICES,
-  );
+  const codegen = fields.codegen as Record<string, unknown>;
+  const invalid = findInvalidChoice(codegen, fields.language === 'csharp' ? CSHARP_CODEGEN_CHOICES : TS_CODEGEN_CHOICES);
   if (invalid) {
     throw new Error(
       `${where}: unknown \`codegen.${invalid.option}\` ${JSON.stringify(invalid.value)}. ` +
         `Use ${invalid.legal.map((choice) => `'${choice}'`).join(', ')}, or omit it for the default.`,
+    );
+  }
+
+  const notAFunction = NAMING_HOOKS.find((hook) => codegen[hook] !== undefined && typeof codegen[hook] !== 'function');
+  if (notAFunction) {
+    throw new Error(
+      `${where}: \`codegen.${notAFunction}\` must be a function that returns a name or undefined, ` +
+        `got ${JSON.stringify(codegen[notAFunction])}. Use a function, or omit it for the default naming.`,
     );
   }
 

@@ -1,14 +1,14 @@
 import {getQueryArrayEncoding, type RawParameter} from '../../operations.js';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {formatPropertyName} from '../types.js';
-import type {GenericsClassification} from '../../generics.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
 /** Generates the query-parameters object type for a method. */
 export const generateParamsType = (
   params: RawParameter[],
   config: CodegenConfig,
-  generics: GenericsClassification,
+  analysis: DocumentAnalysis,
 ): string | null => {
   const queryParams = params.filter((p) => p.in === 'query');
   if (queryParams.length === 0) return null;
@@ -17,7 +17,7 @@ export const generateParamsType = (
   // casing it (propertyNameStyle governs *schema* properties, not wire names) would send
   // `?pageSize=` for a spec's `page-size`. Quoted when it isn't a valid identifier.
   const props = queryParams.map((p) => {
-    const type = p.schema ? getTypeFromSchema(p.schema, config, generics) : 'unknown';
+    const type = p.schema ? getTypeFromSchema(p.schema, config, analysis) : 'unknown';
     const optional = p.required ? '' : '?';
     return `${formatPropertyName(p.name)}${optional}: ${type}`;
   });

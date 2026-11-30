@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import {createCsharpContext, generateCsharpClients, generateCsharpTypes} from '../../helpers/generators.js';
-import {CSHARP_BASE_CLIENT_MEMBERS, generateCsharpBase} from '../../../src/codegen/csharp/base.js';
+import {CSHARP_BASE_CLIENT_MEMBERS, CSHARP_GENERATED_TYPE_NAMES, generateCsharpBase} from '../../../src/codegen/csharp/base.js';
 import {resolveCsharpNullability, schemaToCsharpType} from '../../../src/codegen/csharp/type-map.js';
 import {numericStringPairType} from '../../../src/codegen/schema-extensions.js';
 
@@ -24,8 +24,8 @@ describe('dictionary shapes', () => {
 
     const types = generateCsharpTypes(doc, config);
 
-    expect(types).toContain('class Bag : Dictionary<string, int>');
-    expect(types).toContain('Dictionary<string, string>? Bag');
+    expect(types).toContain('class Bag : global::System.Collections.Generic.Dictionary<string, int>');
+    expect(types).toContain('global::System.Collections.Generic.Dictionary<string, string>? Bag');
   });
 });
 
@@ -59,7 +59,7 @@ describe('method names against BaseClient', () => {
     const body = base.slice(base.indexOf('public abstract partial class BaseClient'));
     const declared = [
       ...body.matchAll(
-        /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=)/gm,
+        /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.:[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=|\{)/gm,
       ),
     ]
       .map((m) => m[1]!)
@@ -67,6 +67,11 @@ describe('method names against BaseClient', () => {
 
     expect(declared.length).toBeGreaterThan(0);
     expect(new Set(declared)).toEqual(new Set(CSHARP_BASE_CLIENT_MEMBERS));
+  });
+
+  test('every type BaseClient.cs declares is reserved by CSHARP_GENERATED_TYPE_NAMES', () => {
+    const declared = [...generateCsharpBase(config).matchAll(/^public (?:\w+ )*(?:class|record|struct|interface|enum) (\w+)/gm)].map((m) => m[1]!);
+    expect(new Set(declared)).toEqual(new Set(CSHARP_GENERATED_TYPE_NAMES));
   });
 });
 
@@ -106,7 +111,7 @@ describe('the ASP.NET quoted-number pair', () => {
 
     let message = '';
     try {
-      schemaToCsharpType(schema, ctx, 'Pet', 'age');
+      schemaToCsharpType(schema, ctx, {path: ['components', 'Pet'], name: 'Pet'}, 'age');
     } catch (error) {
       message = (error as Error).message;
     }

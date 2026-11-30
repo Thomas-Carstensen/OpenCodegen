@@ -108,14 +108,14 @@ describe('inline union members through both generators', () => {
     }).get('types.ts')!;
 
     expect(types).toMatch(/export type Pet = Cat \| Dog;/);
-    expect(types).toContain("kind: 'cat'");
-    expect(types).toContain("kind: 'dog'");
+    expect(types).toContain('kind: "cat"');
+    expect(types).toContain('kind: "dog"');
   });
 
   test('C# emits a polymorphic base with one derived type per mapped variant', () => {
     const types = generateCode(doc, {source: 'x', target: 'x', language: 'csharp', codegen: {namespace: 'Test'}}).get('Types.cs')!;
 
-    expect(types).toContain('[JsonDerivedType(typeof(Cat), "cat")]');
-    expect(types).toContain('[JsonDerivedType(typeof(Dog), "dog")]');
+    expect(types).toContain('[global::System.Text.Json.Serialization.JsonDerivedType(typeof(Cat), "cat")]');
+    expect(types).toContain('[global::System.Text.Json.Serialization.JsonDerivedType(typeof(Dog), "dog")]');
   });
 });

@@ -1342,7 +1342,7 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Ids':");
+    expect(content).toContain('"X-Ids":');
     expect(content).toContain(".map(String).join(',')");
   });
 });
@@ -1629,7 +1629,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Tenant-Id': String(xTenantId)");
+    expect(content).toContain('"X-Tenant-Id": String(xTenantId)');
     expect(content).toContain('xTenantId: string');
   });
 
@@ -1655,7 +1655,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("headerParams?: { 'X-Request-Id'?: string }");
+    expect(content).toContain('headerParams?: { "X-Request-Id"?: string }');
   });
 
   test('header array param joins with comma (simple style)', () => {
@@ -1680,7 +1680,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Ids': ");
+    expect(content).toContain('"X-Ids": ');
     expect(content).toContain(".map(String).join(',')");
   });
 
@@ -1818,7 +1818,7 @@ describe('header and cookie parameters', () => {
     const content = files.get('items-client.ts')!;
 
     // Spec headers must spread before requestOptions.headers, so user overrides win.
-    const specHeaderIdx = content.indexOf("'X-Tenant-Id':");
+    const specHeaderIdx = content.indexOf('"X-Tenant-Id":');
     const requestOptionsIdx = content.indexOf('...requestOptions?.headers');
     expect(specHeaderIdx).toBeGreaterThan(-1);
     expect(requestOptionsIdx).toBeGreaterThan(-1);
@@ -2317,7 +2317,7 @@ describe('date parameter formatting', () => {
 
   test('formats path, required header and required cookie params, array items one by one', () => {
     expect(content).toContain(`encodeURIComponent(formatDateParam(day, 'date'))`);
-    expect(content).toContain(`'X-Since': formatDateParam(xSince, 'date-time')`);
+    expect(content).toContain(`"X-Since": formatDateParam(xSince, 'date-time')`);
     expect(content).toContain(`encodeURIComponent(seen.map((v) => formatDateParam(v, 'date')).join(','))`);
   });
 
@@ -2328,7 +2328,7 @@ describe('date parameter formatting', () => {
   });
 
   test('formats optional params inside the grouped header and cookie objects', () => {
-    expect(content).toContain(`...(headerParams?.["X-Until"] !== undefined ? { 'X-Until': formatDateParam(headerParams["X-Until"], 'date') } : {})`);
+    expect(content).toContain(`...(headerParams?.["X-Until"] !== undefined ? { "X-Until": formatDateParam(headerParams["X-Until"], 'date') } : {})`);
     expect(content).toContain(`encodeURIComponent(formatDateParam(cookieParams["last"], 'date-time'))`);
   });
 
@@ -2356,6 +2356,35 @@ describe('client file names', () => {
 
   test('normalizes separators and spaces', () => {
     expect(fileNameFor('energy_budgets v2')).toEqual(['energy-budgets-v2-client.ts']);
+  });
+
+  test.each([
+    ['IoTData', 'iot-data-client.ts', 'IoTDataClient'],
+    ['HTTPRequest', 'http-request-client.ts', 'HTTPRequestClient'],
+    ['UserProfile', 'user-profile-client.ts', 'UserProfileClient'],
+    ['æbler', 'æbler-client.ts', 'ÆblerClient'],
+    ['Energy reports', 'energy-reports-client.ts', 'EnergyReportsClient'],
+    ['v1.0', 'v10-client.ts', 'V10Client'],
+    ['Foo/Bar', 'foo-bar-client.ts', 'FooBarClient'],
+    ['1st', '1st-client.ts', '_1stClient'],
+  ])('tag %p gives the file %p holding the class %p', (tag, fileName, className) => {
+    const doc = createDoc({'/x': {get: {tags: [tag], responses: {'204': {description: 'OK'}}}}});
+
+    const files = generateClients(doc, defaultConfig);
+
+    expect([...files.keys()]).toEqual([fileName]);
+    expect(files.get(fileName)).toContain(`export class ${className} extends BaseClient {`);
+  });
+
+  test('two tags with one file name stop generation naming both', () => {
+    const doc = createDoc({
+      '/a': {get: {tags: ['IoTData'], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: ['IOTData'], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(
+      "Tags 'IoTData' and 'IOTData' both map to the client file name 'iot-data'",
+    );
   });
 
   test.each([
@@ -2448,7 +2477,7 @@ describe('optional header and cookie params', () => {
   const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
 
   test('an absent optional header adds no key, so no value is typed string | undefined', () => {
-    expect(content).toContain(`...(headerParams?.["X-Opt"] !== undefined ? { 'X-Opt': String(headerParams["X-Opt"]) } : {})`);
+    expect(content).toContain(`...(headerParams?.["X-Opt"] !== undefined ? { "X-Opt": String(headerParams["X-Opt"]) } : {})`);
   });
 
   test('an empty cookie list adds no Cookie key', () => {
@@ -2893,7 +2922,7 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
     // silently send `?pageSize=` for a spec's `page-size`.
     for (const propertyNameStyle of ['original', 'camelCase'] as const) {
       const content = generateClients(doc(), {...defaultConfig, propertyNameStyle}).get('t-client.ts')!;
-      expect(content).toContain("'page-size'?: number");
+      expect(content).toContain('"page-size"?: number');
       expect(content).not.toContain('pageSize');
     }
   });
@@ -3019,8 +3048,13 @@ describe('cookie values are percent-encoded', () => {
       {name: 'session', in: 'cookie', required: true, schema: {type: 'string'}},
       {name: 'theme', in: 'cookie', required: false, schema: {type: 'string'}},
     ]);
-    expect(content).toContain('session=${encodeURIComponent(String(session))}');
-    expect(content).toContain('theme=${encodeURIComponent(String(cookieParams?.["theme"]))}');
+    expect(content).toContain('"session=" + encodeURIComponent(String(session))');
+    expect(content).toContain('"theme=" + encodeURIComponent(String(cookieParams?.["theme"]))');
+  });
+
+  test('a cookie name is a string literal of its own, so template syntax in it stays text', () => {
+    const content = clientFor([{name: 'a${b}`c', in: 'cookie', required: true, schema: {type: 'string'}}]);
+    expect(content).toContain('"a${b}`c=" + encodeURIComponent(');
   });
 });
 

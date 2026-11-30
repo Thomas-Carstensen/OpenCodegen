@@ -2,14 +2,16 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, applyCodegenDefaults, type CodegenConfig, type OpenCodegenConfig} from '../config/schema.js';
-import {generateBase} from './typescript/base.js';
+import {applyCSharpCodegenDefaults, applyCodegenDefaults, type ResolvedCodegenConfig, type OpenCodegenConfig} from '../config/schema.js';
+import {generateBase, tsGeneratedTypeNames} from './typescript/base.js';
+import {CSHARP_GENERATED_TYPE_NAMES} from './csharp/base.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
 import {generateTypes} from './typescript/types.js';
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
 import {findBodylessSuccessOperations} from './operations.js';
+import {namingOptions, type NamingOptions} from './naming.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
 
 /** Map of filename to generated content. */
@@ -20,16 +22,39 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   // Language-neutral rewrite, so both generators see union variants as references.
   const normalized = normalizeInlinedUnionVariants(doc);
 
-  // Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning twice.
-  const analysis = analyseDocument(normalized);
-  warnAboutBodylessSuccessResponses(normalized, analysis);
-
-  // Defaults are applied here and nowhere below.
+  // Defaults are applied here and nowhere below. The naming hooks stay behind: only `analyseDocument` reads them.
   if (config.language === 'csharp') {
-    return generateCsharpCode(normalized, applyCSharpCodegenDefaults(config.codegen), analysis);
+    const codegen = applyCSharpCodegenDefaults(config.codegen);
+    const analysis = analyse(normalized, namingOptions(config.codegen, codegen.clientSuffix, CSHARP_GENERATED_TYPE_NAMES));
+    return generateCsharpCode(normalized, codegen, analysis);
   }
 
-  return generateTypeScriptCode(normalized, applyCodegenDefaults(config.codegen), analysis);
+  const codegen = applyCodegenDefaults(config.codegen);
+  const analysis = analyse(normalized, namingOptions(config.codegen, codegen.clientSuffix, tsGeneratedTypeNames(codegen)));
+  return generateTypeScriptCode(normalized, codegen, analysis);
+};
+
+/**
+ * Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning
+ * twice, and every name is settled before either generator runs.
+ */
+const analyse = (doc: OpenAPIV3.Document, naming: NamingOptions): DocumentAnalysis => {
+  const analysis = analyseDocument(doc, naming);
+  warnAboutSuffixedInlineNames(analysis);
+  warnAboutBodylessSuccessResponses(doc, analysis);
+  return analysis;
+};
+
+/** One warning listing every inline type that took a numeral suffix, with where it sits and what holds its name. */
+const warnAboutSuffixedInlineNames = (analysis: DocumentAnalysis): void => {
+  const {suffixed} = analysis.names;
+  if (suffixed.length === 0) return;
+
+  const listed = suffixed.map((s) => `  ${s.location}: ${s.name} (${s.wanted} is ${s.heldBy})`).join('\n');
+  console.warn(
+    `${suffixed.length} inline schema(s) would take a type name already in use, so a numeral suffix was added. ` +
+      `Suffixes follow the schemas' locations, so reordering the spec does not change them:\n${listed}`,
+  );
 };
 
 /** One warning for every operation whose generated method returns nothing though it declares a 2xx without content. */
@@ -48,7 +73,7 @@ const warnAboutBodylessSuccessResponses = (doc: OpenAPIV3.Document, analysis: Do
 /** Generates types.ts, dates.ts when a schema reaches a date object, base.ts, and one <tag>-client.ts per tag. */
 const generateTypeScriptCode = (
   doc: OpenAPIV3.Document,
-  config: Required<CodegenConfig>,
+  config: ResolvedCodegenConfig,
   analysis: DocumentAnalysis,
 ): GeneratedFiles => {
   const files: GeneratedFiles = new Map();

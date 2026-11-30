@@ -1,45 +1,32 @@
 /**
- * PascalCase conversion, identifier sanitization, reserved-keyword escaping, and XML
- * doc formatting for generated C# source. The word-splitting approach mirrors the TS
- * generator's identifier sanitization, generalized to PascalCase-only since C#
- * properties/types/enum members are always PascalCase.
+ * The C# layer over the shared identifier rule (`../naming.ts`): reserved-keyword escaping, camelCase parameter
+ * names, and the escapers for spec text in XML doc comments and string literals.
  */
 
-import {RESERVED_CSHARP_KEYWORDS} from '../../config/csharp-namespace.js';
+import {RESERVED_CSHARP_KEYWORDS, isCsharpIdentifierShape} from '../../config/csharp-namespace.js';
+import {enumMemberIdentifier, toIdentifier} from '../naming.js';
 
-/**
- * Escape a raw identifier with a leading `@` if it exactly matches a C# reserved
- * keyword. Used on identifiers emitted verbatim (generic type parameter names taken
- * directly from `$dynamicAnchor`) rather than run through `toPascalCase`.
- */
+/** Escape an identifier with a leading `@` if it exactly matches a C# reserved keyword. */
 export const escapeReservedKeyword = (name: string): string => (RESERVED_CSHARP_KEYWORDS.has(name) ? `@${name}` : name);
 
 /**
- * Convert an arbitrary OpenAPI wire name (snake_case, kebab-case, space-separated,
- * `@`-prefixed, leading digits, ...) into a valid PascalCase C# identifier. Splits on
- * runs of letters/digits, capitalizes each run's first character, and joins — internal
- * casing within a run is preserved ("userId" -> "UserId", not "Userid"). A result
- * starting with a digit gets an underscore prefix.
+ * A spec name emitted verbatim as a C# identifier (a generic type parameter from `$dynamicAnchor`),
+ * `@`-escaped when it is a keyword. Spec text is untrusted, so a name that is not identifier-shaped
+ * throws naming `origin`, rather than being written into the code as it is.
  */
-export const toPascalCase = (str: string): string => {
-  const words = str.match(/[A-Za-z0-9]+/g) ?? [];
-  // No implicit defaults: naming the offending wire name here beats a duplicate-member
-  // error in the consumer's build.
-  if (words.length === 0) {
-    throw new Error(
-      `Cannot derive a C# identifier from the name ${JSON.stringify(str)} — it contains no ASCII ` +
-        `letters or digits. Rename it in the OpenAPI spec, or add an alias OpenCodegen can use.`,
-    );
+export const verbatimIdentifier = (name: string, origin: string): string => {
+  if (!isCsharpIdentifierShape(name)) {
+    throw new Error(`${origin} ${JSON.stringify(name)} is not a valid C# identifier. Rename it in the OpenAPI spec.`);
   }
-  const pascal = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
-  return /^[0-9]/.test(pascal) ? `_${pascal}` : pascal;
+  return escapeReservedKeyword(name);
 };
 
 /**
- * Sanitize a wire name into a valid, non-keyword-colliding PascalCase C# identifier.
- * The single entry point for property names and type names derived from spec text.
+ * A wire name (a property, an enum value, a method's base name) as a PascalCase C# identifier by the shared
+ * identifier rule, `@`-escaped when it is a keyword. Names the name table settles (schemas, tags) are read from
+ * it instead, so a naming hook applies.
  */
-export const sanitizeIdentifier = (str: string): string => escapeReservedKeyword(toPascalCase(str));
+export const sanitizeIdentifier = (str: string): string => escapeReservedKeyword(toIdentifier(str, 'the name'));
 
 /**
  * Sanitize a wire name into a valid, non-keyword-colliding camelCase C# identifier —
@@ -47,7 +34,7 @@ export const sanitizeIdentifier = (str: string): string => escapeReservedKeyword
  * PascalCase (types/members).
  */
 export const toParamName = (str: string): string => {
-  const pascal = toPascalCase(str);
+  const pascal = toIdentifier(str, 'the parameter name');
   const camel = pascal.charAt(0).toLowerCase() + pascal.slice(1);
   return escapeReservedKeyword(camel);
 };
@@ -61,39 +48,41 @@ const escapeXmlText = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
- * Format a description as a C# XML doc comment (`/// <summary>`).
+ * Every line terminator C# recognises (CRLF, CR, LF, NEL, LS, PS). Any of them ends a `///`
+ * comment line, so text after one would be compiled as code unless it gets its own `///`.
+ */
+const CSHARP_LINE_TERMINATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
+
+/**
+ * Format a description as a C# XML doc comment (`/// <summary>`). The only path for spec text
+ * into a C# comment: it is split on every C# line terminator, so each line keeps its `///`.
  * Returns an empty string when no description is provided.
  */
 export const formatXmlDoc = (description: string | undefined, indent: string = ''): string => {
   if (!description) return '';
-  const lines = escapeXmlText(description).split('\n');
+  const lines = escapeXmlText(description).split(CSHARP_LINE_TERMINATOR);
   const body = lines.map((line) => `${indent}/// ${line}`).join('\n');
   return `${indent}/// <summary>\n${body}\n${indent}/// </summary>\n`;
 };
 
-/**
- * Convert an enum value to a PascalCase C# member identifier: numbers get an underscore
- * prefix, other values are PascalCased.
- */
-export const enumValueToPascalIdentifier = (value: string | number): string => {
-  const strValue = String(value);
+/** An enum value's C# member name by the shared rule (`enumMemberIdentifier`), `@`-escaped when it is a keyword. */
+export const enumValueToPascalIdentifier = (value: string | number): string =>
+  escapeReservedKeyword(enumMemberIdentifier(value));
 
-  if (typeof value === 'number' || /^-?\d+$/.test(strValue)) {
-    return `_${strValue.replace('-', 'Neg')}`;
-  }
+/** Short escapes C# reads inside a regular string literal; every other escaped character becomes `\uXXXX`. */
+const SHORT_ESCAPES: Record<string, string> = {'\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t'};
 
-  return sanitizeIdentifier(strValue);
-};
+/** The backslash, the quote, C0 and C1 control characters (NEL included) and the line and paragraph separators. */
+const STRING_LITERAL_ESCAPED = /[\\"\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 
 /**
- * Format a value as a regular (non-interpolated, non-verbatim) C# string literal: used for
- * enum wire values, wire names, and the literal pieces of a path template. Escapes the
- * backslash, the quote and line breaks/tabs, so no spec text can end the literal early.
+ * Format a value as a regular (non-interpolated, non-verbatim) C# string literal: the only path
+ * for spec text into a C# string (enum wire values, wire names, content types, the literal pieces
+ * of a path template). Escapes the backslash, the quote, every control character and every line
+ * terminator C# recognises, so no spec text can end the literal early.
  */
 export const formatCsharpStringLiteral = (value: string): string =>
-  `"${value
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t')}"`;
+  `"${value.replace(
+    STRING_LITERAL_ESCAPED,
+    (ch) => SHORT_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )}"`;

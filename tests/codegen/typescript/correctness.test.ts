@@ -2,7 +2,7 @@ import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../src/config/schema.js';
 import {generateBase, generateClients, generateTypes} from '../../helpers/generators.js';
-import {TS_BASE_CLIENT_MEMBERS} from '../../../src/codegen/typescript/base.js';
+import {TS_BASE_CLIENT_MEMBERS, tsGeneratedTypeNames} from '../../../src/codegen/typescript/base.js';
 
 const config: CodegenConfig = {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
 
@@ -96,16 +96,37 @@ describe('dictionary shapes at a client call site', () => {
 describe('inline enum names', () => {
   const enumProp = {type: 'string', enum: ['a', 'b']};
 
-  test('one colliding with a components.schemas entry throws, naming both', () => {
+  test('one whose name a components.schemas entry holds is suffixed, the component keeps its name', () => {
     const doc = createDoc({}, {Pet: {type: 'object', properties: {status: enumProp}}, PetStatus: {type: 'string', enum: ['x']}});
 
-    expect(() => generateTypes(doc, config)).toThrow(/'Pet\.status'.*'PetStatus'.*components\.schemas/s);
+    const types = generateTypes(doc, config);
+    expect(types).toContain('status?: PetStatus2;');
+    expect(types).toContain('export const PetStatus2 = {');
+    expect(types).toContain('export const PetStatus = {');
   });
 
-  test('two synthesized to one name throw, naming both locations', () => {
-    const doc = createDoc({}, {A: {type: 'object', properties: {bC: enumProp}}, AB: {type: 'object', properties: {c: enumProp}}});
+  test('two different enums synthesized to one name are suffixed in location order', () => {
+    const doc = createDoc({}, {AB: {type: 'object', properties: {c: {type: 'string', enum: ['x']}}}, A: {type: 'object', properties: {bC: enumProp}}});
 
-    expect(() => generateTypes(doc, config)).toThrow(/'AB\.c'.*'A\.bC'/s);
+    const types = generateTypes(doc, config);
+    expect(types).toContain('bC?: ABC;');
+    expect(types).toContain('c?: ABC2;');
+  });
+
+  test('identical enums synthesized at several locations are emitted once, under the first location', () => {
+    const doc = createDoc({}, {B: {type: 'object', properties: {kind: enumProp}}, A: {type: 'object', properties: {kind: enumProp}}});
+
+    const types = generateTypes(doc, config);
+    expect(types.match(/export const \w+Kind/g)).toEqual(['export const AKind']);
+    expect(types).toContain('export interface B {\n  kind?: AKind;');
+  });
+
+  test('an enum inside an inline object is named under that object, as in C#', () => {
+    const doc = createDoc({}, {Pet: {type: 'object', properties: {status: enumProp, owner: {type: 'object', properties: {status: {type: 'string', enum: ['x']}}}}}});
+
+    const types = generateTypes(doc, config);
+    expect(types).toContain('status?: PetStatus;');
+    expect(types).toContain('owner?: { status?: PetOwnerStatus }');
   });
 
   test('a distinct name is emitted once', () => {
@@ -153,6 +174,21 @@ describe('method names against the generated base class', () => {
     expect(declared.length).toBeGreaterThan(0);
     expect(new Set(declared)).toEqual(new Set(TS_BASE_CLIENT_MEMBERS));
   });
+
+  test.each(['string', 'Date', 'dayjs'] as const)(
+    'every type name the emitted base declares or imports with dateType %p is reserved by tsGeneratedTypeNames',
+    (dateType) => {
+      const options = {config: {...config, dateType, clientSuffix: 'Api' as const}, errorTypes: new Set(['Problem']), hasDateLayouts: true};
+      const base = generateBase(options);
+      // Only a name the shared identifier rule can produce (no inner `_`) could ever collide with a schema's.
+      const declared = [
+        ...base.matchAll(/^(?:export )?(?:type|interface|class|const|function|enum) ([A-Z][A-Za-z0-9]*)\b/gm),
+        ...base.matchAll(/^import (?:\w+, )?\{ (?:type )?([A-Z]\w*) \} from '(?!\.\/types)/gm),
+      ].map((m) => m[1]!);
+
+      expect(new Set(declared)).toEqual(new Set(tsGeneratedTypeNames({clientSuffix: 'Api', dateType})));
+    },
+  );
 });
 
 describe('multipart field names', () => {
@@ -161,7 +197,7 @@ describe('multipart field names', () => {
       post('up', {'multipart/form-data': {schema: {type: 'object', properties: {'file-name': {type: 'string'}, ok: {type: 'string'}}}}}),
     );
 
-    expect(code).toContain("'file-name'?: string");
+    expect(code).toContain('"file-name"?: string');
     expect(code).toContain('ok?: string');
   });
 });

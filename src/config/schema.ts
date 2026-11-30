@@ -83,12 +83,54 @@ export interface CSharpConfig extends ConfigBase {
  */
 export const resolveLanguage = (config: OpenCodegenConfig): TargetLanguage => config.language ?? 'typescript';
 
+/** What the `operationName` hook is told about an operation. */
+export interface OperationNameInput {
+  /** As declared, or undefined when the spec declares none. */
+  operationId?: string;
+  /** Upper case, as in `GET /pets`. */
+  method: string;
+  path: string;
+  /** As declared; empty for an untagged operation. */
+  tags: string[];
+}
+
+/**
+ * Hooks that rename what the spec names, without editing a third-party spec. Each returns a base name, which is
+ * then cased for the target language (and, for a C# method, given `Async`), or `undefined` to keep the default.
+ * The same hooks serve both languages.
+ */
+export interface NamingHooks {
+  /**
+   * The base name of an operation's method, replacing its operationId (and the `{Tag}_` prefix stripping).
+   *
+   * @example operationName: (op) => op.operationId?.replace(/UsingGET\d*$/, '')
+   */
+  operationName?: (op: OperationNameInput) => string | undefined;
+
+  /**
+   * The base name of the type generated for a `components.schemas` entry.
+   *
+   * @example schemaName: (name) => name.replace(/«|»/g, '')
+   */
+  schemaName?: (name: string) => string | undefined;
+
+  /**
+   * The base name of the client generated for a tag, before the client suffix.
+   *
+   * @example tagName: (tag) => (tag === 'Energy reports' ? 'Reports' : undefined)
+   */
+  tagName?: (tag: string) => string | undefined;
+}
+
+/** The option names of `NamingHooks`, which the loader checks are functions. */
+export const NAMING_HOOKS = ['operationName', 'schemaName', 'tagName'] as const satisfies readonly (keyof NamingHooks)[];
+
 /**
  * Code generation options for the C# target. Smaller than `CodegenConfig` -
  * `int64Type`, `nullableType`, `propertyNameStyle`, `dateType`, `enumType`,
  * and `methodNameStyle` have no C# equivalent (see root CLAUDE.md).
  */
-export interface CSharpCodegenConfig {
+export interface CSharpCodegenConfig extends NamingHooks {
   /**
    * Namespace declared by every generated file. Required - no sensible default.
    *
@@ -124,7 +166,7 @@ export interface CSharpCodegenConfig {
   clientSuffix?: 'Client' | 'Api';
 }
 
-export interface CodegenConfig {
+export interface CodegenConfig extends NamingHooks {
   /**
    * How to represent date and date-time fields in generated types.
    *
@@ -222,14 +264,14 @@ export const TS_CODEGEN_CHOICES = {
   methodNameStyle: ['operationId'],
   clientSuffix: ['Client', 'Api'],
   int64Type: ['number', 'bigint', 'string'],
-} as const satisfies {[K in keyof CodegenConfig]-?: readonly NonNullable<CodegenConfig[K]>[]};
+} as const satisfies {[K in keyof ResolvedCodegenConfig]-?: readonly NonNullable<CodegenConfig[K]>[]};
 
 /** Legal values of every enumerated C# option; `namespace` is free text and checked by the loader. */
 export const CSHARP_CODEGEN_CHOICES = {
   objectStyle: ['class', 'record'],
   setterStyle: ['init', 'set'],
   clientSuffix: ['Client', 'Api'],
-} as const satisfies {[K in Exclude<keyof CSharpCodegenConfig, 'namespace'>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[]};
+} as const satisfies {[K in Exclude<keyof ResolvedCSharpCodegenConfig, 'namespace'>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[]};
 
 /** The first option in `codegen` whose value is not one of its legal choices, or undefined when all are. An absent option is fine. */
 export const findInvalidChoice = (
@@ -243,8 +285,17 @@ export const findInvalidChoice = (
   return undefined;
 };
 
+/**
+ * A TypeScript `codegen` with every default applied: what the generator reads. The naming hooks are not in it,
+ * since `analyseDocument` settles every name before a generator runs.
+ */
+export type ResolvedCodegenConfig = Required<Omit<CodegenConfig, keyof NamingHooks>>;
+
+/** Same role as `ResolvedCodegenConfig`, for the C# arm. */
+export type ResolvedCSharpCodegenConfig = Required<Omit<CSharpCodegenConfig, keyof NamingHooks>>;
+
 /** Single source of truth for `CodegenConfig` defaults. */
-export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<CodegenConfig> => ({
+export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCodegenConfig => ({
   dateType: config.dateType ?? 'string',
   enumType: config.enumType ?? 'constObject',
   propertyNameStyle: config.propertyNameStyle ?? 'original',
@@ -255,7 +306,7 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): Required<C
 });
 
 /** Same role as `applyCodegenDefaults`, for the C# arm of the config union. */
-export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): Required<CSharpCodegenConfig> => ({
+export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): ResolvedCSharpCodegenConfig => ({
   namespace: config.namespace,
   objectStyle: config.objectStyle ?? 'class',
   setterStyle: config.setterStyle ?? 'init',

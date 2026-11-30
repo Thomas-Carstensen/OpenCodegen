@@ -3,9 +3,9 @@ import type {CodegenConfig} from '../../../config/schema.js';
 import {toCamelCase, isValidIdentifier} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
+import {methodNamesForTag, operationBaseName, type NameTable} from '../../naming.js';
 import {
   lastPathSegment,
-  methodNamesForTag,
   templateFallbackName,
   type HttpMethod,
   type RawOperation,
@@ -75,14 +75,15 @@ const lastPathSegmentToMethodName = (path: string): string | null => {
 };
 
 /**
- * The camelCased method name for an operation, given the operationId to use (already stripped of its client's `{Tag}_`
- * prefix; `undefined` when the spec declares none). A declared id is always camelCased, so `GetFaculties` and
- * `get-faculties` both give `getFaculties`. Without one the name falls back to the last path segment, which is
- * passed through when it is already a valid identifier and sanitized otherwise.
+ * The camelCased method name for an operation, given its base name (see `operationBaseName`: the `operationName`
+ * hook's, else the operationId, stripped of its client's `{Tag}_` prefix; `undefined` when there is neither). A base
+ * name is always camelCased, so `GetFaculties` and `get-faculties` both give `getFaculties`. Without one the name
+ * falls back to the last path segment, which is passed through when it is already a valid identifier and sanitized
+ * otherwise.
  */
-export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, operationId: string | undefined): string => {
-  const rawName = operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-  const safe = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
+export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, baseName: string | undefined): string => {
+  const rawName = baseName ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
+  const safe = baseName === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
   // `toSafeVarName` keeps a leading digit (`2024Summary`), which no JS method name may start with.
   const name = /^[0-9]/.test(safe) ? `_${safe}` : safe;
   if (!name) {
@@ -95,14 +96,15 @@ export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, op
 };
 
 /** One client's operations as that client names them: each method name drops the `{Tag}_` prefix (see `methodNamesForTag`). */
-export const nameOperationsForTag = (ops: ParsedOperation[], tag: string): ParsedOperation[] => {
-  const names = methodNamesForTag(
+export const nameOperationsForTag = (ops: ParsedOperation[], tag: string, names: NameTable): ParsedOperation[] => {
+  const methodNames = methodNamesForTag(
     ops.map((op) => op.source),
     tag,
-    (source, operationId) => resolveMethodName(source, operationId),
+    names,
+    resolveMethodName,
     TS_BASE_CLIENT_MEMBERS,
   );
-  return ops.map((op, i) => ({...op, operationId: names[i]!}));
+  return ops.map((op, i) => ({...op, operationId: methodNames[i]!}));
 };
 
 /**
@@ -115,25 +117,23 @@ export const parseOperations = (
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
 ): ParsedOperation[] => {
-  const {generics} = analysis;
-
   return analysis.operations.map((raw) => {
     // Named without a tag here, which is what diagnostics use; each client renames it for its own tag.
     // `pets.list` / `get-pet` are legal operationIds but not legal JS method names, so a declared id is always
     // camelCased rather than emitted verbatim (which would fail later as a Prettier "invalid syntax" error).
-    const operationId = resolveMethodName(raw, raw.operationId);
+    const operationId = resolveMethodName(raw, operationBaseName(analysis.names, raw));
 
     // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
     const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
     const multipartBodyType =
-      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, generics, doc) : null;
+      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, analysis, doc) : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, generics);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, analysis);
 
     const success = findSuccessResponse(raw.responses, doc, operationId);
-    const responseType = getResponseType(success, config, generics);
+    const responseType = getResponseType(success, config, analysis);
 
     return {
       method: raw.method,

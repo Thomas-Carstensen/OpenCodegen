@@ -53,6 +53,12 @@ describe('validateConfig', () => {
     }
   });
 
+  test.each(['operationName', 'schemaName', 'tagName'])('rejects a naming hook %s that is not a function, in both languages', (hook) => {
+    expect(check({...base, codegen: {[hook]: 'Pets'}})).toThrow(`\`codegen.${hook}\` must be a function`);
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', [hook]: {}}})).toThrow(`\`codegen.${hook}\` must be a function`);
+    expect(() => validateConfig({...base, codegen: {[hook]: () => undefined}}, 'c')).not.toThrow();
+  });
+
   test('accepts a dotted namespace and an omitted language', () => {
     expect(() => validateConfig({...base, language: 'csharp', codegen: {namespace: 'Contoso._Api.V2'}}, 'c')).not.toThrow();
     expect(() => validateConfig({...base, codegen: {}}, 'c')).not.toThrow();

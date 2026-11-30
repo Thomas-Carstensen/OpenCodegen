@@ -9,9 +9,12 @@
 
     No PackageReference anywhere: the generated client depends only on the BCL, and this
     project exists to prove that contract, not to test it against a package.
+
+    An executable so Program.cs can run round-trip checks on the generated types after the build.
   -->
 
   <PropertyGroup>
+    <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

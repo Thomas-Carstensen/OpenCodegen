@@ -11,10 +11,21 @@ import type {CSharpConfig} from '../../src/config/schema.js';
 const RUN_CSHARP_SMOKE = process.env.OPENCODEGEN_CSHARP_SMOKE === '1';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
-const FIXTURE_SPEC = join(REPO_ROOT, 'tests', 'fixtures', 'csharp-spec.json');
 const FIXTURE_PROJECT_DIR = join(REPO_ROOT, 'tests', 'smoke', 'csharp-fixture');
 const GENERATED_DIR = join(FIXTURE_PROJECT_DIR, 'generated');
 const CSPROJ_PATH = join(FIXTURE_PROJECT_DIR, 'csharp-fixture.csproj');
+
+/**
+ * The specs generated into the one project, each into its own folder and namespace so their type names cannot clash.
+ * The hostile-text spec carries `#error injected` after every line terminator in its comments and string literals, so
+ * spec text that escapes its context fails the build. The third-party-shapes spec rebuilds Dalux and EnergyKey
+ * shapes, and the fixture's Program.cs runs round-trip checks against its types (see `expectChecksPass`).
+ */
+const FIXTURES = [
+  {spec: join(REPO_ROOT, 'tests', 'fixtures', 'csharp-spec.json'), folder: 'main', namespace: 'OpenCodegen.Smoke'},
+  {spec: join(REPO_ROOT, 'tests', 'fixtures', 'hostile-text-spec.json'), folder: 'hostile', namespace: 'OpenCodegen.Smoke.Hostile'},
+  {spec: join(REPO_ROOT, 'tests', 'fixtures', 'third-party-shapes-spec.json'), folder: 'third-party', namespace: 'OpenCodegen.Smoke.ThirdParty'},
+];
 
 const dotnetSdkAvailable = (): boolean => {
   const result = spawnSync('dotnet', ['--version'], {encoding: 'utf-8'});
@@ -29,21 +40,19 @@ if (RUN_CSHARP_SMOKE && !dotnetSdkAvailable()) {
 }
 
 // Both objectStyles are built because they emit genuinely different declarations, and an untested mode's breakage is invisible — `record` once shipped an uncompilable pure-dictionary declaration for exactly that reason.
-const generateFixture = async (objectStyle: 'class' | 'record'): Promise<void> => {
-  const config: CSharpConfig = {
-    source: FIXTURE_SPEC,
-    target: GENERATED_DIR,
-    language: 'csharp',
-    codegen: {
-      namespace: 'OpenCodegen.Smoke',
-      objectStyle,
-    },
-  };
-
-  const doc = await parseOpenApiSpec(config.source);
-  const files = generateCode(doc, config);
+const generateFixtures = async (objectStyle: 'class' | 'record'): Promise<void> => {
   rmSync(GENERATED_DIR, {recursive: true, force: true});
-  await writeGeneratedFiles(files, GENERATED_DIR);
+  for (const {spec, folder, namespace} of FIXTURES) {
+    const config: CSharpConfig = {
+      source: spec,
+      target: join(GENERATED_DIR, folder),
+      language: 'csharp',
+      codegen: {namespace, objectStyle},
+    };
+
+    const doc = await parseOpenApiSpec(config.source);
+    await writeGeneratedFiles(generateCode(doc, config), config.target);
+  }
 };
 
 const expectCleanBuild = (objectStyle: string): void => {
@@ -62,6 +71,20 @@ const expectCleanBuild = (objectStyle: string): void => {
   expect(result.stdout).toMatch(/\b0 Warning\(s\)/);
 };
 
+/** Runs the built fixture, whose Program.cs exits non-zero naming the first runtime check that failed. */
+const expectChecksPass = (objectStyle: string): void => {
+  const result = spawnSync('dotnet', ['run', '--no-build', '--project', CSPROJ_PATH], {encoding: 'utf-8'});
+
+  if (result.status !== 0) {
+    throw new Error(
+      `The fixture's runtime checks (objectStyle: ${objectStyle}) exited with code ${result.status}.\n` +
+        `stdout:\n${result.stdout}\n` +
+        `stderr:\n${result.stderr}`,
+    );
+  }
+  expect(result.stdout).toContain('Third-party shape checks passed.');
+};
+
 describe.skipIf(!RUN_CSHARP_SMOKE)('C# smoke test (dotnet build)', () => {
   afterAll(() => {
     rmSync(GENERATED_DIR, {recursive: true, force: true});
@@ -75,8 +98,9 @@ describe.skipIf(!RUN_CSHARP_SMOKE)('C# smoke test (dotnet build)', () => {
   test(
     'generated C# compiles warning-free with dotnet build (objectStyle: class)',
     async () => {
-      await generateFixture('class');
+      await generateFixtures('class');
       expectCleanBuild('class');
+      expectChecksPass('class');
     },
     DOTNET_BUILD_TIMEOUT_MS,
   );
@@ -84,8 +108,9 @@ describe.skipIf(!RUN_CSHARP_SMOKE)('C# smoke test (dotnet build)', () => {
   test(
     'generated C# compiles warning-free with dotnet build (objectStyle: record)',
     async () => {
-      await generateFixture('record');
+      await generateFixtures('record');
       expectCleanBuild('record');
+      expectChecksPass('record');
     },
     DOTNET_BUILD_TIMEOUT_MS,
   );

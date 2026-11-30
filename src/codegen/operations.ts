@@ -7,6 +7,28 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 /** 2xx response codes an operation is checked for, in precedence order. Shared by both generators since this is a property of OpenAPI, not of a target language. */
 export const SUCCESS_CODES = ['200', '201', '202', '203', '204'] as const;
 
+/**
+ * The content map of the success response an operation's method returns: the first of `SUCCESS_CODES` that declares
+ * content. Undefined when the method returns nothing, which a `204` without content settles at once. Shared, so the
+ * document analysis names the inline response type of the same response a generator types.
+ */
+export const findSuccessContent = (
+  doc: OpenAPIV3.Document,
+  responses: OpenAPIV3.ResponsesObject | undefined,
+): Record<string, OpenAPIV3.MediaTypeObject> | undefined => {
+  for (const code of SUCCESS_CODES) {
+    const rawResponse = responses?.[code];
+    if (!rawResponse) continue;
+    const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+    if (!content) {
+      if (code === '204') return undefined;
+      continue;
+    }
+    if (Object.keys(content).length > 0) return content;
+  }
+  return undefined;
+};
+
 /** True for 4xx, 5xx, or `default` — same "shared, language-neutral" reasoning as `SUCCESS_CODES`. */
 export const isErrorCode = (code: string): boolean =>
   code.startsWith('4') || code.startsWith('5') || code === 'default';
@@ -40,64 +62,6 @@ export interface RawOperation {
   description?: string;
   deprecated?: boolean;
 }
-
-/**
- * Strips a leading `<tag>_` (compared case-insensitively) from an operationId. NSwag and ASP.NET controllers name
- * operations `{Controller}_{Action}` so the ids stay unique document-wide, but inside the `{Controller}Client` the
- * prefix only repeats the class name. Nothing is stripped when nothing non-empty would remain.
- */
-export const stripTagPrefix = (operationId: string, tag: string): string => {
-  const prefixLength = tag.length + 1;
-  if (operationId.length <= prefixLength) return operationId;
-  const remainder = operationId.slice(prefixLength);
-  // A remainder starting with a digit (`Reports_2024Summary`) or holding no letter or digit at all (`Pets__`) is no
-  // method name; the full id is (`reports2024Summary`, `pets`).
-  if (/^[0-9]/.test(remainder) || !/[a-zA-Z0-9]/.test(remainder)) return operationId;
-  return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase() ? remainder : operationId;
-};
-
-/**
- * The method names of one client's operations, in order: the name `resolveName` gives each stripped operationId,
- * except where stripping is what causes a clash. A stripped name that is a member of the generated base class
- * (`Messages_Send` would hide C#'s `SendAsync`), or that two operations of the client share (`Pets_Get` and `Get`),
- * falls back to the full id's name. Stripping is a convenience and never turns a working spec into a failing one;
- * a clash the full ids have too is left for `assertUniqueMethodNames` to report.
- */
-export const methodNamesForTag = <T extends Pick<RawOperation, 'operationId' | 'untagged'>>(
-  ops: T[],
-  tag: string,
-  resolveName: (op: T, operationId: string | undefined) => string,
-  baseMembers: ReadonlySet<string>,
-): string[] => {
-  const full = ops.map((op) => resolveName(op, op.operationId));
-  const names = ops.map((op, i) => {
-    const name = resolveName(op, operationIdForTag(op, tag));
-    return baseMembers.has(name) ? full[i]! : name;
-  });
-  // A fallback can clash with another operation's stripped name (`Pets_List` -> `petsList` next to `Pets_PetsList`),
-  // so repeat until stable. Each operation falls back at most once, so this ends.
-  for (let changed = true; changed; ) {
-    changed = false;
-    const uses = new Map<string, number>();
-    for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
-    names.forEach((name, i) => {
-      if (uses.get(name)! > 1 && name !== full[i]) {
-        names[i] = full[i]!;
-        changed = true;
-      }
-    });
-  }
-  return names;
-};
-
-/**
- * The operationId an operation is named from inside the client of `tag`, language-neutral and not yet cased.
- * An untagged operation lives in the default client, which is not named after a tag, so nothing is stripped.
- */
-export const operationIdForTag = (
-  op: Pick<RawOperation, 'operationId' | 'untagged'>,
-  tag: string,
-): string | undefined => (op.operationId === undefined || op.untagged ? op.operationId : stripTagPrefix(op.operationId, tag));
 
 /** Last non-template path segment (skips `{param}` segments), uncased. Null for "/" or a template-only/empty path; each language applies its own casing. */
 export const lastPathSegment = (path: string): string | null => {
@@ -233,29 +197,6 @@ export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]
   }
 
   return groups;
-};
-
-/**
- * Throws when two tags map to the same generated client file, which would otherwise make the later
- * one silently overwrite the earlier (`pets` and `Pets`, `user-profile` and `user_profile`).
- * Returns each tag's file name so the caller does not derive it a second time.
- */
-export const resolveClientFileNames = (tags: Iterable<string>, fileNameOf: (tag: string) => string): Map<string, string> => {
-  const tagByFile = new Map<string, string>();
-  const fileByTag = new Map<string, string>();
-  for (const tag of tags) {
-    const fileName = fileNameOf(tag);
-    const first = tagByFile.get(fileName);
-    if (first !== undefined) {
-      throw new Error(
-        `Tags '${first}' and '${tag}' both map to the generated client file '${fileName}', so one would overwrite the other. ` +
-          `Rename one of the tags in the OpenAPI spec.`,
-      );
-    }
-    tagByFile.set(fileName, tag);
-    fileByTag.set(tag, fileName);
-  }
-  return fileByTag;
 };
 
 /** One operation's resolved method name, with what identifies it in an error message. */

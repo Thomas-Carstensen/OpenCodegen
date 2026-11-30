@@ -1,0 +1,185 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Hostile text fixture",
+    "version": "1.0.0",
+    "description": "Spec text is untrusted input. Every string below that reaches generated code carries a payload: in TypeScript it throws when the generated module is imported, in C# it is '#error injected' on a line of its own. The smoke tests generate, import and compile this spec, so a payload that escapes its comment or string literal fails them."
+  },
+  "tags": [
+    {
+      "name": "hostile-text",
+      "description": "*/ static { throw new Error(\"injected\") } /* <b>&amp;</b>\r#error injected\n#error injected\r\n#error injected\u0085#error injected\u2028#error injected\u2029#error injected"
+    }
+  ],
+  "paths": {
+    "/hostile/it's \"quoted\" \\ `tick` $globalThis */\u2028#error injected/{id}": {
+      "get": {
+        "tags": ["hostile-text"],
+        "operationId": "get'Hostile\"\u2028#error injected",
+        "summary": "*/ static { throw new Error(\"injected\") } /* <b>&amp;</b>\r#error injected\n#error injected\r\n#error injected\u0085#error injected\u2028#error injected\u2029#error injected",
+        "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected\u2028#error injected",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected\u2028#error injected",
+            "example": "*/ static { throw new Error(\"injected\") } /*",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "q'uery\"\\`${globalThis.injected()}`\u2028#error injected",
+            "in": "query",
+            "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "X-Req'uired\"\\`${globalThis.injected()}`\u2028#error injected",
+            "in": "header",
+            "required": true,
+            "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected\u0085#error injected",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "X-Opt'ional\"\\`${globalThis.injected()}`\u0085#error injected",
+            "in": "header",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "c'ook\"\\`${globalThis.injected()}`ie\u2029#error injected",
+            "in": "cookie",
+            "required": true,
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "t'heme\"\\`${globalThis.injected()}`\r\n#error injected",
+            "in": "cookie",
+            "schema": {"type": "string"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected\u2028#error injected",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Hostile"}}}
+          }
+        }
+      }
+    },
+    "/hostile-json": {
+      "put": {
+        "tags": ["hostile-text"],
+        "operationId": "putHostile",
+        "requestBody": {
+          "required": true,
+          "description": "*/ static { throw new Error(\"injected\") } /*\r#error injected\u2028#error injected",
+          "content": {
+            "application/json; profile=\"it's\\`${globalThis.injected()}`\u2028#error injected\"": {
+              "schema": {"$ref": "#/components/schemas/Hostile"}
+            }
+          }
+        },
+        "responses": {"204": {"description": "No Content"}}
+      }
+    },
+    "/hostile-upload": {
+      "post": {
+        "tags": ["hostile-text"],
+        "operationId": "uploadHostile",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fi'eld\"\\`${globalThis.injected()}`\u2028#error injected": {"type": "string"},
+                  "file": {"type": "string", "format": "binary"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {"204": {"description": "No Content"}}
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Hostile": {
+        "description": "*/ throw new Error(\"injected\"); /* <b>&amp;</b>\r#error injected\n#error injected\r\n#error injected\u0085#error injected\u2028#error injected\u2029#error injected",
+        "type": "object",
+        "required": ["shape"],
+        "properties": {
+          "it's \"quoted\" \\ `${globalThis.injected()}` */\u2028#error injected": {
+            "type": "string",
+            "description": "*/ throw new Error(\"injected\"); /*\r#error injected\u2028#error injected",
+            "example": "*/ throw new Error(\"injected\"); /*"
+          },
+          "status": {
+            "type": "string",
+            "description": "An inline enum whose values carry the payloads.",
+            "enum": [
+              "alpha'); throw new Error(\"injected\"); ('",
+              "beta\"); throw new Error(\"injected\"); (\"",
+              "gamma\\",
+              "delta`${globalThis.injected()}`",
+              "epsilon\u2028#error injected",
+              "zeta\u0085#error injected",
+              "eta\r\n#error injected",
+              "theta\u0001\u001b"
+            ]
+          },
+          "level": {"$ref": "#/components/schemas/HostileLevel"},
+          "constant": {
+            "const": "c'o\"n\\st`${globalThis.injected()}`\u2028#error injected"
+          },
+          "shape": {"$ref": "#/components/schemas/HostileShape"}
+        }
+      },
+      "HostileLevel": {
+        "description": "*/ throw new Error(\"injected\"); /*\r#error injected\u0085#error injected",
+        "type": "string",
+        "enum": [
+          "alpha'); throw new Error(\"injected\"); ('",
+          "beta\"); throw new Error(\"injected\"); (\"",
+          "gamma\\",
+          "delta`${globalThis.injected()}`",
+          "epsilon\u2028#error injected",
+          "zeta\u0085#error injected",
+          "eta\r\n#error injected",
+          "theta\u0001\u001b"
+        ]
+      },
+      "HostileShape": {
+        "description": "*/ throw new Error(\"injected\"); /*\u2029#error injected",
+        "oneOf": [
+          {"$ref": "#/components/schemas/HostileCircle"},
+          {"$ref": "#/components/schemas/HostileSquare"}
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "ci'rcle\"); throw new Error(\"injected\"); (\"\\\u2028#error injected": "#/components/schemas/HostileCircle",
+            "sq`${globalThis.injected()}`uare\u0085#error injected": "#/components/schemas/HostileSquare"
+          }
+        }
+      },
+      "HostileCircle": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string"},
+          "radius": {"type": "number"}
+        }
+      },
+      "HostileSquare": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string"},
+          "side": {"type": "number"}
+        }
+      }
+    }
+  }
+}

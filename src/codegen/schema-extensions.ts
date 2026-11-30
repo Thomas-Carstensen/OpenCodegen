@@ -69,3 +69,22 @@ export const readEnumVarNames = (
   }
   return raw;
 };
+
+/**
+ * Throws naming the first `x-enum-varnames` entry that is not a plain identifier in the target
+ * language. The entries are emitted verbatim as member names: sanitising them could merge two
+ * names, and spec text is never written into code unchecked.
+ */
+export const assertEnumVarNamesAreIdentifiers = (
+  varNames: string[],
+  enumName: string,
+  language: string,
+  isIdentifier: (name: string) => boolean,
+): void => {
+  const invalid = varNames.find((name) => !isIdentifier(name));
+  if (invalid === undefined) return;
+  throw new Error(
+    `Schema '${enumName}': the 'x-enum-varnames' entry ${JSON.stringify(invalid)} is not a valid ${language} identifier ` +
+      `(or is a reserved word). Each entry becomes an enum member name as written, so fix it in the spec.`,
+  );
+};

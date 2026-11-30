@@ -5,5 +5,7 @@ export type {
   CSharpConfig,
   CodegenConfig,
   CSharpCodegenConfig,
+  NamingHooks,
+  OperationNameInput,
   TargetLanguage,
 } from './config/schema.js';

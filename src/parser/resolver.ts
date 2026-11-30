@@ -115,7 +115,7 @@ export const resolveRef = <T>(doc: OpenAPIV3.Document, ref: string): T => {
     );
   }
 
-  const path = ref.slice(2).split('/');
+  const path = ref.slice(2).split('/').map((segment) => decodePointerSegment(segment, ref));
   let current: unknown = doc;
 
   for (const segment of path) {
@@ -154,12 +154,32 @@ export const isRef = (obj: unknown): obj is OpenAPIV3.ReferenceObject => {
 
 const SCHEMA_REF_PREFIX = '#/components/schemas/';
 
-/** The `$ref` string of a `components.schemas` entry; the inverse of `extractRefName`. */
-export const schemaRef = (name: string): string => `${SCHEMA_REF_PREFIX}${name}`;
+/**
+ * One segment of a `$ref`'s JSON Pointer as the key it names. The pointer sits in a URI fragment, so it is
+ * percent-decoded first and then JSON-Pointer-unescaped (`~1` is `/`, `~0` is `~`, in that order, RFC 6901).
+ * Converters such as swagger2openapi write springfox names like `Page«List«Item»»` in either form.
+ */
+const decodePointerSegment = (segment: string, ref: string): string => {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    throw new Error(`Invalid $ref "${ref}": "${segment}" is not valid percent-encoding.`);
+  }
+  return decoded.replace(/~1/g, '/').replace(/~0/g, '~');
+};
 
-/** Schema name from a `#/components/schemas/...` $ref, or null if it doesn't match. */
+/** The inverse of `decodePointerSegment`: a key written as one pointer segment of a URI fragment. */
+const encodePointerSegment = (key: string): string => encodeURIComponent(key.replace(/~/g, '~0').replace(/\//g, '~1'));
+
+/** The `$ref` string of a `components.schemas` entry; the inverse of `extractRefName`. */
+export const schemaRef = (name: string): string => `${SCHEMA_REF_PREFIX}${encodePointerSegment(name)}`;
+
+/** Schema name (the `components.schemas` key, decoded) from a `#/components/schemas/...` $ref, or null if it doesn't match. */
 export const extractRefName = (ref: string): string | null =>
-  ref.startsWith(SCHEMA_REF_PREFIX) && ref.length > SCHEMA_REF_PREFIX.length ? ref.slice(SCHEMA_REF_PREFIX.length) : null;
+  ref.startsWith(SCHEMA_REF_PREFIX) && ref.length > SCHEMA_REF_PREFIX.length
+    ? decodePointerSegment(ref.slice(SCHEMA_REF_PREFIX.length), ref)
+    : null;
 
 /**
  * Resolve a value that might be a reference or a direct value.
@@ -169,6 +189,44 @@ export const resolveIfRef = <T>(doc: OpenAPIV3.Document, value: T | OpenAPIV3.Re
     return resolveRef<T>(doc, value.$ref);
   }
   return value;
+};
+
+/** One property of a schema as `mergeAllOf` collects it. */
+export interface MergedProperty {
+  name: string;
+  schema: SchemaOrRef;
+  /** Listed in the `required` of any part that was merged. */
+  required: boolean;
+  /** The component schema that declares the property, which names inline types synthesised from it. */
+  owner: string;
+}
+
+/**
+ * Every property a schema declares, its `allOf` members' first (recursively, in member order) and its own
+ * `properties` last. On a name clash the later declaration replaces the earlier in place, so a schema's own
+ * property replaces its members'. A `$ref` member's properties are owned by the referenced schema, an inline
+ * member's by the schema holding the `allOf`. A reference cycle stops at the schema already being merged.
+ */
+export const mergeAllOf = (doc: OpenAPIV3.Document, owner: string, schema: SchemaOrRef): MergedProperty[] => {
+  const properties = new Map<string, MergedProperty>();
+  const required = new Set<string>();
+
+  const visit = (currentOwner: string, current: SchemaOrRef, seen: Set<string>): void => {
+    if (isRef(current)) {
+      const name = extractRefName(current.$ref);
+      if (name === null || seen.has(name)) return;
+      visit(name, resolveRef<OpenAPIV3.SchemaObject>(doc, current.$ref), new Set([...seen, name]));
+      return;
+    }
+    for (const member of current.allOf ?? []) visit(currentOwner, member, seen);
+    for (const [name, propertySchema] of Object.entries(current.properties ?? {})) {
+      properties.set(name, {name, schema: propertySchema, required: false, owner: currentOwner});
+    }
+    for (const name of current.required ?? []) required.add(name);
+  };
+
+  visit(owner, schema, isRef(schema) ? new Set() : new Set([owner]));
+  return [...properties.values()].map((property) => ({...property, required: required.has(property.name)}));
 };
 
 /** Whether a schema can be null, and the schema its type comes from once the nullability is taken out. */

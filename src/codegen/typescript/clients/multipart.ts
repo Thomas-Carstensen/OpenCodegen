@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../config/schema.js';
 import {getNonNullTypes, isNestedObjectSchema, resolveIfRef} from '../../../parser/resolver.js';
-import type {GenericsClassification} from '../../generics.js';
+import type {DocumentAnalysis} from '../../document-analysis.js';
 import {formatPropertyName} from '../types.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
@@ -22,7 +22,7 @@ export const getMultipartBodyType = (
   multipartContent: OpenAPIV3.MediaTypeObject,
   operationId: string,
   config: CodegenConfig,
-  generics: GenericsClassification,
+  analysis: DocumentAnalysis,
   doc: OpenAPIV3.Document,
 ): MultipartBodyType => {
   const schema = multipartContent.schema;
@@ -45,7 +45,7 @@ export const getMultipartBodyType = (
   // A field that is a `$ref` keeps its name (an enum stays the enum, not its `string`); `fieldTypeOf` is that rule.
   const fieldTypeOf = (field: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject): string => {
     const resolvedField = resolveIfRef<OpenAPIV3.SchemaObject>(doc, field);
-    return resolvedField.format === 'binary' ? 'Blob' : getTypeFromSchema(field, config, generics);
+    return resolvedField.format === 'binary' ? 'Blob' : getTypeFromSchema(field, config, analysis);
   };
 
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {

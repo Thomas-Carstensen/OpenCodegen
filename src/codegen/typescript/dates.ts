@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, isNullBranch, schemaRef, withType} from '../../parser/resolver.js';
+import {isRef, extractRefName, getNonNullTypes, hasFixedProperties, isNullBranch, schemaRef, withType} from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
 
@@ -176,7 +176,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     }
 
     if ((schema as Schema31).const !== undefined || schema.enum) return null;
-    if (schema.allOf) return analyseAllOf(schema.allOf, scope);
+    if (schema.allOf) return analyseAllOf(schema, schema.allOf, scope);
 
     const variants = schema.oneOf ?? schema.anyOf;
     if (variants) return analyseUnion(schema, variants, scope);
@@ -222,9 +222,12 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     return analysed(layout, {...reach, params: new Set(args.flatMap((arg) => (arg ? [...arg.params] : [])))});
   };
 
-  const analyseAllOf = (members: Schema[], scope: Scope): Analysed | null => {
+  /** The members, and the schema's own properties beside the `allOf`, which the type emitter declares too. */
+  const analyseAllOf = (schema: OpenAPIV3.SchemaObject, members: Schema[], scope: Scope): Analysed | null => {
+    const ownProperties = hasFixedProperties(schema) ? analyseObject({properties: schema.properties}, scope) : null;
     const reached = members
       .map((member, index) => analyse(member, {...scope, location: `${scope.location}.allOf[${index}]`}))
+      .concat(ownProperties)
       .filter((member) => member !== null);
     if (reached.length <= 1) return reached[0] ?? null;
     return {layout: {kind: 'all', members: reached.map((member) => member.layout)}, ...mergeReach(reached)};

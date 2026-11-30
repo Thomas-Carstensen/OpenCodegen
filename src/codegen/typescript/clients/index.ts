@@ -1,9 +1,8 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../../config/schema.js';
+import type {CodegenConfig, ResolvedCodegenConfig} from '../../../config/schema.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
-import type {GenericsClassification} from '../../generics.js';
-import {toKebabCase, toPascalCase} from '../types.js';
-import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode, resolveClientFileNames} from '../../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode} from '../../operations.js';
+import {clientNames} from '../../naming.js';
 import {nameOperationsForTag, parseOperations, type ParsedOperation} from './operations.js';
 import {getTypeFromSchema, extractImportedTypes, getErrorResponseType, mentionsDayjs} from './type-resolution.js';
 import {generateMethod} from './method.js';
@@ -23,7 +22,7 @@ export const collectErrorTypes = (
     for (const [code, response] of Object.entries(raw.responses ?? {})) {
       if (!isErrorCode(code)) continue;
 
-      const errorType = getErrorResponseType(response, config, analysis.generics, doc);
+      const errorType = getErrorResponseType(response, config, analysis, doc);
       if (errorType && errorType !== 'unknown') {
         errorTypes.add(errorType);
       }
@@ -46,8 +45,8 @@ interface ClientClass {
 const generateClientClass = (
   tag: string,
   operations: ParsedOperation[],
-  config: Required<CodegenConfig>,
-  generics: GenericsClassification,
+  config: ResolvedCodegenConfig,
+  analysis: DocumentAnalysis,
   layouts: LayoutPool,
 ): ClientClass => {
   const typesUsed = new Set<string>();
@@ -58,7 +57,7 @@ const generateClientClass = (
   };
 
   const {clientSuffix: suffix} = config;
-  const className = `${toPascalCase(tag)}${suffix}`;
+  const {className} = clientNames(analysis.names, tag);
 
   assertUniqueMethodNames(
     className,
@@ -66,7 +65,7 @@ const generateClientClass = (
     TS_BASE_CLIENT_MEMBERS,
     `Base${suffix}`,
   );
-  const methods = operations.map((op) => generateMethod(op, config, generics, layouts));
+  const methods = operations.map((op) => generateMethod(op, config, analysis, layouts));
 
   for (const op of operations) {
     if (op.responseType !== 'void' && op.responseType !== 'unknown') useType(op.responseType);
@@ -78,7 +77,7 @@ const generateClientClass = (
     // Params (query/path/header/cookie) may also reference named schemas.
     for (const param of op.parameters) {
       if (!param.schema) continue;
-      const paramType = getTypeFromSchema(param.schema, config, generics);
+      const paramType = getTypeFromSchema(param.schema, config, analysis);
       if (paramType !== 'unknown') useType(paramType);
     }
   }
@@ -98,7 +97,7 @@ const generateClientClass = (
  */
 export const generateClients = (
   doc: OpenAPIV3.Document,
-  config: Required<CodegenConfig>,
+  config: ResolvedCodegenConfig,
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
 ): Map<string, string> => {
@@ -108,11 +107,10 @@ export const generateClients = (
   const operations = parseOperations(doc, config, analysis, dateAnalysis);
   const grouped = groupOperationsByTag(operations);
 
-  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${toKebabCase(tag)}-client.ts`);
   for (const [tag, tagOps] of grouped) {
-    const ops = nameOperationsForTag(tagOps, tag);
+    const ops = nameOperationsForTag(tagOps, tag, analysis.names);
     const layouts = createLayoutPool();
-    const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, config, analysis.generics, layouts);
+    const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, config, analysis, layouts);
     const layoutDeclarations = layouts.declarations();
     const formatsDateParams = ops.some((op) => (op.dates?.params.size ?? 0) > 0);
 
@@ -140,7 +138,7 @@ export const generateClients = (
 
     imports.push('');
 
-    const fileName = fileNames.get(tag)!;
+    const fileName = `${clientNames(analysis.names, tag).fileStem}-client.ts`;
     const layoutBlock = layoutDeclarations.length > 0 ? [...layoutDeclarations, ''] : [];
     const content = [...imports, ...layoutBlock, clientCode, ''].join('\n');
     files.set(fileName, content);

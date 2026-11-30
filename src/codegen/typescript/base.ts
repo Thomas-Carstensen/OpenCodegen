@@ -1,4 +1,4 @@
-import type {CodegenConfig} from '../../config/schema.js';
+import type {CodegenConfig, ResolvedCodegenConfig} from '../../config/schema.js';
 import {extractImportedTypes} from './clients/type-resolution.js';
 
 /**
@@ -6,7 +6,7 @@ import {extractImportedTypes} from './clients/type-resolution.js';
  */
 export interface GenerateBaseOptions {
   /** With its defaults applied, so no option is read as optional here. */
-  config: Required<CodegenConfig>;
+  config: ResolvedCodegenConfig;
   /** Error response types collected from the spec */
   errorTypes?: Set<string>;
   /** Whether a generated `dates.ts` exists for the base to import its layout map from. */
@@ -29,11 +29,42 @@ const dateObjectTypeOf = (config: CodegenConfig): DateObjectType => {
 export const TS_BASE_CLIENT_MEMBERS: ReadonlySet<string> = new Set(['config', 'request', 'constructor']);
 
 /**
+ * The type names the generated `base.ts` declares at module level. It imports the error body types from `types.ts`,
+ * and a client file imports from both, so no schema, tag or inline type may take one. The date names are declared
+ * only when dates are objects, and `Dayjs` is imported from the dayjs package. A test reads the emitted base and fails
+ * if it declares a type missing from this list.
+ */
+export const tsGeneratedTypeNames = (config: Pick<ResolvedCodegenConfig, 'clientSuffix' | 'dateType'>): string[] => [
+  `Base${config.clientSuffix}`,
+  'ApiConfig',
+  'ApiError',
+  'ApiErrorBody',
+  'HeadersInit',
+  'JsonReviver',
+  'JsonReplacer',
+  ...(config.dateType === 'string'
+    ? []
+    : [
+        'DateKind',
+        'DateDirection',
+        'DateLayout',
+        'ObjectDateLayout',
+        'ArrayDateLayout',
+        'RefDateLayout',
+        'ParamDateLayout',
+        'UnionDateLayout',
+        'AllDateLayout',
+        'BoundDateLayout',
+      ]),
+  ...(config.dateType === 'dayjs' ? ['Dayjs'] : []),
+];
+
+/**
  * Generate the base client file containing BaseClient, ApiConfig, and ApiError. With dates as objects it also holds
  * the date layout type, the walker that converts payloads along a layout, the flavour's date adapter and the
  * parameter formatter; with `dateType: 'string'` none of that is emitted.
  */
-export const generateBase = (configOrOptions: Required<CodegenConfig> | GenerateBaseOptions): string => {
+export const generateBase = (configOrOptions: ResolvedCodegenConfig | GenerateBaseOptions): string => {
   // Support both old signature (config) and new signature (options)
   const options: GenerateBaseOptions =
     'config' in configOrOptions ? configOrOptions : {config: configOrOptions};

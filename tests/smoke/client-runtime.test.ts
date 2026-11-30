@@ -137,9 +137,10 @@ afterAll(() => {
 describe('reading a success response by its content type', () => {
   let client: ThingsClient;
 
+  // Generating, formatting and importing a client outlasts bun's 5s hook default on a loaded machine.
   beforeAll(async () => {
     client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-  });
+  }, 60_000);
 
   test('a declared binary type such as .xlsx is returned as a Blob, not parsed as JSON', async () => {
     stubFetch(new Uint8Array([80, 75, 3, 4]), {headers: {'content-type': XLSX}});
@@ -440,7 +441,7 @@ describe('an error carries the server text', () => {
 
   beforeAll(async () => {
     client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-  });
+  }, 60_000);
 
   test('the message ends with the response text and the typed body is still parsed', async () => {
     stubJson({title: 'Name is required'}, 400, 'application/problem+json');

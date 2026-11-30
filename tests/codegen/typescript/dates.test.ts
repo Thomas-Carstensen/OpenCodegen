@@ -146,6 +146,18 @@ describe('analyzeDateLayouts', () => {
 
       expect(layouts.get('Derived')).toEqual({kind: 'object', properties: {endsOn: 'date'}});
     });
+
+    test("covers the schema's own properties beside the allOf, as the type emitter declares them", () => {
+      const layouts = layoutsOf({
+        Event: withDate,
+        Derived: {allOf: [ref('Event')], properties: {endsOn: date}},
+      });
+
+      expect(layouts.get('Derived')).toEqual({
+        kind: 'all',
+        members: [{kind: 'ref', name: 'Event'}, {kind: 'object', properties: {endsOn: 'date'}}],
+      });
+    });
   });
 
   describe('discriminated unions', () => {

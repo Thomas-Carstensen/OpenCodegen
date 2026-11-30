@@ -1,3 +1,5 @@
+import {enumMemberIdentifier} from '../../naming.js';
+
 /**
  * Convert snake_case or kebab-case to camelCase.
  */
@@ -13,46 +15,71 @@ export const toPascalCase = (str: string): string => {
   return camel.charAt(0).toUpperCase() + camel.slice(1);
 };
 
-/**
- * Convert a tag or name to kebab-case for file names: word boundaries come from case
- * changes as well as separators, so `AuditLog` → `audit-log` and `HTTPServer` → `http-server`.
- */
-export const toKebabCase = (str: string): string =>
-  str
-    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-
 /** Whether a string is a valid JavaScript/TypeScript identifier. */
 export const isValidIdentifier = (str: string): boolean => {
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(str);
 };
 
-/** Quotes a property name if it isn't a valid identifier. */
+/**
+ * Words JavaScript forbids as a binding name in strict code, which class bodies and modules always are. A path
+ * parameter named `new` or `class` would otherwise be emitted as an argument and fail to parse.
+ */
+export const JS_RESERVED_WORDS: ReadonlySet<string> = new Set([
+  'arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
+  'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
+  'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
+  'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+]);
+
+/** Whether a name can be emitted as written where TypeScript expects an identifier: identifier-shaped and not reserved. */
+export const isPlainIdentifier = (name: string): boolean => isValidIdentifier(name) && !JS_RESERVED_WORDS.has(name);
+
+/**
+ * A spec name emitted as a TypeScript identifier as it is: a generic type parameter from `$dynamicAnchor`, which
+ * must match its `$dynamicRef`s exactly and so is not a name the name table owns. Spec text is untrusted, so a name
+ * that is not identifier-shaped throws naming `origin` rather than being written into the code.
+ */
+export const verbatimIdentifier = (name: string, origin: string): string => {
+  if (!isValidIdentifier(name)) {
+    throw new Error(
+      `${origin} ${JSON.stringify(name)} is not a valid TypeScript identifier, so OpenCodegen cannot emit it. ` +
+        `Rename it in the OpenAPI spec.`,
+    );
+  }
+  return name;
+};
+
+/**
+ * A string literal, always quoted: the only path for a spec string into a TypeScript string (enum and `const`
+ * values, discriminator literals, wire names, header names, computed keys). `JSON.stringify` escapes every quote,
+ * backslash and line break, and a JSON string is a valid JavaScript string. Prettier normalises the quote style on
+ * output. Use it inside computed access (`obj["x"]`) too, where `formatPropertyName`'s bare identifier would be a
+ * reference to an undeclared variable.
+ */
+export const quotedKey = (value: string): string => JSON.stringify(value);
+
+/** A property name as declared: bare when it is a valid identifier, otherwise an escaped string literal. */
 export const formatPropertyName = (name: string): string => {
   if (isValidIdentifier(name)) {
     return name;
   }
-  return `'${name.replace(/'/g, "\\'")}'`;
+  return quotedKey(name);
 };
 
 /**
- * A string-literal key, always quoted. Use inside computed access (`obj["x"]`) and wherever a
- * wire name must survive verbatim — unlike `formatPropertyName`, which leaves an
- * identifier-shaped name bare. Bare is right when declaring a property, but inside `[...]` it
- * is a reference to an undeclared variable. Prettier normalises the quote style on output.
+ * Spec text made safe inside a `/** ... *\/` comment: the only path for a spec string into a TypeScript comment.
+ * A `*\/` in the text would end the comment and turn the rest into code, so it is written `*\/`.
  */
-export const quotedKey = (name: string): string => JSON.stringify(name);
+export const jsDocText = (text: string): string => text.replace(/\*\//g, '*\\/');
 
 /** Formats a description as a JSDoc comment; empty string if none provided. */
 export const formatJsDoc = (description: string | undefined, indent: string = ''): string => {
   if (!description) return '';
 
-  const lines = description.split('\n');
+  const safe = jsDocText(description);
+  const lines = safe.split('\n');
   if (lines.length === 1) {
-    return `${indent}/** ${description} */\n`;
+    return `${indent}/** ${safe} */\n`;
   }
 
   const formatted = lines.map((line) => `${indent} * ${line}`).join('\n');
@@ -71,31 +98,15 @@ export const enumKeyedRecordType = (enumTypeName: string, valueType: string): st
   `Partial<Record<${dictionaryKeyTypeName(enumTypeName)}, ${valueType}>>`;
 
 /**
- * Convert enum value to a valid identifier for const object keys.
- * e.g., 'active' -> 'Active', 'in_progress' -> 'InProgress', 1 -> '_1'
+ * An enum value's key in a const object or TS enum, by the member rule both languages share (`enumMemberIdentifier`):
+ * `active` -> `Active`, `in_progress` -> `InProgress`, `1` -> `_1`, `""` -> `Empty`, `æble` -> `Æble`.
  */
-export const enumValueToKey = (value: string | number): string => {
-  const strValue = String(value);
+export const enumValueToKey = (value: string | number): string => enumMemberIdentifier(value);
 
-  if (typeof value === 'number' || /^-?\d+$/.test(strValue)) {
-    return `_${strValue.replace('-', 'Neg')}`;
-  }
-
-  if (/^[a-z_-]+$/i.test(strValue)) {
-    return toPascalCase(strValue);
-  }
-
-  const cleaned = strValue.replace(/[^a-zA-Z0-9_]/g, '_');
-  if (/^[0-9]/.test(cleaned)) {
-    return `_${cleaned}`;
-  }
-  return toPascalCase(cleaned);
-};
-
-/** Formats an enum value for TypeScript output — strings quoted, numbers not. */
+/** Formats an enum value for TypeScript output — strings as escaped string literals, numbers bare. */
 export const formatEnumValue = (value: string | number): string => {
   if (typeof value === 'number') {
     return String(value);
   }
-  return `'${value}'`;
+  return quotedKey(value);
 };
