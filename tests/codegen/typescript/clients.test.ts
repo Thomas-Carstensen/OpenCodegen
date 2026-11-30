@@ -183,7 +183,7 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('async createPet(body: Pet, requestOptions?:');
+    expect(content).toContain('async createPet(body?: Pet, requestOptions?:');
     expect(content).toContain('body, headers: requestOptions?.headers');
     expect(content).toContain('signal: requestOptions?.signal');
   });
@@ -340,7 +340,7 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('requestOptions?: { headers?: Record<string, string>; signal?: AbortSignal }');
+    expect(content).toContain('requestOptions?: RequestOptions');
     expect(content).toContain('headers: requestOptions?.headers');
     expect(content).toContain('signal: requestOptions?.signal');
   });
@@ -1198,6 +1198,18 @@ describe('query array style/explode serialization', () => {
     expect(content).toContain('.join("|")');
   });
 
+  test('the override uses a plain key for an identifier-shaped name and a quoted one otherwise, with no params?. inside the params test (T13)', () => {
+    const pipe = (name: string) =>
+      ({name, in: 'query', style: 'pipeDelimited', schema: {type: 'array', items: {type: 'integer'}}}) as unknown as OpenAPIV3.ParameterObject;
+    const doc = createDoc({'/items': {get: {tags: ['items'], operationId: 'listItems', parameters: [pipe('ids'), pipe('page-ids')], responses: {'200': {description: 'OK'}}}}});
+
+    const content = generateClients(doc, defaultConfig).get('items-client.ts')!;
+
+    expect(content).toContain('...(params.ids !== undefined ? { ids: (params.ids as unknown[]).map(String).join("|") } : {})');
+    expect(content).toContain('...(params["page-ids"] !== undefined ? { "page-ids": (params["page-ids"] as unknown[]).map(String).join("|") } : {})');
+    expect(content).not.toContain('params?.');
+  });
+
   test('an OAS 3.1 nullable array (type: [array, null]) still honors its declared style', () => {
     // Regression: a bare `schema.type === 'array'` check missed this form and silently dropped the style.
     const doc = createDoc({
@@ -1379,7 +1391,7 @@ describe('path parameter encoding and naming', () => {
     });
     const content = generateClients(doc, defaultConfig).get('things-client.ts')!;
 
-    expect(content).toContain('async put(bodyParam: string, body: string');
+    expect(content).toContain('async put(bodyParam: string, body?: string');
     expect(content).toContain('encodeURIComponent(String(bodyParam))');
   });
 
@@ -2081,7 +2093,7 @@ describe('multipart/form-data request body', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('body: Pet');
+    expect(content).toContain('body?: Pet');
     expect(content).not.toContain('multipart: true');
   });
 });
@@ -2312,7 +2324,7 @@ describe('date parameter formatting', () => {
   const content = generateClients(doc, {...defaultConfig, dateType: 'Date'}).get('days-client.ts')!;
 
   test('imports the formatter from the base', () => {
-    expect(content).toContain("import { BaseClient, formatDateParam } from './base.js';");
+    expect(content).toContain("import { BaseClient, formatDateParam, type RequestOptions } from './base.js';");
   });
 
   test('formats path, required header and required cookie params, array items one by one', () => {
@@ -2322,9 +2334,9 @@ describe('date parameter formatting', () => {
   });
 
   test('overrides the date keys in the query object, before the explode or join logic', () => {
-    expect(content).toContain(`...(params?.["from"] !== undefined ? { ["from"]: formatDateParam(params["from"], 'date-time') } : {})`);
-    expect(content).toContain(`...(params?.["days"] !== undefined ? { ["days"]: params["days"].map((v) => formatDateParam(v, 'date')) } : {})`);
-    expect(content).toContain(`{ ["stamps"]: params["stamps"].map((v) => formatDateParam(v, 'date-time')).join("|") }`);
+    expect(content).toContain(`...(params.from !== undefined ? { from: formatDateParam(params.from, 'date-time') } : {})`);
+    expect(content).toContain(`...(params.days !== undefined ? { days: params.days.map((v) => formatDateParam(v, 'date')) } : {})`);
+    expect(content).toContain(`{ stamps: params.stamps.map((v) => formatDateParam(v, 'date-time')).join("|") }`);
   });
 
   test('formats optional params inside the grouped header and cookie objects', () => {
@@ -2897,7 +2909,7 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
           tags: ['t'],
           operationId: 'getX',
           parameters: [
-            {name: 'Authorization', in: 'header', required: false, schema: {type: 'string'}},
+            {name: 'Tenant', in: 'header', required: false, schema: {type: 'string'}},
             {name: 'sessionId', in: 'cookie', required: false, schema: {type: 'string'}},
             {name: 'page-size', in: 'query', required: false, schema: {type: 'integer'}},
           ] as unknown as import('openapi-types').OpenAPIV3.ParameterObject[],
@@ -2907,13 +2919,13 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
     });
 
   test('an identifier-shaped optional header/cookie name is quoted inside computed access', () => {
-    // Unquoted, `headerParams?.[Authorization]` is a reference to an undeclared variable —
+    // Unquoted, `headerParams?.[Tenant]` is a reference to an undeclared variable —
     // syntactically valid, so Prettier passes it and the consumer's tsc fails with TS2304.
     const content = generateClients(doc(), defaultConfig).get('t-client.ts')!;
 
-    expect(content).toContain('headerParams?.["Authorization"]');
+    expect(content).toContain('headerParams?.["Tenant"]');
     expect(content).toContain('cookieParams?.["sessionId"]');
-    expect(content).not.toMatch(/headerParams\?\.\[Authorization\]/);
+    expect(content).not.toMatch(/headerParams\?\.\[Tenant\]/);
     expect(content).not.toMatch(/cookieParams\?\.\[sessionId\]/);
   });
 
@@ -3088,7 +3100,7 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
     const content = generateClients(doc, defaultConfig).get('rooms-client.ts')!;
 
     expect(content).toContain('Promise<Partial<Record<RoomCategoryKey, string>>>');
-    expect(content).toContain('body: Partial<Record<RoomCategoryKey, string>>');
+    expect(content).toContain('body?: Partial<Record<RoomCategoryKey, string>>');
   });
 
   test('the key type is imported from types.js', () => {
@@ -3158,7 +3170,7 @@ describe('success response content types', () => {
     });
     const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
 
-    expect(content).toContain('async postX(body: unknown, requestOptions');
+    expect(content).toContain('async postX(body?: unknown, requestOptions');
     expect(content).toContain('{ body, headers');
   });
 
@@ -3188,10 +3200,10 @@ describe('the nullable wrapper at an operation call site', () => {
     expect(returnTypeOf({type: 'array', items: nullableRef('oneOf')})).toBe('Pet[]');
   });
 
-  test('a union of several non-null branches is not unwrapped', () => {
+  test('a union of several non-null branches is not unwrapped, so it is named as the operation response', () => {
     const union = {oneOf: [{$ref: '#/components/schemas/Pet'}, {type: 'string'}]} as OpenAPIV3.SchemaObject;
 
-    expect(returnTypeOf(union)).toBe('unknown');
+    expect(returnTypeOf(union)).toBe('GetXResponse');
   });
 });
 

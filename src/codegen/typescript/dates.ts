@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, hasFixedProperties, isNullBranch, schemaRef, withType} from '../../parser/resolver.js';
+import {isRef, extractRefName, getNonNullTypes, hasFixedProperties, isNullBranch, mergeAllOf, schemaRef, withType} from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
 
@@ -222,8 +222,17 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     return analysed(layout, {...reach, params: new Set(args.flatMap((arg) => (arg ? [...arg.params] : [])))});
   };
 
-  /** The members, and the schema's own properties beside the `allOf`, which the type emitter declares too. */
+  /**
+   * The members, and the schema's own properties beside the `allOf`, which the type emitter declares too. When an own
+   * property (or an inline member's) replaces a referenced member's, the type emitter omits the member's declaration,
+   * so the member's layout cannot be applied whole: the merged property list, own declarations last, is used instead.
+   */
   const analyseAllOf = (schema: OpenAPIV3.SchemaObject, members: Schema[], scope: Scope): Analysed | null => {
+    if (replacesMemberProperty(schema, members)) {
+      const merged = mergeAllOf(doc, '', schema);
+      const properties = Object.fromEntries(merged.map((property) => [property.name, property.schema]));
+      return analyseObject({properties, additionalProperties: schema.additionalProperties}, scope);
+    }
     const ownProperties = hasFixedProperties(schema) ? analyseObject({properties: schema.properties}, scope) : null;
     const reached = members
       .map((member, index) => analyse(member, {...scope, location: `${scope.location}.allOf[${index}]`}))
@@ -231,6 +240,15 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
       .filter((member) => member !== null);
     if (reached.length <= 1) return reached[0] ?? null;
     return {layout: {kind: 'all', members: reached.map((member) => member.layout)}, ...mergeReach(reached)};
+  };
+
+  /** Whether a property the schema or an inline member declares is also one a referenced member declares. */
+  const replacesMemberProperty = (schema: OpenAPIV3.SchemaObject, members: Schema[]): boolean => {
+    const own = new Set([
+      ...Object.keys(schema.properties ?? {}),
+      ...members.flatMap((member) => (isRef(member) ? [] : Object.keys(member.properties ?? {}))),
+    ]);
+    return members.some((member) => isRef(member) && mergeAllOf(doc, '', member).some((property) => own.has(property.name)));
   };
 
   const analyseUnion = (schema: OpenAPIV3.SchemaObject, variants: Schema[], scope: Scope): Analysed | null => {

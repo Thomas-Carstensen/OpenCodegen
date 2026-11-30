@@ -1,4 +1,5 @@
-export {createGenerationContext, generateTypes, generateInterface, schemaToTypeString} from './types/index.js';
+export {createGenerationContext, declareSchemas, renderTypesFile, generateTypes, generateInterface, schemaToTypeString} from './types/index.js';
+export {operationTypeString, needsOperationTypeName} from './types/operation-types.js';
 export {generateEnum} from './types/enums.js';
 export {
   toCamelCase,

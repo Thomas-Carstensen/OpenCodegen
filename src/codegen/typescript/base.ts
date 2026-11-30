@@ -39,7 +39,8 @@ export const tsGeneratedTypeNames = (config: Pick<ResolvedCodegenConfig, 'client
   'ApiConfig',
   'ApiError',
   'ApiErrorBody',
-  'HeadersInit',
+  'ApiHeaders',
+  'RequestOptions',
   'JsonReviver',
   'JsonReplacer',
   ...(config.dateType === 'string'
@@ -81,7 +82,7 @@ export const generateBase = (configOrOptions: ResolvedCodegenConfig | GenerateBa
     ...importLines(dateObject, hasDateLayouts, errorTypeList),
     ...hookTypeLines(),
     ...(dateObject ? dateRuntimeLines(dateObject, hasDateLayouts) : []),
-    ...apiConfigLines(dateObject !== null),
+    ...apiConfigLines(dateObject !== null, stripsNulls),
     ...apiErrorLines(errorTypeList),
     ...formDataLines(),
     ...fileNameLines(),
@@ -112,7 +113,7 @@ const hookTypeLines = (): string[] => [
   '/**',
   ' * Headers can be static, a sync function, or an async function.',
   ' */',
-  'export type HeadersInit =',
+  'export type ApiHeaders =',
   '  | Record<string, string>',
   '  | (() => Record<string, string>)',
   '  | (() => Promise<Record<string, string>>);',
@@ -128,6 +129,16 @@ const hookTypeLines = (): string[] => [
   ' * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify#the_replacer_parameter',
   ' */',
   'export type JsonReplacer = (key: string, value: unknown) => unknown;',
+  '',
+  '/**',
+  ' * Options every generated method takes last.',
+  ' */',
+  'export interface RequestOptions {',
+  '  /** Headers for this request only. They override the config headers, the `Accept` a method sends included. */',
+  '  headers?: Record<string, string>;',
+  '  /** Cancels the request when aborted. */',
+  '  signal?: AbortSignal;',
+  '}',
   '',
 ];
 
@@ -334,8 +345,11 @@ const dateParamFormatterLines = (dateObject: 'Date' | 'Dayjs'): string[] => [
   '',
 ];
 
-/** With dates as objects the hooks see wire values, so their comments say so rather than suggesting date conversion. */
-const apiConfigLines = (convertsDates: boolean): string[] => [
+/**
+ * With dates as objects the hooks see wire values, so their comments say so rather than suggesting date conversion.
+ * With `nullableType: 'undefined'` the reviver's comment says that nulls become `undefined` after it runs.
+ */
+const apiConfigLines = (convertsDates: boolean, stripsNulls: boolean): string[] => [
   '/**',
   ' * Configuration for API clients.',
   ' */',
@@ -356,12 +370,15 @@ const apiConfigLines = (convertsDates: boolean): string[] => [
   "   *   'Authorization': `Bearer ${await getToken()}`",
   '   * })',
   '   */',
-  '  headers?: HeadersInit;',
+  '  headers?: ApiHeaders;',
   '  /**',
   '   * Transform values when parsing JSON responses.',
   ...(convertsDates
     ? ['   * Receives the raw wire values; date fields are converted to date objects after it runs.']
     : ['   * Useful for converting date strings to Date/dayjs objects.']),
+  ...(stripsNulls
+    ? ['   * Every `null` is turned into `undefined` after it runs, so a `null` it returns arrives as `undefined` too.']
+    : []),
   '   */',
   '  reviver?: JsonReviver;',
   '  /**',
@@ -553,10 +570,15 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     '      query?: Record<string, unknown>;',
     '      body?: unknown;',
     '      multipart?: boolean;',
-    '      /** The declared body content type, when `application/json` or the Blob\'s own type would be wrong. */',
+    '      /**',
+    "       * The declared body content type, when `application/json` would be wrong. It wins over a Blob's own type, which",
+    '       * is sent only when the declared type is a wildcard (such as `image/*`), so none is passed.',
+    '       */',
     '      contentType?: string;',
     '      /** A success body declared as text or binary is read as such, whatever content type the server sends. */',
     "      responseKind?: 'text' | 'blob';",
+    '      /** The media types the declared success response offers, sent as `Accept` unless a header already sets it. */',
+    '      accept?: string;',
     '      headers?: Record<string, string>;',
     '      signal?: AbortSignal;',
     ...(convertsDates
@@ -607,6 +629,10 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     '      ...configHeaders,',
     '      ...options?.headers,',
     '    };',
+    '    // The declared response types go out as Accept, unless the config or this request already set one.',
+    "    if (options?.accept && !Object.keys(headers).some((name) => name.toLowerCase() === 'accept')) {",
+    "      headers['Accept'] = options.accept;",
+    '    }',
     "    // Only a Content-Type given for this request is the caller's choice. One from the config is a default, and it",
     '    // gives way to what the body needs: a Blob\'s type, a declared JSON type, or no type at all for multipart.',
     "    const isContentType = (name: string): boolean => name.toLowerCase() === 'content-type';",
@@ -635,8 +661,8 @@ const baseClassLines = (suffix: string, errorBodyType: string, convertsDates: bo
     '      // No Content-Type: fetch sets it with the multipart boundary.',
     '      if (!callerSetContentType) replaceContentType(undefined);',
     '    } else if (payload instanceof Blob) {',
-    '      // A binary body goes as it is, with its own type (else the declared one) as the Content-Type.',
-    '      if (!callerSetContentType) replaceContentType(payload.type || options?.contentType);',
+    '      // A binary body goes as it is, with the declared type as the Content-Type, else (a wildcard) its own type.',
+    "      if (!callerSetContentType) replaceContentType(options?.contentType ?? (payload.type || undefined));",
     '      body = payload;',
     `    } else if (${hasJsonBody}) {`,
     "      if (!callerSetContentType) replaceContentType(options?.contentType ?? 'application/json');",

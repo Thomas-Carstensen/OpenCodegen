@@ -2,15 +2,10 @@ import type {CodegenConfig} from '../../../config/schema.js';
 import {isArraySchema} from '../../../parser/resolver.js';
 import type {RawParameter} from '../../operations.js';
 import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocText, JS_RESERVED_WORDS} from '../types.js';
-import type {DocumentAnalysis} from '../../document-analysis.js';
-import {getTypeFromSchema} from './type-resolution.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
 import {toSafeVarName, type ParsedOperation} from './operations.js';
 import type {ParamDateFormat} from './operation-dates.js';
 import type {LayoutPool} from './layouts.js';
-
-/** Request options that can be passed to each method. */
-const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
 
 /** Argument names every generated method declares itself, after the spec's positional params. */
 const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions', 'cookieHeader']);
@@ -72,13 +67,9 @@ const buildPathExpression = (
 };
 
 /** Generates a single client method for an operation; its date layouts are declared once through `layouts`, not inlined. */
-export const generateMethod = (
-  op: ParsedOperation,
-  config: CodegenConfig,
-  analysis: DocumentAnalysis,
-  layouts: LayoutPool,
-): string => {
+export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layouts: LayoutPool): string => {
   const methodName = op.operationId;
+  const typeOf = (param: RawParameter): string => op.paramTypes.get(param)!;
 
   const pathParams = op.parameters.filter((p) => p.in === 'path');
   const queryParams = op.parameters.filter((p) => p.in === 'query');
@@ -100,51 +91,46 @@ export const generateMethod = (
   const positionalNames = new Map<RawParameter, string>();
 
   for (const param of pathParams) {
-    const type = param.schema ? getTypeFromSchema(param.schema, config, analysis) : 'unknown';
     const preferred = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
     const name = argName(isValidIdentifier(preferred) ? preferred : toSafeVarName(param.name));
     positionalNames.set(param, name);
-    args.push(`${name}: ${type}`);
+    args.push(`${name}: ${typeOf(param)}`);
   }
 
   for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
-    const type = param.schema ? getTypeFromSchema(param.schema, config, analysis) : 'unknown';
     const name = argName(toSafeVarName(param.name));
     positionalNames.set(param, name);
-    args.push(`${name}: ${type}`);
-  }
-
-  const bodyType = op.resolvedBodyType ?? null;
-  if (bodyType) {
-    args.push(`body: ${bodyType}`);
+    args.push(`${name}: ${typeOf(param)}`);
   }
 
   // The grouped query object is only optional when every query parameter is: a required one the caller can leave out
   // compiles and is rejected by the server instead.
-  const paramsType = generateParamsType(op.parameters, config, analysis);
+  const paramsType = generateParamsType(op.parameters, op.paramTypes);
+  const paramsRequired = queryParams.some((p) => p.required);
+
+  // A body the spec does not require may be left out: `body?`, or `body: T | undefined` when the required `params`
+  // after it rules out an optional argument.
+  const bodyType = op.resolvedBodyType ?? null;
+  if (bodyType) {
+    if (op.bodyRequired) args.push(`body: ${bodyType}`);
+    else args.push(paramsType && paramsRequired ? `body: ${bodyType} | undefined` : `body?: ${bodyType}`);
+  }
+
   if (paramsType) {
-    args.push(`params${queryParams.some((p) => p.required) ? '' : '?'}: ${paramsType}`);
+    args.push(`params${paramsRequired ? '' : '?'}: ${paramsType}`);
   }
 
   if (optionalHeaderParams.length > 0) {
-    const props = optionalHeaderParams.map((p) => {
-      const type = p.schema ? getTypeFromSchema(p.schema, config, analysis) : 'unknown';
-      const key = formatPropertyName(p.name);
-      return `${key}?: ${type}`;
-    });
+    const props = optionalHeaderParams.map((p) => `${formatPropertyName(p.name)}?: ${typeOf(p)}`);
     args.push(`headerParams?: { ${props.join('; ')} }`);
   }
 
   if (optionalCookieParams.length > 0) {
-    const props = optionalCookieParams.map((p) => {
-      const type = p.schema ? getTypeFromSchema(p.schema, config, analysis) : 'unknown';
-      const key = formatPropertyName(p.name);
-      return `${key}?: ${type}`;
-    });
+    const props = optionalCookieParams.map((p) => `${formatPropertyName(p.name)}?: ${typeOf(p)}`);
     args.push(`cookieParams?: { ${props.join('; ')} }`);
   }
 
-  args.push(`requestOptions?: ${REQUEST_OPTIONS_TYPE}`);
+  args.push('requestOptions?: RequestOptions');
 
   const paramDates = op.dates?.params ?? new Map<RawParameter, ParamDateFormat>();
   const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames, paramDates);
@@ -207,9 +193,9 @@ export const generateMethod = (
     const date = paramDates.get(param);
     if (join === null && !date) return null;
 
-    // Computed access throughout — a wire name like `page-size` is not a valid identifier.
-    const key = quotedKey(param.name);
-    const value = `params[${key}]`;
+    // A plain key and member access for an identifier-shaped name, a quoted one for a wire name like `page-size`.
+    // This runs inside `params ? {...} : undefined`, so `params` is known to be present.
+    const value = isValidIdentifier(param.name) ? `params.${param.name}` : `params[${quotedKey(param.name)}]`;
     const joined = join === null ? '' : `.join(${JSON.stringify(join)})`;
     let serialized: string;
     if (!date) serialized = `(${value} as unknown[]).map(String)${joined}`;
@@ -217,7 +203,7 @@ export const generateMethod = (
     else serialized = wireValue(value, date);
 
     // Only override when the (possibly optional) param is actually present.
-    return `...(params?.[${key}] !== undefined ? { [${key}]: ${serialized} } : {})`;
+    return `...(${value} !== undefined ? { ${formatPropertyName(param.name)}: ${serialized} } : {})`;
   };
 
   const requestOpts: string[] = [];
@@ -236,6 +222,9 @@ export const generateMethod = (
   }
   if (op.responseKind) {
     requestOpts.push(`responseKind: '${op.responseKind}'`);
+  }
+  if (op.accept) {
+    requestOpts.push(`accept: ${JSON.stringify(op.accept)}`);
   }
   // Layouts are data the base's walker reads, declared once at module level by the pool.
   if (op.dates?.response) requestOpts.push(`responseLayout: ${layouts.reference(op.dates.response)}`);

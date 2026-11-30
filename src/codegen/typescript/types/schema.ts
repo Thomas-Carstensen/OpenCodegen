@@ -2,7 +2,7 @@ import type {OpenAPIV3} from 'openapi-types';
 import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
 import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, resolveIfRef, getNonNullTypes, extractRefName, getNullableWrapperBranch, schemaRef, unwrapNullable, withType} from '../../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../../generics.js';
-import type {CodegenConfig} from '../../../config/schema.js';
+import type {ResolvedCodegenConfig} from '../../../config/schema.js';
 import {inlineObjectScope, inlineTypeName, schemaTypeName, type InlineScope, type NameTable} from '../../naming.js';
 import {
   toCamelCase,
@@ -25,7 +25,7 @@ interface DynamicSchema {
 /** Context for type generation; accumulates inline enums found during processing. */
 export interface GenerationContext {
   doc: OpenAPIV3.Document;
-  config: CodegenConfig;
+  config: ResolvedCodegenConfig;
   inlineEnums: InlineEnum[];
   /** Maps schema name to its discriminator literal info */
   discriminatorLiterals: Map<string, DiscriminatorLiteral>;
@@ -39,6 +39,8 @@ export interface GenerationContext {
   templateAnchors: Map<string, string[]>;
   /** The run's settled names: every schema's type name, and every type name a synthesised one must not take. */
   names: NameTable;
+  /** The declarations of inline operation schemas named so far (`PostContactPersonsBody`), by type name, for `types.ts`. */
+  operationTypes: Map<string, string>;
 }
 
 /** Resolves a generic instantiation (named via concreteInstantiations or inline) to a TypeScript type string like "Template<X, Y>". */
@@ -293,30 +295,39 @@ export interface PropertyOptions {
   forceRequired?: boolean;
 }
 
+/** A property's name as declared: its wire name, or its camelCase under `propertyNameStyle: 'camelCase'`. */
+const declaredPropertyName = (propName: string, ctx: GenerationContext): string =>
+  ctx.config.propertyNameStyle === 'camelCase' ? toCamelCase(propName) : propName;
+
+/** One property as it is declared, without its JSDoc: what two declarations of one property must agree on. */
+export interface PropertySignature {
+  name: string;
+  optional: boolean;
+  type: string;
+}
+
+/**
+ * A property's declared name, optionality and type. Under `nullableType: 'undefined'` a nullable property is optional
+ * even when required, since `undefined` is how its null arrives and `?:` already holds it; with `'null'` it is typed
+ * `| null` and keeps its required mark.
+ */
+export const propertySignature = (opts: PropertyOptions): PropertySignature => {
+  const {propName, propSchema, isRequired, ctx, scope, overrideType, forceRequired} = opts;
+  const {nullable} = unwrapNullable(propSchema, ctx.doc);
+  const type = overrideType ?? schemaToTypeString(propSchema, ctx, scope, propName);
+  const nullableValue = nullable && !overrideType;
+  const required = (forceRequired || isRequired) && !(nullableValue && ctx.config.nullableType === 'undefined');
+  return {
+    name: formatPropertyName(declaredPropertyName(propName, ctx)),
+    optional: !required,
+    type: nullableValue && ctx.config.nullableType === 'null' ? `${type} | null` : type,
+  };
+};
+
 /** Generates a single property declaration with optional JSDoc on the line above. */
 export const generateProperty = (opts: PropertyOptions): string => {
-  const {propName, propSchema, isRequired, ctx, scope, overrideType, forceRequired} = opts;
-
-  const resolved = resolveIfRef(ctx.doc, propSchema);
-  const {nullable} = unwrapNullable(propSchema, ctx.doc);
-
-  const baseName = ctx.config.propertyNameStyle === 'camelCase' ? toCamelCase(propName) : propName;
-  const tsName = formatPropertyName(baseName);
-
-  const typeStr = overrideType ?? schemaToTypeString(propSchema, ctx, scope, propName);
-
-  const isActuallyRequired = forceRequired || isRequired;
-  const optionalMark = isActuallyRequired ? '' : '?';
-
-  // Skip `| undefined` on optional properties — `?:` already implies it under strictNullChecks.
-  let fullType = typeStr;
-  if (nullable && !overrideType) {
-    const nullType = ctx.config.nullableType === 'null' ? 'null' : 'undefined';
-    const isRedundantUndefined = nullType === 'undefined' && !isActuallyRequired;
-    if (!isRedundantUndefined) {
-      fullType = `${typeStr} | ${nullType}`;
-    }
-  }
+  const resolved = resolveIfRef(opts.ctx.doc, opts.propSchema);
+  const {name, optional, type} = propertySignature(opts);
 
   const description = resolved.description;
   const isDeprecated = resolved.deprecated === true;
@@ -342,7 +353,27 @@ export const generateProperty = (opts: PropertyOptions): string => {
     jsDoc = `/**\n  ${parts.join('\n  ')}\n  */\n  `;
   }
 
-  return `${jsDoc}${tsName}${optionalMark}: ${fullType}`;
+  return `${jsDoc}${name}${optional ? '?' : ''}: ${type}`;
+};
+
+/**
+ * Throws when two properties of one declaration take one name under `propertyNameStyle: 'camelCase'` (`user_id` and
+ * `userId`). A suffix would type a key the server never sends, so the only fix is to keep the wire names.
+ */
+const assertDistinctPropertyNames = (propNames: string[], ctx: GenerationContext, declaration: string): void => {
+  if (ctx.config.propertyNameStyle !== 'camelCase') return;
+  const byName = new Map<string, string>();
+  for (const propName of propNames) {
+    const name = declaredPropertyName(propName, ctx);
+    const first = byName.get(name);
+    if (first !== undefined) {
+      throw new Error(
+        `${declaration} has the properties '${first}' and '${propName}', which both become '${name}' under ` +
+          `propertyNameStyle 'camelCase'. Set codegen.propertyNameStyle to 'original' to keep the wire names.`,
+      );
+    }
+    byName.set(name, propName);
+  }
 };
 
 /**
@@ -360,6 +391,7 @@ export const generateProperties = (
 
   const required = new Set(schema.required ?? []);
   const discriminatorInfo = schemaKey ? ctx.discriminatorLiterals.get(schemaKey) : undefined;
+  assertDistinctPropertyNames(Object.keys(schema.properties), ctx, scope ? `'${scope.name}'` : 'An inline object');
 
   const props: string[] = [];
   for (const [propName, propSchema] of Object.entries(schema.properties)) {

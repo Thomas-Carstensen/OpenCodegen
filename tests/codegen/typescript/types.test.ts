@@ -635,8 +635,8 @@ describe('generateInterface', () => {
     expect(result).not.toContain('| undefined');
   });
 
-  test('required + nullable with nullableType: "undefined" keeps `| undefined`', () => {
-    // No `?:` modifier here, so the union is the only thing communicating "may be undefined".
+  test('required + nullable with nullableType: "undefined" is optional, since undefined is how its null arrives (T17)', () => {
+    // A required `name: string | undefined` would make every literal spell out `name: undefined`.
     const doc = createDoc({});
     const schema: OpenAPIV3.SchemaObject = {
       type: 'object',
@@ -650,7 +650,8 @@ describe('generateInterface', () => {
     const ctx = typeContext(doc, config, {User: schema});
     const result = generateInterface('User', schema, ctx);
 
-    expect(result).toContain('name: string | undefined;');
+    expect(result).toContain('name?: string;');
+    expect(generateInterface('User', schema, typeContext(doc, defaultConfig, {User: schema}))).toContain('name: string | null;');
   });
 
   test('handles date formats with string config', () => {
@@ -2048,7 +2049,7 @@ describe('the nullable wrapper (oneOf/anyOf with a null branch)', () => {
     const doc = docWith(key, [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]);
 
     expect(generateTypes(doc, {nullableType: 'null'})).toContain('owner: Owner | null');
-    expect(generateTypes(doc, {nullableType: 'undefined'})).toContain('owner: Owner | undefined');
+    expect(generateTypes(doc, {nullableType: 'undefined'})).toContain('owner?: Owner;');
   });
 
   test('a union of several non-null branches is unchanged', () => {

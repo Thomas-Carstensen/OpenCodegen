@@ -93,9 +93,9 @@ export const resolveCsharpMethodName = (raw: Pick<RawOperation, 'method' | 'path
 };
 
 /**
- * Resolve the success-response shape for an operation, scanning the same fixed
- * `200`..`204` code list as the TS generator. A `204` with no `content` (or no usable
- * success content at all) resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
+ * Resolve the success-response shape for an operation from the shared `findSuccessContent` (explicit 2xx codes
+ * ascending, then `2XX`, then a `default` declared alone), as the TS generator does. No usable success content
+ * resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
  */
 const resolveResponseShape = (
   responses: OpenAPIV3.ResponsesObject | undefined,

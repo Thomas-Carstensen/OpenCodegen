@@ -6,7 +6,7 @@ import {applyCSharpCodegenDefaults, applyCodegenDefaults, type ResolvedCodegenCo
 import {generateBase, tsGeneratedTypeNames} from './typescript/base.js';
 import {CSHARP_GENERATED_TYPE_NAMES} from './csharp/base.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
-import {generateTypes} from './typescript/types.js';
+import {createGenerationContext, declareSchemas, renderTypesFile} from './typescript/types.js';
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
@@ -78,22 +78,24 @@ const generateTypeScriptCode = (
 ): GeneratedFiles => {
   const files: GeneratedFiles = new Map();
 
-  const typesContent = generateTypes(doc, config, analysis);
-  files.set('types.ts', typesContent);
+  // One emitter context for the schemas and the operations, so an inline type an operation names lands in types.ts.
+  // The schemas are declared first, which runs the dictionary-key checks before any client-side resolution.
+  const ctx = createGenerationContext(doc, config, analysis);
+  const schemaDeclarations = declareSchemas(ctx, analysis);
 
   // With dateType 'string' dates stay strings, so nothing is analysed and nothing can throw.
   const dateAnalysis = config.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics);
   const hasDateLayouts = dateAnalysis !== undefined && dateAnalysis.layouts.size > 0;
+
+  const errorTypes = collectErrorTypes(ctx, analysis);
+  const clientFiles = generateClients(ctx, analysis, dateAnalysis);
+
+  // Rendered once every operation is resolved, so it holds the types they named.
+  files.set('types.ts', renderTypesFile(ctx, schemaDeclarations));
   if (hasDateLayouts) {
     files.set('dates.ts', renderDateLayoutsFile(dateAnalysis.layouts));
   }
-
-  const errorTypes = collectErrorTypes(doc, config, analysis);
-
-  const baseContent = generateBase({config, errorTypes, hasDateLayouts});
-  files.set('base.ts', baseContent);
-
-  const clientFiles = generateClients(doc, config, analysis, dateAnalysis);
+  files.set('base.ts', generateBase({config, errorTypes, hasDateLayouts}));
   for (const [fileName, content] of clientFiles) {
     files.set(fileName, content);
   }

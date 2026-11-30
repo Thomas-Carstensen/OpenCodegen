@@ -3,7 +3,7 @@
   "info": {
     "title": "Third-Party Shapes Fixture",
     "version": "1.0.0",
-    "description": "Minimal rebuilds of shapes from third-party specs (Dalux FM, EnergyKey) that broke 0.4.0. Built by tests/smoke/csharp.test.ts and compiled by tests/smoke/third-party-shapes.test.ts. Also springfox-style names (Page«List«EnergyReport»», referenced raw and percent-encoded) and tags that are not identifiers (spaced, dotted, slashed, leading digit)."
+    "description": "Minimal rebuilds of shapes from third-party specs (Dalux FM, EnergyKey) that broke 0.4.0. Built by tests/smoke/csharp.test.ts and compiled by tests/smoke/third-party-shapes.test.ts. Also springfox-style names (Page«List«EnergyReport»», referenced raw and percent-encoded) and tags that are not identifiers (spaced, dotted, slashed, leading digit). Operation shapes: an inline body with properties but no type, JSON beside XML responses, inline enum query parameters, a PATCH with an optional body and a Content-Type header parameter, and 2XX and 206 successes."
   },
   "paths": {
     "/buildings/{buildingId}": {
@@ -24,6 +24,52 @@
         ],
         "responses": {
           "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchBuilding",
+        "summary": "Dalux PATCH: the body is optional, and the spec declares a Content-Type header, which OpenAPI ignores.",
+        "tags": [
+          "Buildings"
+        ],
+        "parameters": [
+          {
+            "name": "buildingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Type",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Building"
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
             "description": "OK",
             "content": {
               "application/json": {
@@ -127,6 +173,11 @@
             "description": "OK",
             "content": {
               "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page%C2%ABList%C2%ABEnergyReport%C2%BB%C2%BB"
+                }
+              },
+              "application/xml": {
                 "schema": {
                   "$ref": "#/components/schemas/Page%C2%ABList%C2%ABEnergyReport%C2%BB%C2%BB"
                 }
@@ -348,6 +399,104 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/contactPersons": {
+      "post": {
+        "operationId": "postContactPersons",
+        "summary": "Dalux: an inline body with properties but no type, which 0.4.0 typed unknown.",
+        "tags": [
+          "Contacts"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "Owner",
+                      "Tenant"
+                    ]
+                  },
+                  "phones": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "contactPersonId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/energy/reports/{reportId}/range": {
+      "get": {
+        "operationId": "getEnergyReportRange",
+        "tags": [
+          "Energy reports"
+        ],
+        "parameters": [
+          {
+            "name": "reportId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "206": {
+            "description": "Partial content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyReport"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyReport"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
           }
         }
       }

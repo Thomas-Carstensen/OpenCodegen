@@ -124,6 +124,28 @@ export const pickContentType = (content: Record<string, OpenAPIV3.MediaTypeObjec
   return {contentType, family: 'binary', mediaType};
 };
 
+/** Whether a content type belongs to a family, by the precedence `pickContentType` applies. */
+const isInFamily = (contentType: string, family: ContentTypeFamily): boolean => {
+  if (family === 'json') return isJsonContentType(contentType);
+  if (family === 'text') return isTextContentType(contentType);
+  if (family === 'multipart') return bareMediaType(contentType) === MULTIPART_FORM_DATA;
+  return !isJsonContentType(contentType) && !isTextContentType(contentType) && bareMediaType(contentType) !== MULTIPART_FORM_DATA;
+};
+
+/**
+ * The `Accept` value for a success response: the declared media types of the family the client reads (the JSON types
+ * only, when JSON is declared beside XML), comma-joined in declared order with no q-values, and wildcards as declared.
+ * Undefined when the response declares no usable content, so no `Accept` is sent.
+ */
+export const acceptedContentTypes = (content: Record<string, OpenAPIV3.MediaTypeObject> | undefined): string | undefined => {
+  const picked = pickContentType(content);
+  if (!picked) return undefined;
+  return usableContentEntries(content)
+    .map(([contentType]) => contentType)
+    .filter((contentType) => isInFamily(contentType, picked.family))
+    .join(', ');
+};
+
 /**
  * Resolve the content-type family governing an operation's request body or response, by `pickContentType`'s
  * precedence, with `text/*` allowed for responses only and `multipart/form-data` for requests only. Returns `null`

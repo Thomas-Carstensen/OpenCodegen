@@ -1,8 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../../config/schema.js';
 import {getNonNullTypes, isNestedObjectSchema, resolveIfRef} from '../../../parser/resolver.js';
-import type {DocumentAnalysis} from '../../document-analysis.js';
-import {formatPropertyName} from '../types.js';
+import type {InlineScope} from '../../naming.js';
+import {formatPropertyName, type GenerationContext} from '../types.js';
 import {getTypeFromSchema} from './type-resolution.js';
 
 /** A multipart body as an inline object type, with each field's own type string so imports are collected from data, not from parsing `type`. */
@@ -21,10 +20,10 @@ const UNSTRUCTURED_BODY: MultipartBodyType = {type: '{ [key: string]: unknown }'
 export const getMultipartBodyType = (
   multipartContent: OpenAPIV3.MediaTypeObject,
   operationId: string,
-  config: CodegenConfig,
-  analysis: DocumentAnalysis,
-  doc: OpenAPIV3.Document,
+  ctx: GenerationContext,
+  scope: InlineScope,
 ): MultipartBodyType => {
+  const {doc} = ctx;
   const schema = multipartContent.schema;
   if (!schema) return UNSTRUCTURED_BODY;
 
@@ -43,9 +42,9 @@ export const getMultipartBodyType = (
     getNonNullTypes(schema).includes('array') ? (schema as OpenAPIV3.ArraySchemaObject).items : undefined;
 
   // A field that is a `$ref` keeps its name (an enum stays the enum, not its `string`); `fieldTypeOf` is that rule.
-  const fieldTypeOf = (field: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject): string => {
+  const fieldTypeOf = (field: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject, propName: string): string => {
     const resolvedField = resolveIfRef<OpenAPIV3.SchemaObject>(doc, field);
-    return resolvedField.format === 'binary' ? 'Blob' : getTypeFromSchema(field, config, analysis);
+    return resolvedField.format === 'binary' ? 'Blob' : getTypeFromSchema(field, ctx, {scope, property: propName});
   };
 
   for (const [propName, propSchema] of Object.entries(resolvedSchema.properties)) {
@@ -59,10 +58,11 @@ export const getMultipartBodyType = (
       );
     }
 
-    let tsType = fieldTypeOf(propSchema);
-
     const items = arrayItemsOf(resolvedPropSchema);
-    if (items) {
+    let tsType: string;
+    if (!items) {
+      tsType = fieldTypeOf(propSchema, propName);
+    } else {
       const resolvedItems = resolveIfRef<OpenAPIV3.SchemaObject>(doc, items);
 
       if (isNestedObjectSchema(resolvedItems)) {
@@ -73,7 +73,7 @@ export const getMultipartBodyType = (
         );
       }
 
-      tsType = `${fieldTypeOf(items)}[]`;
+      tsType = `${fieldTypeOf(items, propName)}[]`;
     }
 
     const opt = required.has(propName) ? '' : '?';

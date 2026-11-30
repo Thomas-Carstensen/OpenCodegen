@@ -17,7 +17,8 @@ type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 
 /**
  * A place in the document where a generator synthesises a named type from an inline schema: an inline enum, or an
- * inline object with properties, under a property (or an operation's parameter, body, response or form field).
+ * inline object with properties, under a property (or an operation's parameter, body, response or form field), and
+ * at an operation's parameter, body, response or form field also a union or an intersection.
  * Found once, before any generator runs, so every synthesised name can be settled in location order.
  */
 export interface InlineSite {
@@ -27,7 +28,7 @@ export interface InlineSite {
   scopePath: string[];
   /** The property (or `Body`/`Response`) the name is formed from, after the scope's name. */
   property: string;
-  kind: 'enum' | 'object';
+  kind: 'enum' | 'object' | 'union';
   /** For an enum, what decides that two enums are the same one: the ordered values and the `x-enum-varnames`. */
   signature?: string;
 }
@@ -82,18 +83,22 @@ export const collectInlineSites = (
     return path;
   };
 
-  const visit = (schema: SchemaOrRef, scopePath: string[], property: string | undefined): void => {
+  /**
+   * `operationRoot` marks an operation's parameter, body, response or form field itself (and the items of an array
+   * one is), where TypeScript also names a union or an intersection, since a client file can only import a name.
+   */
+  const visit = (schema: SchemaOrRef, scopePath: string[], property: string | undefined, operationRoot = false): void => {
     if (isRef(schema)) {
       // A `$ref` to a named nullable wrapper is its one branch, named here; any other reference names its own type.
       // A reference that does not resolve is left for the generator to report in its own words.
       const target = lookUp(doc, schema);
       const branch = target ? getNullableWrapperBranch(target) : null;
-      if (branch) visit(branch, scopePath, property);
+      if (branch) visit(branch, scopePath, property, operationRoot);
       return;
     }
     const branch = getNullableWrapperBranch(schema);
     if (branch) {
-      visit(branch, scopePath, property);
+      visit(branch, scopePath, property, operationRoot);
       return;
     }
     const s = schema;
@@ -101,7 +106,7 @@ export const collectInlineSites = (
     if (tryParseInstantiation(s, generics.genericTemplates, generics.templateAnchors)) return;
 
     if (Array.isArray((s as {type?: unknown}).type)) {
-      for (const type of getNonNullTypes(s)) visit(withType(s, type), scopePath, property);
+      for (const type of getNonNullTypes(s)) visit(withType(s, type), scopePath, property, operationRoot);
       return;
     }
     if ((s as {const?: unknown}).const !== undefined) return;
@@ -111,19 +116,34 @@ export const collectInlineSites = (
       return;
     }
 
+    if (operationRoot && property !== undefined && isComposition(s)) {
+      const path = addSite(scopePath, property, s.allOf ? 'object' : 'union');
+      // An intersection's inline members that only add properties are declared in its body, named under it.
+      for (const member of s.allOf ?? []) {
+        if (isRef(member)) continue;
+        for (const [name, propertySchema] of Object.entries(member.properties ?? {})) visit(propertySchema, path, name);
+      }
+      return;
+    }
+
     if (s.type === 'array') {
       const tuple = (s as {prefixItems?: SchemaOrRef[]}).prefixItems ?? [];
       for (const item of tuple) visit(item, scopePath, property);
       const items = (s as {items?: SchemaOrRef | false}).items;
-      if (items) visit(items, scopePath, property);
+      if (items) visit(items, scopePath, property, operationRoot);
       return;
     }
 
-    const isObject = s.type === 'object' || (s.type === undefined && (s.properties !== undefined || hasAdditionalProperties(s)));
-    if (!isObject || !hasFixedProperties(s)) return;
+    if (!isInlineObject(s)) return;
     // Without a property (a top-level alias), the object is not named and its properties are named from the scope.
     const innerScope = property === undefined ? scopePath : addSite(scopePath, property, 'object');
     for (const [name, propertySchema] of Object.entries(s.properties ?? {})) visit(propertySchema, innerScope, name);
+    if (!operationRoot) return;
+    // A named operation object is declared like a component, so its inline `allOf` members' properties are its own.
+    for (const member of s.allOf ?? []) {
+      if (isRef(member)) continue;
+      for (const [name, propertySchema] of Object.entries(member.properties ?? {})) visit(propertySchema, innerScope, name);
+    }
   };
 
   for (const [key, schema] of Object.entries(doc.components?.schemas ?? {})) {
@@ -135,15 +155,33 @@ export const collectInlineSites = (
 
   for (const op of operations) {
     for (const param of op.parameters) {
-      if (param.schema) visit(param.schema, operationScopePath(op, 'parameters', param.in), param.name);
+      if (param.schema) visit(param.schema, operationScopePath(op, 'parameters', param.in), param.name, true);
     }
     visitRequestBody(doc, op, visit);
     const response = pickContentType(findSuccessContent(doc, op.responses));
     const responseSchema = response?.family === 'json' ? response.mediaType.schema : undefined;
-    if (responseSchema) visit(responseSchema, operationScopePath(op), 'Response');
+    if (responseSchema) visit(responseSchema, operationScopePath(op), 'Response', true);
   }
 
   return sites;
+};
+
+/** An inline object with declared properties, with or without `type: object`: what a generator names. */
+export const isInlineObject = (schema: OpenAPIV3.SchemaObject): boolean => {
+  const isObject =
+    schema.type === 'object' || (schema.type === undefined && (schema.properties !== undefined || hasAdditionalProperties(schema)));
+  return isObject && hasFixedProperties(schema);
+};
+
+/**
+ * A union (`oneOf`/`anyOf`) or an intersection (`allOf`) with no properties of its own, which TypeScript names at an
+ * operation. An `allOf` holding one reference and nothing else is that reference, not an intersection.
+ */
+export const isComposition = (schema: OpenAPIV3.SchemaObject): boolean => {
+  if (hasFixedProperties(schema)) return false;
+  if (schema.oneOf || schema.anyOf) return true;
+  const members = schema.allOf;
+  return members !== undefined && !(members.length === 1 && isRef(members[0]));
 };
 
 /** The ordered values and `x-enum-varnames` of an enum, with whether it is numeric, as one comparable string. */
@@ -164,13 +202,13 @@ const lookUp = (doc: OpenAPIV3.Document, schema: SchemaOrRef): OpenAPIV3.SchemaO
 const visitRequestBody = (
   doc: OpenAPIV3.Document,
   op: RawOperation,
-  visit: (schema: SchemaOrRef, scopePath: string[], property: string | undefined) => void,
+  visit: (schema: SchemaOrRef, scopePath: string[], property: string | undefined, operationRoot: boolean) => void,
 ): void => {
   const body = pickContentType(op.requestBody?.content);
   const schema = body?.mediaType.schema;
   if (!schema) return;
   if (body.family === 'json') {
-    visit(schema, operationScopePath(op), 'Body');
+    visit(schema, operationScopePath(op), 'Body', true);
     return;
   }
   if (body.family !== 'multipart') return;
@@ -178,6 +216,6 @@ const visitRequestBody = (
     const field = lookUp(doc, rawField);
     // An array field's items are named from the field, as the generators read them from the resolved field.
     const named = field && getNonNullTypes(field).includes('array') && 'items' in field && field.items ? field.items : rawField;
-    visit(named, operationScopePath(op, 'multipart'), name);
+    visit(named, operationScopePath(op, 'multipart'), name, true);
   }
 };

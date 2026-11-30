@@ -4,32 +4,52 @@ import {isArraySchema, resolveIfRef} from '../parser/resolver.js';
 export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
-/** 2xx response codes an operation is checked for, in precedence order. Shared by both generators since this is a property of OpenAPI, not of a target language. */
-export const SUCCESS_CODES = ['200', '201', '202', '203', '204'] as const;
+/**
+ * The success response codes an operation declares, in the order a method looks for its body: explicit 2xx codes
+ * ascending, then the `2XX` range. `default` counts only when it is the one response declared, since it then
+ * describes every outcome; beside any other code it stays an error response. Shared by both generators and the
+ * bodyless warning, since this is a property of OpenAPI, not of a target language.
+ */
+export const successResponseCodes = (responses: OpenAPIV3.ResponsesObject | undefined): string[] => {
+  const codes = Object.keys(responses ?? {});
+  const explicit = codes.filter((code) => /^2\d\d$/.test(code)).sort((a, b) => Number(a) - Number(b));
+  const range = codes.filter((code) => code.toUpperCase() === '2XX');
+  const onlyDefault = codes.length === 1 && codes[0] === 'default' ? ['default'] : [];
+  return [...explicit, ...range, ...onlyDefault];
+};
+
+/** The content map a declared response carries; undefined when it has none. A `$ref`'d response is resolved. */
+const responseContent = (
+  doc: OpenAPIV3.Document,
+  responses: OpenAPIV3.ResponsesObject | undefined,
+  code: string,
+): Record<string, OpenAPIV3.MediaTypeObject> | undefined => {
+  const rawResponse = responses?.[code];
+  if (!rawResponse) return undefined;
+  const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+  return content && Object.keys(content).length > 0 ? content : undefined;
+};
 
 /**
- * The content map of the success response an operation's method returns: the first of `SUCCESS_CODES` that declares
- * content. Undefined when the method returns nothing, which a `204` without content settles at once. Shared, so the
- * document analysis names the inline response type of the same response a generator types.
+ * The content map of the success response an operation's method returns: the first of `successResponseCodes` that
+ * declares content. Undefined when the method returns nothing. Shared, so the document analysis names the inline
+ * response type of the same response a generator types.
  */
 export const findSuccessContent = (
   doc: OpenAPIV3.Document,
   responses: OpenAPIV3.ResponsesObject | undefined,
 ): Record<string, OpenAPIV3.MediaTypeObject> | undefined => {
-  for (const code of SUCCESS_CODES) {
-    const rawResponse = responses?.[code];
-    if (!rawResponse) continue;
-    const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
-    if (!content) {
-      if (code === '204') return undefined;
-      continue;
-    }
-    if (Object.keys(content).length > 0) return content;
+  for (const code of successResponseCodes(responses)) {
+    const content = responseContent(doc, responses, code);
+    if (content) return content;
   }
   return undefined;
 };
 
-/** True for 4xx, 5xx, or `default` — same "shared, language-neutral" reasoning as `SUCCESS_CODES`. */
+/**
+ * True for 4xx, 5xx, or `default`, same "shared, language-neutral" reasoning as `successResponseCodes`. A `default`
+ * declared alone is both: it types the result and the error body.
+ */
 export const isErrorCode = (code: string): boolean =>
   code.startsWith('4') || code.startsWith('5') || code === 'default';
 
@@ -100,6 +120,13 @@ export const getQueryArrayEncoding = (param: RawParameter): QueryArrayEncoding =
 /** Keys a resolved parameter by (name, in), per OpenAPI's own uniqueness rule. */
 const paramKey = (param: OpenAPIV3.ParameterObject): string => `${param.in}:${param.name}`;
 
+/** Header parameters OpenAPI says are ignored: the client sets these itself, from the content types and the auth setup. */
+const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set(['accept', 'content-type', 'authorization']);
+
+/** A header parameter named `Accept`, `Content-Type` or `Authorization` (any case), which generates no argument. */
+const isReservedHeader = (param: OpenAPIV3.ParameterObject): boolean =>
+  param.in === 'header' && RESERVED_HEADER_NAMES.has(param.name.toLowerCase());
+
 /**
  * Walks every operation, merging path-level and operation-level parameters (operation-level wins on a `name`+`in` match, per OpenAPI's merge semantics).
  * Resolves `$ref` parameters, `$ref` request bodies, and whole-path-item `$ref`s (internal `#/components/...` only; throws via `resolveRef` otherwise).
@@ -133,7 +160,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
           mergedParams.set(paramKey(resolved), resolved);
         }
       }
-      const opParams = [...mergedParams.values()].map(
+      const opParams = [...mergedParams.values()].filter((param) => !isReservedHeader(param)).map(
         (param): RawParameter => ({
           ...param,
           resolvedSchema: param.schema ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, param.schema) : undefined,
@@ -165,23 +192,18 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
 };
 
 /**
- * The operations whose generated method returns nothing although a 200-203 response is declared without `content`.
- * A 204 is bodyless by definition and never counts. Any success response that does declare content makes the method
- * return it, so the operation is not listed. A server that sends a body here (a PDF, say) has it dropped unseen,
- * which only the spec can fix, so generation reports these rather than guessing. A HEAD response never has a body.
+ * The operations whose generated method returns nothing although a success response (by `successResponseCodes`)
+ * other than 204 is declared without `content`. A 204 is bodyless by definition and never counts. Any success
+ * response that does declare content makes the method return it, so the operation is not listed. A server that sends
+ * a body here (a PDF, say) has it dropped unseen, which only the spec can fix, so generation reports these rather than
+ * guessing. A HEAD response never has a body.
  */
 export const findBodylessSuccessOperations = (doc: OpenAPIV3.Document, operations: RawOperation[]): RawOperation[] =>
   operations.filter((op) => {
     if (op.method === 'head') return false;
-    let declaresEmptySuccess = false;
-    for (const code of SUCCESS_CODES) {
-      const rawResponse = op.responses?.[code];
-      if (!rawResponse) continue;
-      const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
-      if (Object.keys(content ?? {}).length > 0) return false;
-      if (code !== '204') declaresEmptySuccess = true;
-    }
-    return declaresEmptySuccess;
+    const codes = successResponseCodes(op.responses);
+    if (codes.some((code) => responseContent(doc, op.responses, code))) return false;
+    return codes.some((code) => code !== '204');
   });
 
 /** Groups operations by tag; generic over the operation shape so both languages' representations can share it. */

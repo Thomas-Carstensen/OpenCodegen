@@ -45,15 +45,17 @@ const analyseCsharp = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Do
 export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): string =>
   generateTypesWithAnalysis(doc, applyCodegenDefaults(config), analyseTs(doc, config));
 
-export const collectErrorTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): Set<string> =>
-  collectErrorTypesWithAnalysis(doc, applyCodegenDefaults(config), analyseTs(doc, config));
+export const collectErrorTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): Set<string> => {
+  const analysis = analyseTs(doc, config);
+  return collectErrorTypesWithAnalysis(createGenerationContext(doc, applyCodegenDefaults(config), analysis), analysis);
+};
 
 export const generateClients = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): Map<string, string> => {
   const fullConfig = applyCodegenDefaults(config);
   const analysis = analyseTs(doc, config);
   // With dateType 'string' nothing is analysed, as in `generateCode`.
   const dates = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics);
-  return generateClientsWithAnalysis(doc, fullConfig, analysis, dates);
+  return generateClientsWithAnalysis(createGenerationContext(doc, fullConfig, analysis), analysis, dates);
 };
 
 export const generateBase = (configOrOptions: Partial<CodegenConfig> | (Omit<GenerateBaseOptions, 'config'> & {config: Partial<CodegenConfig>})): string =>

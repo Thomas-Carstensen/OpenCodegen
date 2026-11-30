@@ -1,17 +1,18 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase, isValidIdentifier} from '../types.js';
+import {toCamelCase, isValidIdentifier, type GenerationContext} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
-import {methodNamesForTag, operationBaseName, type NameTable} from '../../naming.js';
+import {methodNamesForTag, operationBaseName, operationScope, type NameTable} from '../../naming.js';
 import {
+  findSuccessContent,
   lastPathSegment,
   templateFallbackName,
   type HttpMethod,
   type RawOperation,
   type RawParameter,
 } from '../../operations.js';
-import {declaredRequestContentType, resolveContentType} from '../../content-types.js';
+import {acceptedContentTypes, declaredRequestContentType, resolveContentType} from '../../content-types.js';
+import {resolveParameterType} from './params.js';
 import {getMultipartBodyType} from './multipart.js';
 import {findSuccessResponse, getRequestBodyType, getResponseType} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
@@ -27,8 +28,14 @@ export interface ParsedOperation {
   source: RawOperation;
   tags: string[];
   parameters: RawParameter[];
+  /** Each parameter's type, resolved once, since resolving names the parameter's inline types. */
+  paramTypes: Map<RawParameter, string>;
   requestBody?: OpenAPIV3.RequestBodyObject;
+  /** Whether the spec marks the request body `required`; otherwise the caller may leave it out. */
+  bodyRequired: boolean;
   responseType: string;
+  /** The `Accept` value from the declared success response (see `acceptedContentTypes`); absent without content. */
+  accept?: string;
   /** Operation summary (short description) */
   summary?: string;
   /** Operation description (detailed) */
@@ -112,28 +119,38 @@ export const nameOperationsForTag = (ops: ParsedOperation[], tag: string, names:
  * on top of the shared walk in `analysis.operations`, plus each operation's date positions when a date analysis is given.
  */
 export const parseOperations = (
-  doc: OpenAPIV3.Document,
-  config: CodegenConfig,
+  ctx: GenerationContext,
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
 ): ParsedOperation[] => {
+  const {doc} = ctx;
   return analysis.operations.map((raw) => {
     // Named without a tag here, which is what diagnostics use; each client renames it for its own tag.
     // `pets.list` / `get-pet` are legal operationIds but not legal JS method names, so a declared id is always
     // camelCased rather than emitted verbatim (which would fail later as a Prettier "invalid syntax" error).
     const operationId = resolveMethodName(raw, operationBaseName(analysis.names, raw));
+    const scope = operationScope(analysis.names, raw);
+
+    const paramTypes = new Map(
+      raw.parameters.map((param) => [
+        param,
+        resolveParameterType(param, ctx, operationId, operationScope(analysis.names, raw, 'parameters', param.in)),
+      ]),
+    );
 
     // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
     const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
     const multipartBodyType =
-      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, analysis, doc) : null;
+      body?.family === 'multipart'
+        ? getMultipartBodyType(body.mediaType, operationId, ctx, operationScope(analysis.names, raw, 'multipart'))
+        : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, analysis);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, ctx, scope);
 
     const success = findSuccessResponse(raw.responses, doc, operationId);
-    const responseType = getResponseType(success, config, analysis);
+    const responseType = getResponseType(success, ctx, scope);
 
     return {
       method: raw.method,
@@ -142,8 +159,11 @@ export const parseOperations = (
       source: raw,
       tags: raw.tags,
       parameters: raw.parameters,
+      paramTypes,
       requestBody: raw.requestBody,
+      bodyRequired: raw.requestBody?.required === true,
       responseType,
+      accept: acceptedContentTypes(findSuccessContent(doc, raw.responses)),
       summary: raw.summary,
       description: raw.description,
       deprecated: raw.deprecated,

@@ -158,6 +158,17 @@ describe('analyzeDateLayouts', () => {
         members: [{kind: 'ref', name: 'Event'}, {kind: 'object', properties: {endsOn: 'date'}}],
       });
     });
+
+    test('an own property that replaces a member date with a string is not converted, as the type omits the member one', () => {
+      const layouts = layoutsOf({
+        Event: {type: 'object', properties: {at: dateTime, day: date}},
+        Derived: {allOf: [ref('Event')], properties: {at: {type: 'string'}}},
+        Fragment: {allOf: [ref('Event'), {properties: {day: {type: 'string'}}}]},
+      });
+
+      expect(layouts.get('Derived')).toEqual({kind: 'object', properties: {day: 'date'}});
+      expect(layouts.get('Fragment')).toEqual({kind: 'object', properties: {at: 'date-time'}});
+    });
   });
 
   describe('discriminated unions', () => {
