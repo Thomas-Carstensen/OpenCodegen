@@ -1,7 +1,7 @@
 import type {CodegenConfig} from '../../../config/schema.js';
 import {isArraySchema} from '../../../parser/resolver.js';
 import type {RawParameter} from '../../operations.js';
-import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocText, JS_RESERVED_WORDS} from '../types.js';
+import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocLines, jsDocText, JS_RESERVED_WORDS} from '../types.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
 import {toSafeVarName, type ParsedOperation} from './operations.js';
 import type {ParamDateFormat} from './operation-dates.js';
@@ -252,64 +252,16 @@ export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layou
 
   const optsArg = `, { ${requestOpts.join(', ')} }`;
 
-  const jsDocLines: string[] = ['  /**'];
-
-  // Every piece of spec text below goes through `jsDocText`, so a `*/` in it cannot end the comment.
-  const mainDescription = op.summary ?? op.description;
-  if (mainDescription) {
-    jsDocLines.push(`   * ${jsDocText(mainDescription)}`);
-  }
-
-  if (op.deprecated) {
-    jsDocLines.push('   * @deprecated');
-  }
-
-  for (const param of pathParams) {
-    const name = positionalNames.get(param)!;
-    // A `@param` with no description says nothing the signature does not, so it is left out.
-    if (param.description) jsDocLines.push(`   * @param ${name} - ${jsDocText(param.description)}`);
-    // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
-    const paramAny = param as unknown as {example?: unknown; examples?: unknown[]};
-    const paramExample =
-      Array.isArray(paramAny.examples) && paramAny.examples.length > 0
-        ? paramAny.examples[0]
-        : paramAny.example;
-    if (paramExample !== undefined) {
-      jsDocLines.push(`   * @example ${jsDocText(JSON.stringify(paramExample))}`);
-    }
-  }
-
-  if (bodyType && op.requestBody?.description) {
-    jsDocLines.push(`   * @param body - ${jsDocText(op.requestBody.description)}`);
-  }
-
-  if (paramsType && queryParams.length > 0) {
-    jsDocLines.push('   * @param params - Query parameters');
-  }
-
-  for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
-    const varName = positionalNames.get(param)!;
-    if (param.description) jsDocLines.push(`   * @param ${varName} - ${jsDocText(param.description)}`);
-  }
-
-  if (optionalHeaderParams.length > 0) {
-    jsDocLines.push('   * @param headerParams - Optional header parameters');
-  }
-
-  if (optionalCookieParams.length > 0) {
-    jsDocLines.push('   * @param cookieParams - Optional cookie parameters');
-  }
-
-  jsDocLines.push('   * @param requestOptions - Optional request configuration');
-
-  if (op.responseType !== 'void') {
-    jsDocLines.push(`   * @returns ${op.responseType}`);
-  }
-
-  jsDocLines.push('   */');
+  const docLines = methodDocLines(op, {
+    positional: [...pathParams, ...requiredHeaderParams, ...requiredCookieParams].map((param) => ({param, name: positionalNames.get(param)!})),
+    hasBody: bodyType !== null,
+    queryParams: paramsType ? queryParams : [],
+    optionalHeaderParams,
+    optionalCookieParams,
+  });
 
   const lines: string[] = [
-    ...jsDocLines,
+    ...docLines,
     `  async ${methodName}(${args.join(', ')}): Promise<${op.responseType}> {`,
     ...(cookieStatement ? [cookieStatement] : []),
     `    return this.request<${op.responseType}>('${op.method.toUpperCase()}', ${pathString}${optsArg});`,
@@ -317,4 +269,68 @@ export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layou
   ];
 
   return lines.join('\n');
+};
+
+/** The arguments of a method a JSDoc block documents, in signature order. */
+interface DocumentedArguments {
+  /** Path, required header and required cookie parameters, with the argument names they took. */
+  positional: {param: RawParameter; name: string}[];
+  hasBody: boolean;
+  /** The query parameters of the grouped `params` argument; empty when the method has none. */
+  queryParams: RawParameter[];
+  optionalHeaderParams: RawParameter[];
+  optionalCookieParams: RawParameter[];
+}
+
+/** A JSDoc tag line whose text may run over several lines: the first after `head`, the rest on ` * ` lines of their own. */
+const tagLines = (head: string, text: string): string[] => {
+  const [first = '', ...rest] = jsDocLines(text);
+  // The head can hold a wire name (`params["a*/b"]`), so it is made safe too.
+  return [`   * ${jsDocText(head)}${first}`, ...rest.map((line) => `   * ${line}`)];
+};
+
+/** A grouped argument's member, as a nested `@param` (`params.status`), quoted when its wire name is no identifier. */
+const memberName = (group: string, param: RawParameter): string =>
+  isValidIdentifier(param.name) ? `${group}.${param.name}` : `${group}[${quotedKey(param.name)}]`;
+
+/**
+ * A method's JSDoc block: the summary, then the description, `@deprecated`, an `@param` for every argument (the
+ * spec's description, else what the argument is) with the described members of the grouped arguments nested under
+ * them, and `@returns` with the success response's description when it has one. Every piece of spec text goes
+ * through `jsDocLines`, so a `*\/` in it cannot end the comment and each of its lines keeps its ` * `.
+ */
+const methodDocLines = (op: ParsedOperation, args: DocumentedArguments): string[] => {
+  const lines: string[] = [];
+  const paragraphs = [op.summary, op.description].filter((text, i, all): text is string => !!text && all.indexOf(text) === i);
+  paragraphs.forEach((text, i) => {
+    if (i > 0) lines.push('   *');
+    lines.push(...jsDocLines(text).map((line) => `   * ${line}`));
+  });
+  if (op.deprecated) lines.push('   * @deprecated');
+
+  for (const {param, name} of args.positional) {
+    lines.push(...tagLines(`@param ${name} - `, param.description || `The ${param.in} parameter '${param.name}'.`));
+    // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
+    const paramAny = param as unknown as {example?: unknown; examples?: unknown[]};
+    const example = Array.isArray(paramAny.examples) && paramAny.examples.length > 0 ? paramAny.examples[0] : paramAny.example;
+    if (example !== undefined) lines.push(...tagLines('@example ', JSON.stringify(example)));
+  }
+  if (args.hasBody) lines.push(...tagLines('@param body - ', op.requestBody?.description || 'The request body.'));
+
+  const grouped: [string, string, RawParameter[]][] = [
+    ['params', 'Query parameters', args.queryParams],
+    ['headerParams', 'Optional header parameters', args.optionalHeaderParams],
+    ['cookieParams', 'Optional cookie parameters', args.optionalCookieParams],
+  ];
+  for (const [group, text, params] of grouped) {
+    if (params.length === 0) continue;
+    lines.push(`   * @param ${group} - ${text}`);
+    for (const param of params) {
+      if (param.description) lines.push(...tagLines(`@param ${memberName(group, param)} - `, param.description));
+    }
+  }
+  lines.push('   * @param requestOptions - Optional request configuration');
+
+  if (op.returnsDescription) lines.push(...tagLines('@returns ', op.returnsDescription));
+  return ['  /**', ...lines, '   */'];
 };

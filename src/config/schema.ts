@@ -136,6 +136,26 @@ export interface SharedCodegenOptions extends NamingHooks {
    * @default false
    */
   openEnums?: boolean;
+
+  /**
+   * Operations whose success response is meant to have no body, by operationId or as `METHOD /path`
+   * (`'GET /health'`). Generation warns about every operation whose success response declares no content, since a
+   * body the server sends would be unreachable. A listed operation is left out of that warning.
+   *
+   * @example acknowledgedBodylessOperations: ['deletePet', 'POST /pets/{id}/archive']
+   * @default []
+   */
+  acknowledgedBodylessOperations?: string[];
+
+  /**
+   * Whether a run deletes the files an earlier run generated into `target` and this run did not, such as the client
+   * of a renamed tag. Only files of the run's language that carry the generated header are deleted, and only after
+   * every file has been written. Turn it off for a folder two configs generate into. `--no-clean` does the same
+   * for one run.
+   *
+   * @default true
+   */
+  cleanTarget?: boolean;
 }
 
 /**
@@ -213,6 +233,24 @@ export interface CSharpCodegenConfig extends SharedCodegenOptions {
    * @default false
    */
   omitNullProperties?: boolean;
+
+  /**
+   * Whether each client implements an interface of its public methods (`IPetsClient`), and one aggregate client,
+   * with its own interface, exposes every client through its interface. Register the aggregate with
+   * `services.AddHttpClient<IPetstoreClient, PetstoreClient>(...)`.
+   *
+   * @default false
+   */
+  clientInterfaces?: boolean;
+
+  /**
+   * The name of the aggregate client `clientInterfaces` generates, its interface named `I` plus this. Without it,
+   * the aggregate is named from `info.title` plus `clientSuffix` (`Petstore API` gives `PetstoreAPIClient`).
+   * Needs `clientInterfaces: true`.
+   *
+   * @example 'DaluxClient'
+   */
+  aggregateClientName?: string;
 }
 
 export interface CodegenConfig extends SharedCodegenOptions {
@@ -313,7 +351,9 @@ export const TS_CODEGEN_CHOICES = {
   methodNameStyle: ['operationId'],
   clientSuffix: ['Client', 'Api'],
   int64Type: ['number', 'bigint', 'string'],
-} as const satisfies {[K in Exclude<keyof ResolvedCodegenConfig, TsBooleanOption>]-?: readonly NonNullable<CodegenConfig[K]>[]};
+} as const satisfies {
+  [K in Exclude<keyof ResolvedCodegenConfig, TsBooleanOption | ListOption>]-?: readonly NonNullable<CodegenConfig[K]>[];
+};
 
 /** Legal values of every enumerated C# option; `namespace` is free text and checked by the loader. */
 export const CSHARP_CODEGEN_CHOICES = {
@@ -324,16 +364,27 @@ export const CSHARP_CODEGEN_CHOICES = {
   dateTimeType: ['DateTimeOffset', 'DateTime'],
   additionalProperties: ['ignore', 'extensionData'],
 } as const satisfies {
-  [K in Exclude<keyof ResolvedCSharpCodegenConfig, 'namespace' | CSharpBooleanOption>]-?: readonly NonNullable<CSharpCodegenConfig[K]>[];
+  [K in Exclude<keyof ResolvedCSharpCodegenConfig, 'namespace' | CSharpBooleanOption | ListOption>]-?: readonly NonNullable<
+    CSharpCodegenConfig[K]
+  >[];
 };
 
 /** The TypeScript options that are switches, which the loader checks are booleans. */
-export const TS_BOOLEAN_OPTIONS = ['openEnums'] as const satisfies readonly (keyof CodegenConfig)[];
+export const TS_BOOLEAN_OPTIONS = ['openEnums', 'cleanTarget'] as const satisfies readonly (keyof CodegenConfig)[];
 type TsBooleanOption = (typeof TS_BOOLEAN_OPTIONS)[number];
 
 /** The C# options that are switches, which the loader checks are booleans. */
-export const CSHARP_BOOLEAN_OPTIONS = ['openEnums', 'omitNullProperties'] as const satisfies readonly (keyof CSharpCodegenConfig)[];
+export const CSHARP_BOOLEAN_OPTIONS = [
+  'openEnums',
+  'omitNullProperties',
+  'cleanTarget',
+  'clientInterfaces',
+] as const satisfies readonly (keyof CSharpCodegenConfig)[];
 type CSharpBooleanOption = (typeof CSHARP_BOOLEAN_OPTIONS)[number];
+
+/** The options both languages offer that are lists of strings, which the loader checks. */
+export const STRING_LIST_OPTIONS = ['acknowledgedBodylessOperations'] as const satisfies readonly (keyof SharedCodegenOptions)[];
+type ListOption = (typeof STRING_LIST_OPTIONS)[number];
 
 /** The first option in `codegen` whose value is not one of its legal choices, or undefined when all are. An absent option is fine. */
 export const findInvalidChoice = (
@@ -353,8 +404,11 @@ export const findInvalidChoice = (
  */
 export type ResolvedCodegenConfig = Required<Omit<CodegenConfig, keyof NamingHooks>>;
 
-/** Same role as `ResolvedCodegenConfig`, for the C# arm. */
-export type ResolvedCSharpCodegenConfig = Required<Omit<CSharpCodegenConfig, keyof NamingHooks>>;
+/**
+ * Same role as `ResolvedCodegenConfig`, for the C# arm. `aggregateClientName` is a name, which the name table
+ * settles like the hooks' names, so it is not in it either.
+ */
+export type ResolvedCSharpCodegenConfig = Required<Omit<CSharpCodegenConfig, keyof NamingHooks | 'aggregateClientName'>>;
 
 /** Single source of truth for `CodegenConfig` defaults. */
 export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCodegenConfig => ({
@@ -366,6 +420,8 @@ export const applyCodegenDefaults = (config: Partial<CodegenConfig>): ResolvedCo
   clientSuffix: config.clientSuffix ?? 'Client',
   int64Type: config.int64Type ?? 'number',
   openEnums: config.openEnums ?? false,
+  acknowledgedBodylessOperations: config.acknowledgedBodylessOperations ?? [],
+  cleanTarget: config.cleanTarget ?? true,
 });
 
 /** Same role as `applyCodegenDefaults`, for the C# arm of the config union. */
@@ -379,4 +435,7 @@ export const applyCSharpCodegenDefaults = (config: CSharpCodegenConfig): Resolve
   dateTimeType: config.dateTimeType ?? 'DateTimeOffset',
   additionalProperties: config.additionalProperties ?? 'ignore',
   omitNullProperties: config.omitNullProperties ?? false,
+  acknowledgedBodylessOperations: config.acknowledgedBodylessOperations ?? [],
+  cleanTarget: config.cleanTarget ?? true,
+  clientInterfaces: config.clientInterfaces ?? false,
 });

@@ -61,6 +61,8 @@ describe('method names against BaseClient', () => {
       ...body.matchAll(
         /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.:[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=|\{)/gm,
       ),
+      // The partial hooks have no access modifier.
+      ...body.matchAll(/^ {4}(?:static\s+)?partial\s+void\s+(\w+)\(/gm),
     ]
       .map((m) => m[1]!)
       .filter((name) => name !== 'BaseClient');

@@ -38,6 +38,7 @@ const FIXTURES: {spec: string; folder: string; options: Omit<CSharpCodegenConfig
       additionalProperties: 'extensionData',
       openEnums: true,
       omitNullProperties: true,
+      clientInterfaces: true,
     },
   },
 ];

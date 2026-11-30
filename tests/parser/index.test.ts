@@ -42,8 +42,8 @@ describe('parseOpenApiSpec', () => {
       );
     });
 
-    test('throws for OpenAPI 2.x (Swagger)', async () => {
-      await expect(parseOpenApiSpec(join(fixturesDir, 'swagger-2.json'))).rejects.toThrow(
+    test('throws for OpenAPI 2.x (Swagger) when swagger2openapi is not installed', async () => {
+      await expect(parseOpenApiSpec(join(fixturesDir, 'swagger-2.json'), async () => undefined)).rejects.toThrow(
         'Invalid OpenAPI document',
       );
     });

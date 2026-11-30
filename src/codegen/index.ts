@@ -1,8 +1,16 @@
-import {mkdir, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {extname, join} from 'node:path';
 import prettier from 'prettier';
 import type {OpenAPIV3} from 'openapi-types';
-import {applyCSharpCodegenDefaults, applyCodegenDefaults, type ResolvedCodegenConfig, type OpenCodegenConfig} from '../config/schema.js';
+import {
+  applyCSharpCodegenDefaults,
+  applyCodegenDefaults,
+  type CSharpCodegenConfig,
+  type CodegenConfig,
+  type OpenCodegenConfig,
+  type ResolvedCodegenConfig,
+  type TargetLanguage,
+} from '../config/schema.js';
 import {generateBase, tsGeneratedTypeNames} from './typescript/base.js';
 import {CSHARP_GENERATED_TYPE_NAMES} from './csharp/base.js';
 import {generateClients, collectErrorTypes} from './typescript/clients.js';
@@ -10,9 +18,10 @@ import {createGenerationContext, declareSchemas, renderTypesFile} from './typesc
 import {analyzeDateLayouts, renderDateLayoutsFile} from './typescript/dates.js';
 import {analyseDocument, type DocumentAnalysis} from './document-analysis.js';
 import {generateCsharpCode} from './csharp/index.js';
-import {findBodylessSuccessOperations} from './operations.js';
-import {namingOptions, type NamingOptions} from './naming.js';
+import {findBodylessSuccessOperations, type RawOperation} from './operations.js';
+import {namingOptions, operationKey, type NamingOptions} from './naming.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
+import {CSHARP_HEADER_LINE, HEADER_SCAN_LINES, TS_HEADER_LINE} from './file-headers.js';
 
 /** Map of filename to generated content. */
 export type GeneratedFiles = Map<string, string>;
@@ -25,23 +34,36 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
   // Defaults are applied here and nowhere below. The naming hooks stay behind: only `analyseDocument` reads them.
   if (config.language === 'csharp') {
     const codegen = applyCSharpCodegenDefaults(config.codegen);
-    const analysis = analyse(normalized, namingOptions(config.codegen, codegen.clientSuffix, CSHARP_GENERATED_TYPE_NAMES));
+    const analysis = analyse(normalized, csharpNamingOptions(config.codegen), codegen.acknowledgedBodylessOperations);
     return generateCsharpCode(normalized, codegen, analysis);
   }
 
   const codegen = applyCodegenDefaults(config.codegen);
-  const analysis = analyse(normalized, namingOptions(config.codegen, codegen.clientSuffix, tsGeneratedTypeNames(codegen)));
+  const analysis = analyse(normalized, typeScriptNamingOptions(config.codegen), codegen.acknowledgedBodylessOperations);
   return generateTypeScriptCode(normalized, codegen, analysis);
+};
+
+/** The naming options of a TypeScript run: the hooks, the client suffix and the names `base.ts` declares. */
+export const typeScriptNamingOptions = (codegen: Partial<CodegenConfig>): NamingOptions => {
+  const resolved = applyCodegenDefaults(codegen);
+  return namingOptions(codegen, resolved.clientSuffix, tsGeneratedTypeNames(resolved));
+};
+
+/** The naming options of a C# run: as for TypeScript, plus the interface and aggregate names `clientInterfaces` adds. */
+export const csharpNamingOptions = (codegen: CSharpCodegenConfig): NamingOptions => {
+  const resolved = applyCSharpCodegenDefaults(codegen);
+  const clientInterfaces = resolved.clientInterfaces ? {aggregateClientName: codegen.aggregateClientName} : undefined;
+  return namingOptions(codegen, resolved.clientSuffix, CSHARP_GENERATED_TYPE_NAMES, clientInterfaces);
 };
 
 /**
  * Everything language-neutral is read once, here: classifyGenerics warns, so a second run would print every warning
  * twice, and every name is settled before either generator runs.
  */
-const analyse = (doc: OpenAPIV3.Document, naming: NamingOptions): DocumentAnalysis => {
+const analyse = (doc: OpenAPIV3.Document, naming: NamingOptions, acknowledgedBodyless: readonly string[]): DocumentAnalysis => {
   const analysis = analyseDocument(doc, naming);
   warnAboutSuffixedInlineNames(analysis);
-  warnAboutBodylessSuccessResponses(doc, analysis);
+  warnAboutBodylessSuccessResponses(doc, analysis, acknowledgedBodyless);
   return analysis;
 };
 
@@ -57,16 +79,26 @@ const warnAboutSuffixedInlineNames = (analysis: DocumentAnalysis): void => {
   );
 };
 
-/** One warning for every operation whose generated method returns nothing though it declares a 2xx without content. */
-const warnAboutBodylessSuccessResponses = (doc: OpenAPIV3.Document, analysis: DocumentAnalysis): void => {
-  const bodyless = findBodylessSuccessOperations(doc, analysis.operations);
+/**
+ * One warning for every operation whose generated method returns nothing though it declares a 2xx without content,
+ * except those the config acknowledges by operationId or as `METHOD /path`.
+ */
+const warnAboutBodylessSuccessResponses = (
+  doc: OpenAPIV3.Document,
+  analysis: DocumentAnalysis,
+  acknowledged: readonly string[],
+): void => {
+  const isAcknowledged = (op: RawOperation): boolean =>
+    acknowledged.includes(operationKey(op)) || (op.operationId !== undefined && acknowledged.includes(op.operationId));
+  const bodyless = findBodylessSuccessOperations(doc, analysis.operations).filter((op) => !isAcknowledged(op));
   if (bodyless.length === 0) return;
 
-  const listed = bodyless.map((op) => `  ${op.method.toUpperCase()} ${op.path}`).join('\n');
+  const listed = bodyless.map((op) => `  ${operationKey(op)}`).join('\n');
   console.warn(
     `${bodyless.length} operation(s) declare a success response without content, so the generated methods return nothing ` +
       `and any body the server sends is unreachable:\n${listed}\n` +
-      'If an operation returns a body, declare its content type in the spec.',
+      'If an operation returns a body, declare its content type in the spec. If it returns none, list it in ' +
+      '`codegen.acknowledgedBodylessOperations` to silence this.',
   );
 };
 
@@ -133,4 +165,50 @@ export const writeGeneratedFiles = async (files: GeneratedFiles, targetDir: stri
       await writeFile(filePath, output, 'utf-8');
     }),
   );
+};
+
+/** Per language: the extension of its generated files and the header line that marks one as generated. */
+const GENERATED_FILE_MARKS: Record<TargetLanguage, {extension: string; header: string}> = {
+  typescript: {extension: '.ts', header: TS_HEADER_LINE},
+  csharp: {extension: '.cs', header: CSHARP_HEADER_LINE},
+};
+
+/** Whether a file's first lines hold the exact header line. */
+const hasGeneratedHeader = async (filePath: string, header: string): Promise<boolean> => {
+  const content = await readFile(filePath, 'utf-8');
+  return content
+    .split('\n', HEADER_SCAN_LINES)
+    .some((line) => line.replace(/\r$/, '') === header);
+};
+
+/**
+ * Deletes every file an earlier run generated into `targetDir` that this run did not write, such as the client of a
+ * renamed tag: a file directly in the folder (output is flat) with the language's extension whose first lines hold
+ * its exact header line. A file without the header, or of the other language, is never touched. Runs only after
+ * every file of the run is written, so a failed run deletes nothing. File names are compared ignoring case, since on
+ * a case-insensitive file system a file that differs only in case is the one just written. Each deletion is reported
+ * to `onDelete` as it happens, and a deletion that fails stops the run naming the file.
+ */
+export const removeStaleFiles = async (
+  files: GeneratedFiles,
+  targetDir: string,
+  language: TargetLanguage,
+  onDelete: (fileName: string) => void,
+): Promise<void> => {
+  const {extension, header} = GENERATED_FILE_MARKS[language];
+  const written = new Set([...files.keys()].map((name) => name.toLowerCase()));
+  const entries = await readdir(targetDir, {withFileTypes: true});
+
+  for (const entry of entries) {
+    if (!entry.isFile() || extname(entry.name) !== extension || written.has(entry.name.toLowerCase())) continue;
+    const filePath = join(targetDir, entry.name);
+    if (!(await hasGeneratedHeader(filePath, header))) continue;
+    try {
+      await rm(filePath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Could not delete the stale generated file ${filePath}: ${message}`);
+    }
+    onDelete(entry.name);
+  }
 };

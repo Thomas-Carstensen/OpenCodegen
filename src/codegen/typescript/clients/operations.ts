@@ -6,6 +6,7 @@ import {methodNamesForTag, operationBaseName, operationScope, type NameTable} fr
 import {
   findSuccessContent,
   lastPathSegment,
+  successResponseDescription,
   templateFallbackName,
   type HttpMethod,
   type RawOperation,
@@ -40,6 +41,8 @@ export interface ParsedOperation {
   summary?: string;
   /** Operation description (detailed) */
   description?: string;
+  /** The success response's description, which documents the return value; absent when it has none. */
+  returnsDescription?: string;
   /** Whether the operation is deprecated */
   deprecated?: boolean;
   /** Whether the request body is multipart/form-data */
@@ -166,6 +169,7 @@ export const parseOperations = (
       accept: acceptedContentTypes(findSuccessContent(doc, raw.responses)),
       summary: raw.summary,
       description: raw.description,
+      returnsDescription: successResponseDescription(doc, raw.responses),
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,

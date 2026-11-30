@@ -122,6 +122,22 @@ decimal? kwh = new Opt.EnergyReport().Kwh;
 global::System.DateTime? constructedAt = new Opt.Building().ConstructedAt;
 Check(area is null && ratio is null && kwh is null && constructedAt is null, "the Options types use decimal, float and DateTime");
 
+// Interfaces and aggregate (C12): one HttpClient builds every client, each reached through its interface.
+var aggregateHandler = new FakeHandler(201, """{"contactPersonId":"c1"}""");
+Opt.IThirdPartyShapesFixtureClient aggregate = new Opt.ThirdPartyShapesFixtureClient(aggregateHandler.Client());
+Opt.IContactsClient contactsThroughInterface = aggregate.Contacts;
+await contactsThroughInterface.PostContactPersonsAsync(new Opt.PostContactPersonsBody { Name = "n" });
+Check(aggregateHandler.Uri == "http://localhost/contactPersons", $"the aggregate's Contacts client sends through the shared HttpClient (sent '{aggregateHandler.Uri}')");
+Check(aggregate.Buildings is Opt.BuildingsClient, "the aggregate exposes every tag client");
+
+// --- The main namespace: the partial hooks of BaseClient (C13), implemented in PartialExtensions.cs. ---
+var hooked = new FakeHandler(200, "");
+await new OpenCodegen.Smoke.DefaultClient(hooked.Client(), new JsonSerializerOptions()).GetHealthAsync();
+Check(OpenCodegen.Smoke.BaseClient.PreparedRequests == 1, "PrepareRequest runs once per request");
+Check(hooked.Prepared == "http://localhost/health", $"PrepareRequest gets the request URL and can change headers (sent '{hooked.Prepared}')");
+Check(OpenCodegen.Smoke.BaseClient.ProcessedResponses == 1, "ProcessResponse runs once per response");
+Check(OpenCodegen.Smoke.BaseClient.SettingsUpdates >= 1, "UpdateJsonSerializerSettings runs on the derived options");
+
 #if NET9_0_OR_GREATER
 // Out-of-order discriminators (C17): from .NET 9 on, the derived options read a discriminator that is not first.
 var pet = JsonSerializer.Deserialize<OpenCodegen.Smoke.Pet>("""{"name":"Tom","petType":"cat"}""", new OptionsProbe().Options);
@@ -184,6 +200,7 @@ sealed class FakeHandler(int status, string body) : global::System.Net.Http.Http
     public string? ContentDisposition { get; private set; }
     public string? ContentRange { get; private set; }
     public string? RequestBody { get; private set; }
+    public string? Prepared { get; private set; }
 
     public global::System.Net.Http.HttpClient Client() => new(this) { BaseAddress = new global::System.Uri("http://localhost/") };
 
@@ -196,6 +213,7 @@ sealed class FakeHandler(int status, string body) : global::System.Net.Http.Http
         ContentDisposition = request.Content?.Headers.ContentDisposition?.ToString();
         ContentRange = request.Content?.Headers.ContentRange?.ToString();
         RequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        Prepared = request.Headers.TryGetValues("X-Prepared", out var prepared) ? string.Join(",", prepared) : null;
         var response = new global::System.Net.Http.HttpResponseMessage((global::System.Net.HttpStatusCode)status)
         {
             RequestMessage = request,

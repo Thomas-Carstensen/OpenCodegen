@@ -6,13 +6,9 @@ import {
   type CodegenConfig,
 } from '../../src/config/schema.js';
 import {analyseDocument, type DocumentAnalysis} from '../../src/codegen/document-analysis.js';
-import {namingOptions} from '../../src/codegen/naming.js';
-import {
-  generateBase as generateBaseWithDefaults,
-  tsGeneratedTypeNames,
-  type GenerateBaseOptions,
-} from '../../src/codegen/typescript/base.js';
-import {CSHARP_GENERATED_TYPE_NAMES, generateCsharpBase as generateCsharpBaseWithDefaults} from '../../src/codegen/csharp/base.js';
+import {csharpNamingOptions, typeScriptNamingOptions} from '../../src/codegen/index.js';
+import {generateBase as generateBaseWithDefaults, type GenerateBaseOptions} from '../../src/codegen/typescript/base.js';
+import {generateCsharpBase as generateCsharpBaseWithDefaults} from '../../src/codegen/csharp/base.js';
 import {
   collectErrorTypes as collectErrorTypesWithAnalysis,
   generateClients as generateClientsWithAnalysis,
@@ -34,13 +30,11 @@ import {createCsharpContext as createCsharpContextWithAnalysis} from '../../src/
  * before it dispatches: apply the defaults and analyse the document, naming hooks included.
  */
 
-const analyseTs = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): DocumentAnalysis => {
-  const resolved = applyCodegenDefaults(config);
-  return analyseDocument(doc, namingOptions(config, resolved.clientSuffix, tsGeneratedTypeNames(resolved)));
-};
+const analyseTs = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): DocumentAnalysis =>
+  analyseDocument(doc, typeScriptNamingOptions(config));
 
 const analyseCsharp = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): DocumentAnalysis =>
-  analyseDocument(doc, namingOptions(config, applyCSharpCodegenDefaults(config).clientSuffix, CSHARP_GENERATED_TYPE_NAMES));
+  analyseDocument(doc, csharpNamingOptions(config));
 
 export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): string =>
   generateTypesWithAnalysis(doc, applyCodegenDefaults(config), analyseTs(doc, config));

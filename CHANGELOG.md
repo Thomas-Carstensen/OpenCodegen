@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - unreleased
+
+0.4.0 was tried as an NSwag replacement against four real APIs, three of them third-party, in both languages. This release answers everything that trial found. Upgrading regenerates into several breaking renames, listed under Changed.
+
+### Security
+
+- **A spec could inject code into the generated client, in both languages.** Spec text reached the output unescaped: a `*/` in a description ended a TypeScript comment, an enum value with a quote ended a TypeScript string literal, and a lone carriage return (or U+0085, U+2028, U+2029) in a description ended a C# `///` comment line, after which the rest of the line compiled as code. With a spec fetched from a third party, that code ran in your build and your application. Every piece of spec text now reaches the output through one escaper per place it lands (comment, string literal or identifier), and a fixture with injection payloads in every text position is compiled by both smoke builds. Regenerate any client made from a spec you do not control.
+
+### Added
+
+- **Swagger 2.0 specs** are converted in memory when the optional peer dependency `swagger2openapi` is installed. Without it, the error names the install command.
+- **Stale generated files are removed.** After a successful run, a file in the target folder with the run's extension and the generated header that this run did not write (the client of a renamed tag) is deleted and logged. `cleanTarget: false` or `--no-clean` turns it off.
+- **`--source` and `--target`** on the command line replace the config's values.
+- **Naming hooks** `operationName`, `schemaName` and `tagName`, in both languages, rename what a third-party spec names without editing it.
+- **`acknowledgedBodylessOperations`** silences the bodyless-response warning for the listed operations, by operationId or `METHOD /path`.
+- **`openEnums`**, in both languages: TypeScript widens enum types with `| (string & {})`, C# gives string enums an `Unknown` member for unlisted values.
+- **C# client interfaces and an aggregate client** (`clientInterfaces`, `aggregateClientName`): each client implements `I{Tag}Client`, and one aggregate client exposes every client through its interface. Register it with `services.AddHttpClient<IXClient, XClient>(...)`.
+- **C# partial hooks on `BaseClient`** with NSwag's System.Text.Json signatures: `PrepareRequest`, `ProcessResponse` and the static `UpdateJsonSerializerSettings`.
+- **C# options for NSwag parity:** `numberType` (`'double'` or `'decimal'`), `dateTimeType` (`'DateTimeOffset'` or `'DateTime'`), `additionalProperties: 'extensionData'` and `omitNullProperties`.
+- **`[EnumMember(Value = ...)]`** on every C# string-enum member, and string enums read a differently cased value when exactly one member matches.
+- **C# `TimeSpan`** for ASP.NET's exact `TimeSpan` pattern, sent as `ToString("c")`.
+- **`Accept` is sent** in both languages, listing the content types the client reads from the success response (the JSON types only when JSON is offered beside XML). A header of your own overrides it.
+- **C# `Content-*` header parameters** (`Content-Disposition`, `Content-Range`) are sent with the request body.
+- **Documentation in the generated code.** TypeScript methods carry the summary, then the description, an `@param` for every argument and `@returns` with the success response's description. C# methods carry `<summary>`, `<remarks>`, `<param>` and `<returns>`, and each client class its tag's description.
+- **`RequestOptions` and `ApiHeaders`** are exported from the TypeScript `base.ts`.
+- **`ApiException` in C#** exposes the response `Headers`, uses the declared response description in its message when the body is empty (`HTTP 404: Upload session not found`), and has a constructor taking an inner exception.
+- **C# out-of-order discriminators** are read on .NET 9 and later (`AllowOutOfOrderMetadataProperties`).
+- **A pre-release acceptance script**, `bun run acceptance`, which generates real specs in both languages and fails on any compile error or warning. See Releasing in the README.
+
+### Changed
+
+- **TypeScript type names are identifiers, not raw schema keys.** `pet` gives `Pet`, `user_profile` gives `UserProfile` and `Page«List«Item»»` gives `PageListItem`, in both languages by one rule. Tags that are not identifiers (`Energy reports`, `v1.0`) generate in TypeScript too, and client file names keep acronyms whole (`IoTData` gives `iot-data-client.ts`).
+- **Two schemas or tags that become the same name stop generation** in both languages, naming both and pointing at the naming hooks. A schema or tag taking a name C# generates itself (`ApiException`, `BaseClient`, `FileResponse`) stops C# generation.
+- **A synthesised inline name that is already taken gets a numeral suffix** (`MeasureType2`) with one warning, in location order, instead of stopping generation. Inline enums with the same values share one type. Properties and C# enum members that become the same name (`user_id`, `userId`) get a suffix too, keeping their wire names. In C#, a property named like its type beside one named `{Type}Value` now suffixes instead of throwing.
+- **TypeScript `HeadersInit` is now `ApiHeaders`**, since the old name shadowed the DOM type.
+- **TypeScript inline operation schemas are named types** in `types.ts` (`PostContactPersonsBody`, `GetEnergyReportListMeasureType`), with the names C# uses, instead of `unknown` or `string`.
+- **C# synthesised operation type names have no `Async`**: `PostContactPersonsBody`, was `PostContactPersonsAsyncBody`.
+- **Every C# type is in `Types.cs`.** Inline operation types moved there from the client files, which now hold only clients.
+- **Generated C# has no `using` directives**, every .NET type is written `global::`-qualified, so a schema named `Task` or `Stream` no longer breaks the build.
+- **Every C# property carries `[JsonPropertyName]`**, so a PascalCase wire name is no longer camelCased on the way out.
+- **C# `BaseClient.HttpClient` and `JsonOptions` are protected properties**, and `BaseClient` gained `AddContentHeader`, `ResponseHeaders`, `DeserializeResponse` and `DeriveJsonOptions`. `SendAsync` now calls the partial hooks.
+- **C# `ApiException` constructors take the response headers**, and `EnsureSuccessAsync` takes a status-description lookup. Code that constructs an `ApiException` itself must pass them.
+- **An empty or `null` body for a non-nullable C# response is an `ApiException`** with the status, as with NSwag. It was a `JsonException`. A body that cannot be read as the declared type is an `ApiException` too, naming the request URI, with the `JsonException` inside.
+- **A C# string-enum converter reading a non-string token throws `JsonException`**, not `InvalidOperationException`.
+- **C# `format: decimal` and `float` map to `decimal` and `float`**, where they were `double`.
+- **C# `x-enum-varnames` entries are used as written**, as TypeScript already did: `off_mode` stays `off_mode`, where 0.4.0 made it `OffMode`. Every entry must be a valid identifier, or generation stops naming it.
+- **C# member names keep non-ASCII letters** (`æble` gives `Æble`), and some enum member names change in both languages: `"200_ok"` gives `_200Ok`, `""` gives `Empty`.
+- **TypeScript nested inline enums are named under their inline object**: `Pet.owner.status` gives `PetOwnerStatus`, was `PetStatus`.
+- **A TypeScript request body the spec does not mark `required` is optional** (`body?`).
+- **A declared upload content type wins over `Blob.type`** in TypeScript. The `Blob`'s type is used only for a wildcard declaration. This reverses 0.4.0.
+- **Header parameters named `Accept`, `Content-Type` or `Authorization`** generate no argument in either language, as OpenAPI requires.
+- **Required-and-nullable properties are optional under `nullableType: 'undefined'`** (`weight?: number`).
+- **A `format: binary` schema is a TypeScript `Blob`.**
+- **`2XX`, `206` and a lone `default` response return their body.** The success response is the first success code with content: explicit 2xx codes ascending, then `2XX`, then `default` when it is the only response. A `204` beside a `206` with content returns the 206 body.
+- **A `type: object` path, query or header parameter** that declares nothing is a `string` in both languages. One with properties stops generation.
+- **An empty string C# path value throws `ArgumentException`**, so `/files/` cannot reach another endpoint.
+- **The version log adds `v` only when the version lacks one**: `v1` stays `v1`.
+- **A dangling `$ref`** stops generation naming the missing schema. It used to emit the bare name.
+
+### Fixed
+
+- **Own properties beside `allOf` were dropped**, which left most Dalux types empty. They are kept in both languages, and `dates.ts` covers their dates.
+- **`allOf` with several refs**: TypeScript extends all of them (`interface X extends A, B`), and C# keeps the first as the base class and flattens the others through every level of their own `allOf`.
+- **An inline type in an inherited schema was generated once per inheriting type.** It is generated once, under the schema that owns the property.
+- **Percent-encoded and `~0`/`~1`-escaped `$ref` names** resolve to their schema.
+- **TypeScript inline objects inherited the enclosing discriminator narrowing.**
+- **A TypeScript date query parameter with an identifier-shaped name** generated a quoted key and a redundant `params?.` after a `params ?` test.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
@@ -147,7 +215,8 @@ Initial public release.
 - Prettier formatting (resolves user's `.prettierrc`, falls back to defaults)
 - Auto-imported types per file; TypeScript built-ins (`Record`, `Partial`, etc.) excluded from imports
 
-[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Thomas-Carstensen/OpenCodegen/compare/v0.2.0...v0.3.0

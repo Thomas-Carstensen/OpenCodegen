@@ -53,17 +53,34 @@ const escapeXmlText = (text: string): string =>
  */
 const CSHARP_LINE_TERMINATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
 
+/** One element of an XML doc comment; a `param` names the parameter it documents. */
+export type XmlDocElement =
+  | {tag: 'summary' | 'remarks' | 'returns'; text: string}
+  | {tag: 'param'; name: string; text: string};
+
 /**
- * Format a description as a C# XML doc comment (`/// <summary>`). The only path for spec text
- * into a C# comment: it is split on every C# line terminator, so each line keeps its `///`.
- * Returns an empty string when no description is provided.
+ * Format elements as a C# XML doc comment, in the order given. The only path for spec text into a C# comment: the
+ * text is XML-escaped and split on every C# line terminator, so each line keeps its `///`. `summary` and `remarks`
+ * take a block of their own, while a one-line `param` or `returns` stays on one line. A `param` names the parameter
+ * without its `@` escape, as the compiler matches it. Returns an empty string for no elements.
  */
-export const formatXmlDoc = (description: string | undefined, indent: string = ''): string => {
-  if (!description) return '';
-  const lines = escapeXmlText(description).split(CSHARP_LINE_TERMINATOR);
-  const body = lines.map((line) => `${indent}/// ${line}`).join('\n');
-  return `${indent}/// <summary>\n${body}\n${indent}/// </summary>\n`;
-};
+export const formatXmlDocElements = (elements: readonly XmlDocElement[], indent: string = ''): string =>
+  elements
+    .map((element) => {
+      const open = element.tag === 'param' ? `<param name="${element.name.replace(/^@/, '')}">` : `<${element.tag}>`;
+      const close = `</${element.tag}>`;
+      const lines = escapeXmlText(element.text).split(CSHARP_LINE_TERMINATOR);
+      if (lines.length === 1 && (element.tag === 'param' || element.tag === 'returns')) return `${indent}/// ${open}${lines[0]}${close}\n`;
+      return [open, ...lines, close].map((line) => `${indent}/// ${line}\n`).join('');
+    })
+    .join('');
+
+/**
+ * Format a description as a C# XML doc comment (`/// <summary>`). Returns an empty string when no description is
+ * provided. See `formatXmlDocElements` for the escaping.
+ */
+export const formatXmlDoc = (description: string | undefined, indent: string = ''): string =>
+  description ? formatXmlDocElements([{tag: 'summary', text: description}], indent) : '';
 
 /** An enum value's C# member name by the shared rule (`enumMemberIdentifier`), `@`-escaped when it is a keyword. */
 export const enumValueToPascalIdentifier = (value: string | number): string =>

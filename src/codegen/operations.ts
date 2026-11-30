@@ -54,6 +54,20 @@ export const findSuccessContent = (
 };
 
 /**
+ * The description of the success response whose body an operation's method returns (the one `findSuccessContent`
+ * picks), which both languages document the return value with. Undefined when the method returns nothing or the
+ * response has no description.
+ */
+export const successResponseDescription = (
+  doc: OpenAPIV3.Document,
+  responses: OpenAPIV3.ResponsesObject | undefined,
+): string | undefined => {
+  const code = successResponseCodes(responses).find((candidate) => responseContent(doc, responses, candidate));
+  const description = code === undefined ? undefined : resolveIfRef<OpenAPIV3.ResponseObject>(doc, responses![code]!).description;
+  return description === '' ? undefined : description;
+};
+
+/**
  * True for 4xx, 5xx, or `default`, same "shared, language-neutral" reasoning as `successResponseCodes`. A `default`
  * declared alone is both: it types the result and the error body.
  */

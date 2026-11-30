@@ -27,6 +27,18 @@ export interface NameTable {
    * components.schemas entry 'Pet'"). A name a generator derives later (a dictionary key type) is checked against it.
    */
   taken: ReadonlyMap<string, string>;
+  /** With C#'s `clientInterfaces`, the interface of every client and the aggregate client; undefined without it. */
+  clientInterfaces?: ClientInterfaceNames;
+}
+
+/** The names C#'s `clientInterfaces` adds: one interface per tag client, and the aggregate client with its own. */
+export interface ClientInterfaceNames {
+  /** Tag -> the interface its client implements (`IPetsClient`). */
+  interfaces: ReadonlyMap<string, string>;
+  /** The client that exposes every tag client (`PetstoreClient`). */
+  aggregateClassName: string;
+  /** The interface the aggregate client implements (`IPetstoreClient`). */
+  aggregateInterfaceName: string;
 }
 
 /** An inline type whose name was taken, so it got a numeral suffix. */
@@ -66,15 +78,28 @@ export interface OperationBaseName {
 export interface NamingOptions extends NamingHooks {
   clientSuffix: string;
   generatedTypeNames: readonly string[];
+  /** Set when the generator declares client interfaces and an aggregate client (C#'s `clientInterfaces`). */
+  clientInterfaces?: ClientInterfaceOptions;
+}
+
+/** How the aggregate client is named: `aggregateClientName` when set, else `info.title` plus the client suffix. */
+export interface ClientInterfaceOptions {
+  aggregateClientName?: string;
 }
 
 /** The naming options of a run, picked from a `codegen` config so no other option travels with them. */
-export const namingOptions = (hooks: NamingHooks, clientSuffix: string, generatedTypeNames: readonly string[]): NamingOptions => ({
+export const namingOptions = (
+  hooks: NamingHooks,
+  clientSuffix: string,
+  generatedTypeNames: readonly string[],
+  clientInterfaces?: ClientInterfaceOptions,
+): NamingOptions => ({
   operationName: hooks.operationName,
   schemaName: hooks.schemaName,
   tagName: hooks.tagName,
   clientSuffix,
   generatedTypeNames,
+  clientInterfaces,
 });
 
 /** A word of an identifier: a letter (any script) or decimal digit, then letters, digits and combining marks. */
@@ -227,35 +252,47 @@ export const clientNames = (names: NameTable, tag: string): ClientNames => {
   return client;
 };
 
-/** A schema or tag holding a type name, for a collision message. */
+/**
+ * What holds a type name, for a collision message: a schema, the client class of a tag, and with C#'s
+ * `clientInterfaces` also a tag client's interface and the aggregate client and its interface.
+ */
 interface Holder {
-  kind: 'schema' | 'tag';
-  /** The name as the spec writes it. */
+  kind: HolderKind;
+  /** The name as the spec (or, for the aggregate, the config or `info.title`) writes it. */
   source: string;
 }
 
-const KIND_WORD = {schema: 'Schema', tag: 'Tag'} as const;
-const HOOK_OF = {schema: 'schemaName', tag: 'tagName'} as const;
+type HolderKind = 'schema' | 'tag' | 'tagInterface' | 'aggregate' | 'aggregateInterface';
 
-/** How `taken` words a holder: "the components.schemas entry 'Pet'". */
-const describeHolder = (holder: Holder): string =>
-  holder.kind === 'schema' ? `the components.schemas entry '${holder.source}'` : `the client class of the tag '${holder.source}'`;
+/** Per holder kind: how a message names it, the config entry that renames it, and how `taken` words it. */
+const HOLDER_KINDS: Record<HolderKind, {word: string; renamedBy: string; describe: (source: string) => string}> = {
+  schema: {word: 'Schema', renamedBy: '`schemaName` hook', describe: (source) => `the components.schemas entry '${source}'`},
+  tag: {word: 'Tag', renamedBy: '`tagName` hook', describe: (source) => `the client class of the tag '${source}'`},
+  tagInterface: {word: 'Tag', renamedBy: '`tagName` hook', describe: (source) => `the client interface of the tag '${source}'`},
+  aggregate: {word: 'Aggregate client', renamedBy: '`aggregateClientName` option', describe: (source) => `the aggregate client '${source}'`},
+  aggregateInterface: {
+    word: 'Aggregate client',
+    renamedBy: '`aggregateClientName` option',
+    describe: (source) => `the interface of the aggregate client '${source}'`,
+  },
+};
 
 const generatedNameError = (name: string, holder: Holder): Error =>
   new Error(
-    `${KIND_WORD[holder.kind]} '${holder.source}' becomes the type name '${name}', which OpenCodegen generates itself. ` +
-      `Rename it with the \`${HOOK_OF[holder.kind]}\` hook in the config.`,
+    `${HOLDER_KINDS[holder.kind].word} '${holder.source}' becomes the type name '${name}', which OpenCodegen generates itself. ` +
+      `Rename it with the ${HOLDER_KINDS[holder.kind].renamedBy} in the config.`,
   );
 
 const collisionError = (name: string, first: Holder, second: Holder): Error => {
+  const [firstKind, secondKind] = [HOLDER_KINDS[first.kind], HOLDER_KINDS[second.kind]];
   const both =
-    first.kind === second.kind
-      ? `${KIND_WORD[first.kind]}s '${first.source}' and '${second.source}'`
-      : `${KIND_WORD[first.kind]} '${first.source}' and ${second.kind} '${second.source}'`;
-  const hooks = [...new Set([HOOK_OF[first.kind], HOOK_OF[second.kind]])].map((hook) => `\`${hook}\``).join(' or ');
+    firstKind.word === secondKind.word
+      ? `${firstKind.word}s '${first.source}' and '${second.source}'`
+      : `${firstKind.word} '${first.source}' and ${secondKind.word.toLowerCase()} '${second.source}'`;
+  const renamedBy = [...new Set([firstKind.renamedBy, secondKind.renamedBy])].join(' or the ');
   return new Error(
     `${both} both become the type name '${name}', so one would replace the other. ` +
-      `Rename one of them with the ${hooks} hook in the config.`,
+      `Rename one of them with the ${renamedBy} in the config.`,
   );
 };
 
@@ -307,7 +344,7 @@ const createNameClaims = (generatedTypeNames: readonly string[]): NameClaims => 
     taken: () =>
       new Map([
         ...[...generated].map((name): [string, string] => [name, `the generated type '${name}'`]),
-        ...[...holders].map(([name, holder]): [string, string] => [name, describeHolder(holder)]),
+        ...[...holders].map(([name, holder]): [string, string] => [name, HOLDER_KINDS[holder.kind].describe(holder.source)]),
       ]),
   };
 };
@@ -352,6 +389,42 @@ const settleClientNames = (operations: RawOperation[], options: NamingOptions, c
     clients.set(tag, {identifier, className, fileStem});
   }
   return clients;
+};
+
+/**
+ * The interface of every client (`I{Client}`) and the aggregate client with its interface. The aggregate is named
+ * `aggregateClientName` when set, else the identifier of `info.title` plus the client suffix. Its file is named
+ * after it, so on a case-insensitive file system it must not differ from a client's name by case alone either.
+ */
+const settleClientInterfaceNames = (
+  doc: OpenAPIV3.Document,
+  clients: ReadonlyMap<string, ClientNames>,
+  options: NamingOptions,
+  interfaceOptions: ClientInterfaceOptions,
+  claims: NameClaims,
+): ClientInterfaceNames => {
+  const interfaces = new Map<string, string>();
+  for (const [tag, {className}] of clients) {
+    interfaces.set(tag, `I${className}`);
+    claims.claim(`I${className}`, {kind: 'tagInterface', source: tag});
+  }
+
+  const remedy = 'Set `aggregateClientName` in the config.';
+  const aggregateClassName =
+    interfaceOptions.aggregateClientName === undefined
+      ? `${toIdentifier(doc.info?.title ?? '', 'the API title (info.title)', remedy)}${options.clientSuffix}`
+      : toIdentifier(interfaceOptions.aggregateClientName, 'the `aggregateClientName`', 'Use a name with a letter or digit.');
+  claims.claim(aggregateClassName, {kind: 'aggregate', source: aggregateClassName});
+  claims.claim(`I${aggregateClassName}`, {kind: 'aggregateInterface', source: aggregateClassName});
+
+  const sameFile = [...clients].find(([, {className}]) => className.toLowerCase() === aggregateClassName.toLowerCase());
+  if (sameFile) {
+    throw new Error(
+      `The aggregate client '${aggregateClassName}' and the client of the tag '${sameFile[0]}' differ only in case, so their ` +
+        `files would overwrite each other on a case-insensitive file system. ${remedy}`,
+    );
+  }
+  return {interfaces, aggregateClassName, aggregateInterfaceName: `I${aggregateClassName}`};
 };
 
 /** Every operation's base name: the `operationName` hook's, checked to make an identifier, else its operationId. */
@@ -473,11 +546,12 @@ export const buildNameTable = (
   const claims = createNameClaims(options.generatedTypeNames);
   const schemas = settleSchemaNames(doc, generics, options, claims);
   const clients = settleClientNames(operations, options, claims);
+  const clientInterfaces = options.clientInterfaces && settleClientInterfaceNames(doc, clients, options, options.clientInterfaces, claims);
   const operationNames = settleOperationNames(operations, options);
   const operationTypes = settleOperationTypeNames(operations, operationNames);
   const taken = claims.taken();
   const {inline, suffixed} = settleInlineNames(collectInlineSites(doc, operations, generics), schemas, operationTypes, taken);
-  return {schemas, clients, operations: operationNames, operationTypes, inline, suffixed, taken};
+  return {schemas, clients, operations: operationNames, operationTypes, inline, suffixed, taken, clientInterfaces};
 };
 
 /**

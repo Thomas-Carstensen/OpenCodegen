@@ -37,5 +37,29 @@ describe('a success response that declares no content', () => {
         warn.mockRestore();
       }
     });
+
+    test(`${name}: an operation listed in acknowledgedBodylessOperations is not warned about (T15)`, () => {
+      const withBodyless = structuredClone(doc);
+      withBodyless.paths['/health'] = {get: {tags: ['r'], responses: {'200': {description: 'OK'}}}};
+      const acknowledging = (acknowledged: string[]): OpenCodegenConfig => ({
+        ...config,
+        codegen: {...config.codegen, acknowledgedBodylessOperations: acknowledged},
+      }) as OpenCodegenConfig;
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        // One by operationId, the other (which has none) as METHOD /path: nothing is left to warn about.
+        generateCode(structuredClone(withBodyless), acknowledging(['getReport', 'GET /health']));
+        expect(warn).not.toHaveBeenCalled();
+
+        // An unlisted one still warns, alone.
+        generateCode(structuredClone(withBodyless), acknowledging(['getReport']));
+        expect(warn).toHaveBeenCalledTimes(1);
+        const message = String(warn.mock.calls[0]![0]);
+        expect(message).toContain('GET /health');
+        expect(message).not.toContain('GET /report');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   }
 });

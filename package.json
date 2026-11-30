@@ -1,6 +1,6 @@
 {
   "name": "opencodegen",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Generate typed API clients from OpenAPI specifications",
   "type": "module",
   "main": "./dist/index.js",
@@ -19,7 +19,7 @@
   ],
   "scripts": {
     "dev": "bun src/cli/index.ts",
-    "build:cli": "bun build src/cli/index.ts --outfile dist/cli/index.js --target node",
+    "build:cli": "bun build src/cli/index.ts --outfile dist/cli/index.js --target node --external swagger2openapi",
     "build:lib": "bun build src/index.ts --outfile dist/index.js --target node",
     "build:types": "tsc --emitDeclarationOnly",
     "clean": "bun -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\"",
@@ -28,6 +28,7 @@
     "test": "bun test",
     "test:smoke": "bun run build && bun test tests/smoke",
     "test:smoke:csharp": "OPENCODEGEN_CSHARP_SMOKE=1 bun test tests/smoke/csharp.test.ts",
+    "acceptance": "bun scripts/acceptance.ts",
     "prepublishOnly": "bun run build"
   },
   "keywords": [
@@ -57,10 +58,14 @@
     "yaml": "2.8.4"
   },
   "peerDependencies": {
-    "dayjs": "^1.11.0"
+    "dayjs": "^1.11.0",
+    "swagger2openapi": "^7.0.8"
   },
   "peerDependenciesMeta": {
     "dayjs": {
+      "optional": true
+    },
+    "swagger2openapi": {
       "optional": true
     }
   },
@@ -68,6 +73,7 @@
     "@types/bun": "latest",
     "@types/node": "25.6.0",
     "openapi-types": "12.1.3",
+    "swagger2openapi": "7.0.8",
     "typescript": "6.0.3"
   }
 }

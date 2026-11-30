@@ -10,6 +10,7 @@ export {
   JS_RESERVED_WORDS,
   formatJsDoc,
   jsDocText,
+  jsDocLines,
   enumKeyedRecordType,
 } from './types/identifiers.js';
 export type {GenerationContext} from './types/index.js';

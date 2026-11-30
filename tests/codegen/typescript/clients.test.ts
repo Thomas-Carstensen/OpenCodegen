@@ -393,7 +393,7 @@ describe('generateClients', () => {
     expect(content).toContain('@param petId - The unique pet identifier');
   });
 
-  test('emits @param only for a parameter or body that has a description', () => {
+  test('every argument has an @param, from its description or else what it is (T6)', () => {
     const doc = createDoc({
       '/pets/{petId}': {
         put: {
@@ -416,11 +416,50 @@ describe('generateClients', () => {
 
     const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
-    expect(content).not.toMatch(/@param (body|petId)\s*$/m);
+    expect(content).toContain("@param petId - The path parameter 'petId'.");
+    expect(content).toContain('@param body - The request body.');
     expect(content).toContain('@param body - The pet to store');
+    expect(content).toContain('@param requestOptions - Optional request configuration');
   });
 
-  test('generates JSDoc with @returns', () => {
+  test('summary then description, multi-line text keeps its asterisks, and query members are nested (T6)', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {
+          tags: ['pets'],
+          operationId: 'listPets',
+          summary: 'List pets',
+          description: 'Every pet.\nPaged.',
+          parameters: [
+            {name: 'limit', in: 'query', description: 'At most\nthis many', schema: {type: 'integer'}},
+            {name: 'page-size', in: 'query', description: 'Page size', schema: {type: 'integer'}},
+            {name: 'quiet', in: 'query', schema: {type: 'boolean'}},
+          ],
+          responses: {'204': {description: 'OK'}},
+        },
+      },
+    });
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain(
+      [
+        '  /**',
+        '   * List pets',
+        '   *',
+        '   * Every pet.',
+        '   * Paged.',
+        '   * @param params - Query parameters',
+        '   * @param params.limit - At most',
+        '   * this many',
+        '   * @param params["page-size"] - Page size',
+        '   * @param requestOptions - Optional request configuration',
+        '   */',
+      ].join('\n'),
+    );
+  });
+
+  test('@returns carries the success response description, and is left out without one (T6)', () => {
     const doc = createDoc(
       {
         '/pets': {
@@ -429,20 +468,22 @@ describe('generateClients', () => {
             operationId: 'listPets',
             responses: {
               '200': {
-                description: 'OK',
+                description: 'Every pet in the store',
                 content: {'application/json': {schema: {type: 'array', items: {$ref: '#/components/schemas/Pet'}}}},
               },
             },
           },
         },
+        '/pets/{id}': {delete: {tags: ['pets'], operationId: 'deletePet', parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}], responses: {'204': {description: 'Deleted'}}}},
       },
       {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
     );
 
-    const files = generateClients(doc, defaultConfig);
-    const content = files.get('pets-client.ts')!;
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
-    expect(content).toContain('@returns Pet[]');
+    expect(content).toContain('@returns Every pet in the store');
+    expect(content).not.toContain('@returns Deleted');
+    expect(content.match(/@returns/g)).toHaveLength(1);
   });
 });
 

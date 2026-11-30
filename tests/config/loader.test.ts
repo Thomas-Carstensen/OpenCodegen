@@ -82,6 +82,38 @@ describe('validateConfig', () => {
     expect(() => validateConfig({...base, codegen: {[hook]: () => undefined}}, 'c')).not.toThrow();
   });
 
+  test('rejects the new switches when they are not booleans, in each language that has them', () => {
+    expect(check({...base, codegen: {cleanTarget: 'no'}})).toThrow('`codegen.cleanTarget` must be true or false');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', cleanTarget: 0}})).toThrow('`codegen.cleanTarget` must be true or false');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', clientInterfaces: 'yes'}})).toThrow(
+      '`codegen.clientInterfaces` must be true or false',
+    );
+  });
+
+  test('acknowledgedBodylessOperations must be an array of strings, in both languages', () => {
+    expect(check({...base, codegen: {acknowledgedBodylessOperations: 'GET /health'}})).toThrow(
+      '`codegen.acknowledgedBodylessOperations` must be an array of strings',
+    );
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', acknowledgedBodylessOperations: [1]}})).toThrow(
+      '`codegen.acknowledgedBodylessOperations` must be an array of strings',
+    );
+    expect(() => validateConfig({...base, codegen: {acknowledgedBodylessOperations: ['GET /health', 'getReport']}}, 'c')).not.toThrow();
+  });
+
+  test('aggregateClientName must be a string, and needs clientInterfaces', () => {
+    const csharp = (codegen: object) => check({...base, language: 'csharp', codegen: {namespace: 'A.B', ...codegen}});
+    expect(csharp({clientInterfaces: true, aggregateClientName: 5})).toThrow('`codegen.aggregateClientName` must be a string');
+    expect(csharp({aggregateClientName: 'ShopClient'})).toThrow('needs `codegen.clientInterfaces: true`');
+    expect(csharp({clientInterfaces: true, aggregateClientName: 'ShopClient'})).not.toThrow();
+  });
+
+  test('source and target must be strings when given', () => {
+    expect(check({source: 5, target: 't', codegen: {}})).toThrow('`source` must be a string, got 5');
+    expect(check({source: 's', target: ['t'], codegen: {}})).toThrow('`target` must be a string');
+    // Either may be left to --source and --target.
+    expect(() => validateConfig({codegen: {}}, 'c')).not.toThrow();
+  });
+
   test('accepts a dotted namespace and an omitted language', () => {
     expect(() => validateConfig({...base, language: 'csharp', codegen: {namespace: 'Contoso._Api.V2'}}, 'c')).not.toThrow();
     expect(() => validateConfig({...base, codegen: {}}, 'c')).not.toThrow();

@@ -2,7 +2,56 @@
   "swagger": "2.0",
   "info": {
     "title": "Swagger 2.0 Spec",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "description": "A small Swagger 2.0 document in the springfox style EnergyKey publishes: a generic name with guillemets, a body parameter, an enum query parameter and a multi-valued array query parameter. Converted through swagger2openapi by tests/parser/swagger2.test.ts and the CLI smoke test."
   },
-  "paths": {}
+  "host": "api.example.com",
+  "basePath": "/v1",
+  "schemes": ["https"],
+  "produces": ["application/json"],
+  "consumes": ["application/json"],
+  "tags": [{"name": "Energy reports", "description": "Reports per meter"}],
+  "paths": {
+    "/reports": {
+      "get": {
+        "tags": ["Energy reports"],
+        "operationId": "getReportsUsingGET",
+        "parameters": [
+          {"name": "measureType", "in": "query", "required": true, "type": "string", "enum": ["HEAT", "WATER"]},
+          {"name": "ids", "in": "query", "required": false, "type": "array", "items": {"type": "integer", "format": "int64"}, "collectionFormat": "multi"}
+        ],
+        "responses": {
+          "200": {"description": "The reports", "schema": {"$ref": "#/definitions/Page«Report»"}}
+        }
+      },
+      "post": {
+        "tags": ["Energy reports"],
+        "operationId": "createReportUsingPOST",
+        "parameters": [
+          {"name": "report", "in": "body", "required": true, "schema": {"$ref": "#/definitions/Report"}}
+        ],
+        "responses": {
+          "201": {"description": "Created", "schema": {"$ref": "#/definitions/Report"}}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Report": {
+      "type": "object",
+      "required": ["reportId"],
+      "properties": {
+        "reportId": {"type": "string"},
+        "kwh": {"type": "number", "format": "double"},
+        "createdAt": {"type": "string", "format": "date-time"}
+      }
+    },
+    "Page«Report»": {
+      "type": "object",
+      "properties": {
+        "content": {"type": "array", "items": {"$ref": "#/definitions/Report"}},
+        "totalElements": {"type": "integer", "format": "int64"}
+      }
+    }
+  }
 }

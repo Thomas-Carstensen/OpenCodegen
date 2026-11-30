@@ -5,11 +5,12 @@ import {
   isErrorCode,
   isOpaqueObjectParameter,
   lastPathSegment,
+  successResponseDescription,
   templateFallbackName,
   type RawOperation,
   type RawParameter,
 } from '../operations.js';
-import {formatCsharpStringLiteral, formatXmlDoc, sanitizeIdentifier, toParamName} from './identifiers.js';
+import {formatCsharpStringLiteral, formatXmlDocElements, sanitizeIdentifier, toParamName, type XmlDocElement} from './identifiers.js';
 import {operationBaseName, operationScope, type InlineScope} from '../naming.js';
 import {acceptedContentTypes, declaredRequestContentType, isJsonContentType, resolveContentType} from '../content-types.js';
 import {
@@ -182,6 +183,8 @@ interface MultipartField {
   wire: ParamWire | null;
   /** Whether the *emitted* C# type is nullable — decided where `csType` is built. */
   nullable: boolean;
+  /** The field's schema description, which documents its parameter. */
+  description?: string;
 }
 
 /** Flatten a multipart/form-data schema's properties into individual fields; nested objects are rejected. */
@@ -203,6 +206,7 @@ const resolveMultipartFields = (
     const propSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchemaRaw);
     const isRequired = required.has(propName);
     const varName = claimName(propName);
+    const description = propSchema.description;
 
     if (getNonNullTypes(propSchema).includes('array') && 'items' in propSchema && propSchema.items) {
       const itemSchema = resolveIfRef<OpenAPIV3.SchemaObject>(ctx.doc, propSchema.items);
@@ -217,6 +221,7 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
+        description,
         csType: isRequired ? csharpList(itemType) : `${csharpList(itemType)}?`,
         isFile,
         isArray: true,
@@ -242,6 +247,7 @@ const resolveMultipartFields = (
       fields.push({
         wireName: propName,
         varName,
+        description,
         csType: isRequired ? STREAM : `${STREAM}?`,
         isFile: true,
         isArray: false,
@@ -255,6 +261,7 @@ const resolveMultipartFields = (
     fields.push({
       wireName: propName,
       varName,
+      description,
       csType: type,
       isFile: false,
       isArray: false,
@@ -336,7 +343,46 @@ const HTTP_METHOD_PROPERTY: Record<string, string> = {
 };
 
 /**
- * Generate one C# client method from a raw operation. The parameter list is flattened
+ * One generated client method, before it is rendered: as a method of its client class, and with `clientInterfaces`
+ * as a member of the client's interface, which shares its documentation and signature.
+ */
+export interface CsharpMethod {
+  /** The XML doc comment, indented for a member, or empty. */
+  doc: string;
+  deprecated: boolean;
+  /** `Task`, or `Task<T>`. */
+  returnType: string;
+  name: string;
+  /** Each parameter as declared, a default value included. */
+  parameters: string[];
+  /** The statements of the body, unindented. */
+  body: string[];
+}
+
+/** A method as a member of its client class. */
+export const renderCsharpMethod = (method: CsharpMethod): string =>
+  [
+    method.doc + obsoleteAttribute(method) + `    public async ${method.returnType} ${method.name}(${method.parameters.join(', ')})`,
+    '    {',
+    method.body.map((line) => `        ${line}`).join('\n'),
+    '    }',
+  ].join('\n');
+
+/** A method as a member of its client's interface. */
+export const renderInterfaceMember = (method: CsharpMethod): string =>
+  method.doc + obsoleteAttribute(method) + `    ${method.returnType} ${method.name}(${method.parameters.join(', ')});`;
+
+const obsoleteAttribute = (method: CsharpMethod): string => (method.deprecated ? '    [global::System.Obsolete]\n' : '');
+
+/**
+ * Generate one C# client method from a raw operation, rendered as a member of its client class. See
+ * `buildCsharpMethod`.
+ */
+export const generateCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContext, methodName?: string): string =>
+  renderCsharpMethod(buildCsharpMethod(raw, ctx, methodName));
+
+/**
+ * Build one C# client method from a raw operation. The parameter list is flattened
  * (no grouped options objects, unlike the TS generator).
  *
  * @param raw - The operation as declared. Diagnostics name it by its full base name (the `operationName` hook's,
@@ -345,11 +391,11 @@ const HTTP_METHOD_PROPERTY: Record<string, string> = {
  * @param methodName - The emitted method name. `clients.ts` derives it after stripping the client's `{Tag}_`
  *   prefix, so two clients can share one (`Orders_Create` and `Invoices_Create` are both `CreateAsync`).
  */
-export const generateCsharpMethod = (
+export const buildCsharpMethod = (
   raw: RawOperation,
   ctx: CsharpGenerationContext,
   methodName: string = resolveCsharpMethodName(raw, operationBaseName(ctx.names, raw)),
-): string => {
+): CsharpMethod => {
   // Diagnostics name the operation by its full method name; its inline types are named by the name table.
   const operationName = resolveCsharpMethodName(raw, operationBaseName(ctx.names, raw));
   const operationTypes = operationScope(ctx.names, raw);
@@ -415,31 +461,42 @@ export const generateCsharpMethod = (
   // --- Parameter list, in the fixed order ---------------------------------------------
   // Resolution and name claiming happen here, in list order, so the body (whose name `body`
   // is always reserved) and multipart fields take their names in the position they appear.
-  const argList: string[] = [];
-  for (const p of pathParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
-  for (const p of requiredHeaderParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
-  for (const p of requiredCookieParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
-  for (const p of requiredQueryParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, true));
+  const args: MethodArgument[] = [];
+  const addParam = (p: RawParameter, required: boolean) =>
+    args.push({declaration: formatParam(emissionOf(p), emissionOf(p).varName, required), name: emissionOf(p).varName, doc: parameterDoc(p)});
+  for (const p of pathParams) addParam(p, true);
+  for (const p of requiredHeaderParams) addParam(p, true);
+  for (const p of requiredCookieParams) addParam(p, true);
+  for (const p of requiredQueryParams) addParam(p, true);
 
+  const bodyDoc: ArgumentDoc = {text: requestBody?.description, fallback: 'The request body.'};
   if (contentResolution?.family === 'json') {
     const schema = contentResolution.mediaType.schema;
     jsonBody = schema
       ? resolveRequiredNullableType(schema, ctx, bodyRequired, operationTypes, 'Body')
       : {type: 'object?', nullable: true};
-    argList.push(formatParam(jsonBody, 'body', bodyRequired));
+    args.push({declaration: formatParam(jsonBody, 'body', bodyRequired), name: 'body', doc: bodyDoc});
   } else if (contentResolution?.family === 'binary') {
     binaryBody = true;
-    argList.push(formatParam({type: bodyRequired ? STREAM : `${STREAM}?`, nullable: !bodyRequired}, 'body', bodyRequired));
+    const stream = {type: bodyRequired ? STREAM : `${STREAM}?`, nullable: !bodyRequired};
+    args.push({declaration: formatParam(stream, 'body', bodyRequired), name: 'body', doc: bodyDoc});
   } else if (contentResolution?.family === 'multipart') {
     const fieldScope = operationScope(ctx.names, raw, 'multipart');
     multipartFields = resolveMultipartFields(contentResolution.mediaType.schema, ctx, operationName, fieldScope, claimName);
-    for (const f of multipartFields) argList.push(formatParam({type: f.csType, nullable: f.nullable}, f.varName, f.required));
+    for (const f of multipartFields) {
+      const declaration = formatParam({type: f.csType, nullable: f.nullable}, f.varName, f.required);
+      args.push({declaration, name: f.varName, doc: {text: f.description, fallback: `The form field '${f.wireName}'.`}});
+    }
   }
 
-  for (const p of optionalQueryParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
-  for (const p of optionalHeaderParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
-  for (const p of optionalCookieParams) argList.push(formatParam(emissionOf(p), emissionOf(p).varName, false));
-  argList.push('global::System.Threading.CancellationToken cancellationToken = default');
+  for (const p of optionalQueryParams) addParam(p, false);
+  for (const p of optionalHeaderParams) addParam(p, false);
+  for (const p of optionalCookieParams) addParam(p, false);
+  args.push({
+    declaration: 'global::System.Threading.CancellationToken cancellationToken = default',
+    name: 'cancellationToken',
+    doc: {fallback: 'A token that cancels the request.'},
+  });
 
   // --- Method body ---------------------------------------------------------------------
   const lines: string[] = [];
@@ -533,18 +590,47 @@ export const generateCsharpMethod = (
     lines.push('return await ReadFileResponseAsync(response, cancellationToken).ConfigureAwait(false);');
   }
 
-  const bodyStr = lines.map((l) => `        ${l}`).join('\n');
+  return {
+    doc: formatXmlDocElements(methodDocElements(raw, args, successResponseDescription(ctx.doc, raw.responses)), '    '),
+    deprecated: raw.deprecated === true,
+    returnType,
+    name: methodName,
+    parameters: args.map((arg) => arg.declaration),
+    body: lines,
+  };
+};
 
-  const mainDescription = raw.summary ?? raw.description;
-  const jsDoc = formatXmlDoc(mainDescription, '    ');
-  const obsolete = raw.deprecated ? '    [global::System.Obsolete]\n' : '';
+/** One argument of a method: its declaration, its name, and the text that documents it. */
+interface MethodArgument {
+  declaration: string;
+  name: string;
+  doc: ArgumentDoc;
+}
 
+/** The spec's description of an argument, and what documents it when the spec has none. */
+interface ArgumentDoc {
+  text?: string;
+  fallback: string;
+}
+
+const parameterDoc = (p: RawParameter): ArgumentDoc => ({text: p.description, fallback: `The ${p.in} parameter '${p.name}'.`});
+
+/**
+ * A method's documentation: the summary, the description as remarks when a summary exists (else as the summary), a
+ * `param` per argument and the success response's description as `returns`. Parameters are documented only when the
+ * spec describes one, and then all of them, since a project that builds documentation warns about a parameter left
+ * out (CS1573) once another is documented.
+ */
+const methodDocElements = (raw: RawOperation, args: MethodArgument[], returns: string | undefined): XmlDocElement[] => {
+  const summary = raw.summary || raw.description;
+  const remarks = raw.summary && raw.description && raw.description !== raw.summary ? raw.description : undefined;
+  const documented = args.some((arg) => arg.doc.text);
   return [
-    jsDoc + obsolete + `    public async ${returnType} ${methodName}(${argList.join(', ')})`,
-    '    {',
-    bodyStr,
-    '    }',
-  ].join('\n');
+    ...(summary ? [{tag: 'summary' as const, text: summary}] : []),
+    ...(remarks ? [{tag: 'remarks' as const, text: remarks}] : []),
+    ...(documented ? args.map((arg) => ({tag: 'param' as const, name: arg.name, text: arg.doc.text || arg.doc.fallback})) : []),
+    ...(returns ? [{tag: 'returns' as const, text: returns}] : []),
+  ];
 };
 
 /** A header parameter .NET sends with the body (`Content-Disposition`, `Content-Range`), any case. */

@@ -48,6 +48,9 @@ describe('applyCSharpCodegenDefaults', () => {
       dateTimeType: 'DateTimeOffset',
       additionalProperties: 'ignore',
       omitNullProperties: false,
+      acknowledgedBodylessOperations: [],
+      cleanTarget: true,
+      clientInterfaces: false,
     });
   });
 
@@ -63,6 +66,9 @@ describe('applyCSharpCodegenDefaults', () => {
         dateTimeType: 'DateTime',
         additionalProperties: 'extensionData',
         omitNullProperties: true,
+        acknowledgedBodylessOperations: ['GET /health'],
+        cleanTarget: false,
+        clientInterfaces: true,
       }),
     ).toEqual({
       namespace: 'Contoso.Api.Client',
@@ -74,6 +80,9 @@ describe('applyCSharpCodegenDefaults', () => {
       dateTimeType: 'DateTime',
       additionalProperties: 'extensionData',
       omitNullProperties: true,
+      acknowledgedBodylessOperations: ['GET /health'],
+      cleanTarget: false,
+      clientInterfaces: true,
     });
   });
 });

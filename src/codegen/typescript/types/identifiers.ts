@@ -72,14 +72,19 @@ export const formatPropertyName = (name: string): string => {
  */
 export const jsDocText = (text: string): string => text.replace(/\*\//g, '*\\/');
 
+/** Every line break JavaScript recognises, so a multi-line text gets a ` * ` on each of its lines. */
+const JS_LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
+
+/** Spec text as the lines of a JSDoc comment, each made safe by `jsDocText`. */
+export const jsDocLines = (text: string): string[] => jsDocText(text).split(JS_LINE_BREAK);
+
 /** Formats a description as a JSDoc comment; empty string if none provided. */
 export const formatJsDoc = (description: string | undefined, indent: string = ''): string => {
   if (!description) return '';
 
-  const safe = jsDocText(description);
-  const lines = safe.split('\n');
+  const lines = jsDocLines(description);
   if (lines.length === 1) {
-    return `${indent}/** ${safe} */\n`;
+    return `${indent}/** ${lines[0]} */\n`;
   }
 
   const formatted = lines.map((line) => `${indent} * ${line}`).join('\n');
