@@ -366,7 +366,7 @@ const HOLDER_KINDS: Record<HolderKind, HolderWording & {describe: (source: strin
 
 const generatedNameError = (name: string, holder: Holder): Error =>
   new Error(
-    `${HOLDER_KINDS[holder.kind].word} '${holder.source}' becomes the type name '${name}', which OpenCodegen generates itself. ` +
+    `${HOLDER_KINDS[holder.kind].word} '${holder.source}' becomes the type name '${name}', which the generated code declares or relies on. ` +
       `Rename it with the ${HOLDER_KINDS[holder.kind].renamedBy} in the config.`,
   );
 
@@ -692,7 +692,7 @@ export const stripTagPrefix = (operationId: string, tag: string): string => {
   const remainder = operationId.slice(prefixLength);
   // A remainder starting with a digit (`Reports_2024Summary`) or holding no letter or digit at all (`Pets__`) is no
   // method name; the full id is (`reports2024Summary`, `pets`).
-  if (/^[0-9]/.test(remainder) || !/[a-zA-Z0-9]/.test(remainder)) return operationId;
+  if (/^\p{Nd}/u.test(remainder) || !/[\p{L}\p{Nd}]/u.test(remainder)) return operationId;
   return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase() ? remainder : operationId;
 };
 

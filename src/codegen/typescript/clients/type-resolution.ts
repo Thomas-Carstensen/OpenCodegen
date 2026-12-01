@@ -8,10 +8,18 @@ import {needsOperationTypeName, operationTypeString, schemaToTypeString, type Ge
 /** The type the `dayjs` package exports. It is imported from there, never from the generated `types.ts`. */
 const DAYJS_TYPE = 'Dayjs';
 
-/** Primitives, TS built-in generics and `Dayjs`, never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
+/**
+ * The global types generated code refers to by their bare name. A schema that took one would shadow it inside
+ * `types.ts` while the client files, which never import these names, kept the global, so the name table reserves them
+ * (`tsGeneratedTypeNames`).
+ */
+export const TS_GLOBAL_TYPE_NAMES: readonly string[] = [
+  'Blob', 'Date', 'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
+];
+
+/** Primitives, the global types and `Dayjs`, never imported from the generated `types.ts`. Module-level since `extractImportedTypes` is called once per response/body/param type per operation. */
 const NEVER_IMPORTED_TYPES = new Set([
-  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', 'Blob', 'Date', DAYJS_TYPE,
-  'Record', 'Array', 'Map', 'Set', 'Promise', 'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Exclude', 'Extract',
+  'string', 'number', 'boolean', 'void', 'unknown', 'null', 'undefined', 'bigint', DAYJS_TYPE, ...TS_GLOBAL_TYPE_NAMES,
 ]);
 
 /** Where an operation schema sits: the scope and property the name table names its inline types from. */

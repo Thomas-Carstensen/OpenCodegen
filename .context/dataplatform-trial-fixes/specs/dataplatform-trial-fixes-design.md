@@ -4,7 +4,7 @@ status: active
 # DataPlatform Trial Fixes Design
 
 **Created:** 2026-11-30
-**Updated:** 2026-11-30
+**Updated:** 2026-12-01
 
 ## Why
 
@@ -73,7 +73,7 @@ The feedback lives at `C:\Users\ThomasCarstensen\Git\DataPlatformAU\.local\openc
 
 - **Stale files are found by the generated header, after every write has succeeded.** Once every file of the run is written and formatted, a file in the target folder with the current language's extension (`.ts` or `.cs`), whose first five lines contain that language's exact header line, and which this run did not write, is deleted. Each deletion is logged at normal verbosity. A failed run deletes nothing. `cleanTarget: false` in the config, or `--no-clean` on the command line, turns the cleanup off, for a folder shared by two configs. Rejected: a manifest file, which earlier runs never wrote, so the header scan would still be needed for the 0.3.0 and 0.4.0 leftovers, and the manifest would add a file to the consumer's folder.
 
-  *In the code:* `removeStaleFiles` (`src/codegen/index.ts`), called by the CLI's generate command after the write step. Only the target folder itself is scanned, since output is flat, and this run's names are compared ignoring case so a case-only rename on Windows never deletes the new file. The header lines are shared constants in new `src/codegen/file-headers.ts`, read by the emitters and the scan.
+  *In the code:* `removeStaleFiles` (`src/codegen/index.ts`), called by the CLI's generate command after the write step. Whether two files of one run would overwrite each other is a separate check on the names themselves, ignoring case, in `src/codegen/generated-files.ts`, through which every generated file of both languages is added. Only the target folder itself is scanned, since output is flat, and this run's names are compared ignoring case so a case-only rename on Windows never deletes the new file. The header lines are shared constants in new `src/codegen/file-headers.ts`, read by the emitters and the scan.
 
 - **Swagger 2.0 goes through an optional peer dependency.** `swagger2openapi` is loaded on demand only when a document declares `swagger: "2.0"`. When it is missing, the current error remains with the install command. Rejected: a built-in converter, a large body of code for a format the tool does not otherwise support, and a hard dependency, which every OpenAPI 3 user would carry.
 
@@ -83,10 +83,10 @@ The feedback lives at `C:\Users\ThomasCarstensen\Git\DataPlatformAU\.local\openc
 
 | What | Count | Which |
 |---|---|---|
-| New source files | 6 | `src/codegen/{naming,inline-sites,file-headers}.ts`, `src/codegen/typescript/types/operation-types.ts`, `src/parser/{swagger2.ts,swagger2openapi.d.ts}` |
+| New source files | 9 | `src/codegen/{naming,inline-sites,file-headers,generated-files}.ts`, `src/codegen/csharp/bcl.ts`, `src/codegen/typescript/types/operation-types.ts`, `src/parser/{swagger2.ts,swagger2openapi.d.ts}`, `src/errors.ts` |
 | Changed source files | 40 | all of `src/codegen/csharp/`, most of `src/codegen/typescript/`, `src/codegen/{index,operations,content-types,document-analysis,schema-extensions}.ts`, `src/config/{schema,loader,csharp-namespace}.ts`, `src/parser/{index,resolver}.ts`, `src/cli/`, `src/index.ts` |
 | New test files | 9 | `tests/codegen/{naming,operations,stale-files}.test.ts`, `tests/codegen/csharp/{options,client-surface}.test.ts`, `tests/codegen/typescript/operation-types.test.ts`, `tests/parser/swagger2.test.ts`, `tests/smoke/{hostile-text,third-party-shapes}.test.ts` |
-| New test fixtures and helpers | 4 | `tests/fixtures/{hostile-text-spec,third-party-shapes-spec}.json`, `tests/helpers/tsc.ts`, `tests/smoke/csharp-fixture/Program.cs` (the smoke project is now an executable targeting net8.0 and net10.0), and `tests/fixtures/swagger-2.json` enriched |
+| New test fixtures and helpers | 6 | `tests/fixtures/{hostile-text-spec,third-party-shapes-spec}.json`, `tests/helpers/{tsc,dotnet,documents}.ts`, `tests/smoke/csharp-fixture/Program.cs` (the smoke project is now an executable targeting net8.0 and net10.0), and `tests/fixtures/swagger-2.json` enriched |
 | Changed tests | most suites | every golden the renames, `Accept`, `[JsonPropertyName]`, `global::`, JSDoc and the `Types.cs` move touch |
 | Docs | 5 | `README.md`, `CHANGELOG.md` (tracked), root `CLAUDE.md`, `src/codegen/CLAUDE.md`, `src/parser/CLAUDE.md` (local, git-ignored) |
 | New script | 1 | `scripts/acceptance.ts` (`bun run acceptance`), reading `.local/acceptance-specs.json` or paths as arguments |
@@ -184,7 +184,7 @@ The feedback lives at `C:\Users\ThomasCarstensen\Git\DataPlatformAU\.local\openc
 - **Out-of-order discriminators (C17).** The derived options set `AllowOutOfOrderMetadataProperties = true` under `#if NET9_0_OR_GREATER`.
 - **Path guards (C18).** A string path parameter that is null throws `ArgumentNullException`, and one that is empty throws `ArgumentException` (both from `ArgumentException.ThrowIfNullOrEmpty`).
 - **Omit nulls (C19).** When `omitNullProperties` is true, then request bodies leave out null properties.
-- **Small items (C20).** `BaseClient`'s `HttpClient` and `JsonOptions` are protected properties. Each file has only the `using` directives it uses, tracked as data while the file is emitted, never by scanning its text. No `.ToString()` on `string` values. The README states that enum members are renamed from wire values.
+- **Small items (C20).** `BaseClient`'s `HttpClient` and `JsonOptions` are protected properties. No generated file has a `using` directive, since every BCL reference is `global::`-qualified, so none can be unused. No `.ToString()` on `string` values. The README states that enum members are renamed from wire values.
 
 ### 7. Format and write
 

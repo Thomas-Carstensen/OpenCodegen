@@ -186,7 +186,10 @@ describe('method names against the generated base class', () => {
         ...base.matchAll(/^import (?:\w+, )?\{ (?:type )?([A-Z]\w*) \} from '(?!\.\/types)/gm),
       ].map((m) => m[1]!);
 
-      expect(new Set(declared)).toEqual(new Set(tsGeneratedTypeNames({clientSuffix: 'Api', dateType})));
+      // A subset: the reserved names also hold the global types the generated code names bare (`Record`, `Date`).
+      const reserved = new Set(tsGeneratedTypeNames({clientSuffix: 'Api', dateType}));
+      expect(declared.length).toBeGreaterThan(0);
+      expect(declared.filter((name) => !reserved.has(name))).toEqual([]);
     },
   );
 });

@@ -1,5 +1,5 @@
 import type {CodegenConfig, ResolvedCodegenConfig} from '../../config/schema.js';
-import {extractImportedTypes} from './clients/type-resolution.js';
+import {extractImportedTypes, TS_GLOBAL_TYPE_NAMES} from './clients/type-resolution.js';
 import {TS_HEADER_LINE} from '../file-headers.js';
 
 /**
@@ -33,7 +33,8 @@ export const TS_BASE_CLIENT_MEMBERS: ReadonlySet<string> = new Set(['config', 'r
  * The type names the generated `base.ts` declares at module level. It imports the error body types from `types.ts`,
  * and a client file imports from both, so no schema, tag or inline type may take one. The date names are declared
  * only when dates are objects, and `Dayjs` is imported from the dayjs package. A test reads the emitted base and fails
- * if it declares a type missing from this list.
+ * if it declares a type missing from this list. The global types generated code names bare (`Record`, `Date`, `Blob`)
+ * are reserved too, since a schema taking one would shadow it (`TS_GLOBAL_TYPE_NAMES`).
  */
 export const tsGeneratedTypeNames = (config: Pick<ResolvedCodegenConfig, 'clientSuffix' | 'dateType'>): string[] => [
   `Base${config.clientSuffix}`,
@@ -59,6 +60,7 @@ export const tsGeneratedTypeNames = (config: Pick<ResolvedCodegenConfig, 'client
         'BoundDateLayout',
       ]),
   ...(config.dateType === 'dayjs' ? ['Dayjs'] : []),
+  ...TS_GLOBAL_TYPE_NAMES,
 ];
 
 /**

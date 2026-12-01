@@ -1,11 +1,13 @@
 ---
-status: active
+status: done
+done: 2026-12-01
+branch: feature/0.5.0
 ---
 # DataPlatform Trial Fixes Plan
 
 **Spec:** `.context/dataplatform-trial-fixes/specs/dataplatform-trial-fixes-design.md`
 **Created:** 2026-11-30
-**Updated:** 2026-11-30
+**Updated:** 2026-12-01
 
 ## Decisions of record
 
@@ -131,4 +133,5 @@ Tree state: green at every chunk boundary, as decided above.
 - **swagger2openapi renames springfox names** (`Page«Report»` to `Page_Report_`), which the name table turns into `PageReport`.
 - **The acceptance script imports `tests/helpers/tsc.ts`** rather than moving it.
 - **End-of-work review (2026-11-30).** Five reviewers (reuse, simplification, efficiency, altitude, rules conformance). 17 grouped fixes applied by one agent, proven by a before/after snapshot of 253 generated files across the five trial specs: only the five aggregate clients changed (now lazy, as intended). Kept edge-case behaviour changes with no diff in the specs: an inline name that would take a companion name (`XJsonConverter`, `XKey`) now suffixes instead of stopping, a top-level C# `[object, null]` schema generates a class instead of throwing, a CLI generator error exits cleanly instead of an unhandled rejection, TS names keep non-ASCII letters (`hent_ørred` gives `hentØrred`, the spec rule), and a tag whose field name would clash with the lazy aggregate fields stops naming the `tagName` hook. Skipped as too large for review: replacing the inline-site pre-pass with recording-mode generators, and one option-descriptor table for the config. Both go to the backlog. Three suspected bugs went to Thomas: output-file-name collisions, a literal percent sign in a `$ref`, and parameter `examples` read as an array.
+- **Review rulings (Thomas, 2026-12-01):** fixed the three suspected bugs. Every generated file goes through one file set that refuses a name an earlier file holds, ignoring case (`generated-files.ts`, replacing the name table proxies). `normalizeLiteralRefs` rewrites a `$ref` that only resolves read as written to its standard encoding before generation. A parameter `examples` map is resolved once by `walkOperations` into `RawParameter.exampleValue`. The proposed "classify once, switch everywhere" rule was skipped.
 - **Tool note for later chunks:** the edit tools and Bash heredocs turn the escape sequences for LINE SEPARATOR and PARAGRAPH SEPARATOR into the raw characters, and heredocs turn a doubled backslash into one. Check bytes after touching those regexes.

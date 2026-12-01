@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {OperationNameInput} from '../../src/config/schema.js';
-import {toFileStem, toIdentifier} from '../../src/codegen/naming.js';
+import {stripTagPrefix, toFileStem, toIdentifier} from '../../src/codegen/naming.js';
 import {generateClients, generateCsharpCode, generateTypes} from '../helpers/generators.js';
 
 const createDoc = (
@@ -83,7 +83,7 @@ describe('component name collision', () => {
     expect(() => generateClients(doc, {})).toThrow('`tagName` hook');
   });
 
-  const generatedNameError = (name: string) => `Schema '${name}' becomes the type name '${name}', which OpenCodegen generates itself`;
+  const generatedNameError = (name: string) => `Schema '${name}' becomes the type name '${name}', which the generated code declares or relies on`;
 
   test.each(['ApiException', 'FileResponse', 'BaseClient'])('a schema taking the C# generated type name %p stops C# only', (name) => {
     const doc = createDoc({}, {[name]: {type: 'object'}});
@@ -323,5 +323,26 @@ describe('a $ref written with a literal percent sign', () => {
     expect(ts.get('types.ts')).toContain('export interface Discount');
     expect(cs.get('Types.cs')).toContain('partial class Discount');
     expect([...cs.values()].join('\n')).toContain('global::System.Threading.Tasks.Task<Discount>');
+  });
+});
+
+describe('stripTagPrefix', () => {
+  test('a remainder of non-ASCII letters is a method name, as the identifier rule keeps them', () => {
+    expect(stripTagPrefix('Æbler_æble', 'Æbler')).toBe('æble');
+  });
+
+  test('a remainder starting with a digit, in any script, keeps the prefix', () => {
+    expect(stripTagPrefix('Reports_2024Summary', 'Reports')).toBe('Reports_2024Summary');
+    expect(stripTagPrefix('Reports_٣Summary', 'Reports')).toBe('Reports_٣Summary');
+  });
+});
+
+describe('TypeScript global type names', () => {
+  test('a schema that becomes a global type name the generated code relies on stops generation', () => {
+    const doc = createDoc({'/r': {get: {operationId: 'getR', responses: ok}}}, {record: {type: 'object', properties: {id: {type: 'string'}}}});
+
+    expect(() => generateTypes(doc, {})).toThrow(
+      "Schema 'record' becomes the type name 'Record', which the generated code declares or relies on",
+    );
   });
 });

@@ -1094,7 +1094,7 @@ describe('reserved output file names', () => {
     } as unknown as OpenAPIV3.Document;
 
     expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(
-      "Tag 'Base' becomes the type name 'BaseClient', which OpenCodegen generates itself.",
+      "Tag 'Base' becomes the type name 'BaseClient', which the generated code declares or relies on.",
     );
   });
 });
