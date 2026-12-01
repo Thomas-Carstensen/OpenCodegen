@@ -47,7 +47,7 @@ const analyseCsharp = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Do
 export const generateTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): string => {
   const analysis = analyseTs(doc, config);
   const ctx = createGenerationContext(doc, applyCodegenDefaults(config), analysis);
-  return renderTypesFile(ctx, declareSchemas(ctx, analysis));
+  return renderTypesFile(ctx, declareSchemas(ctx, analysis), []);
 };
 
 export const collectErrorTypes = (doc: OpenAPIV3.Document, config: Partial<CodegenConfig>): Set<string> => {

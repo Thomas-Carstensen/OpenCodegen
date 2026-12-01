@@ -98,7 +98,7 @@ const apiExceptionLines = (): string[] => [
   '        var detail = responseBody?.Trim();',
   '        if (!string.IsNullOrEmpty(detail) && detail.Length > MaxMessageBodyLength) detail = detail[..MaxMessageBodyLength] + "...";',
   '        if (string.IsNullOrEmpty(detail)) detail = description;',
-  '        if (string.IsNullOrEmpty(detail)) return $"HTTP {statusCode}: {reasonPhrase}";',
+  '        if (string.IsNullOrEmpty(detail)) return string.IsNullOrEmpty(reasonPhrase) ? $"HTTP {statusCode}" : $"HTTP {statusCode}: {reasonPhrase}";',
   '        return string.IsNullOrEmpty(reasonPhrase) ? $"HTTP {statusCode}: {detail}" : $"HTTP {statusCode}: {reasonPhrase} - {detail}";',
   '    }',
   '',

@@ -43,6 +43,11 @@ export interface SuccessResponse {
   content: Record<string, OpenAPIV3.MediaTypeObject>;
   /** What the response is, which documents the return value in both languages; absent when empty. */
   description?: string;
+  /**
+   * Another success code is declared without content (`200: Pet` beside `204: No pet`), so the server may answer with
+   * no body, and the method's result is nullable in both languages whatever the schema says.
+   */
+  mayBeEmpty: boolean;
 }
 
 /**
@@ -54,11 +59,13 @@ export const findSuccessResponse = (
   doc: OpenAPIV3.Document,
   responses: OpenAPIV3.ResponsesObject | undefined,
 ): SuccessResponse | undefined => {
-  for (const code of successResponseCodes(responses)) {
+  const codes = successResponseCodes(responses);
+  for (const code of codes) {
     const content = responseContent(doc, responses, code);
     if (!content) continue;
     const description = resolveIfRef<OpenAPIV3.ResponseObject>(doc, responses![code]!).description;
-    return {code, content, description: description === '' ? undefined : description};
+    const mayBeEmpty = codes.some((other) => !responseContent(doc, responses, other));
+    return {code, content, description: description === '' ? undefined : description, mayBeEmpty};
   }
   return undefined;
 };
@@ -198,6 +205,18 @@ const isReservedHeader = (param: OpenAPIV3.ParameterObject): boolean =>
   param.in === 'header' && RESERVED_HEADER_NAMES.has(param.name.toLowerCase());
 
 /**
+ * A HEAD operation's responses with their `content` dropped: a HEAD response never has a body (RFC 9110), whatever
+ * the spec declares for it (ASP.NET lists a GET action's JSON for its HEAD twin), so neither language reads one.
+ */
+const withoutContent = (doc: OpenAPIV3.Document, responses: OpenAPIV3.ResponsesObject): OpenAPIV3.ResponsesObject =>
+  Object.fromEntries(
+    Object.entries(responses).map(([code, response]) => {
+      const {content: _dropped, ...rest} = resolveIfRef<OpenAPIV3.ResponseObject>(doc, response);
+      return [code, rest];
+    }),
+  );
+
+/**
  * Walks every operation, merging path-level and operation-level parameters (operation-level wins on a `name`+`in` match, per OpenAPI's merge semantics).
  * Resolves `$ref` parameters, `$ref` request bodies, and whole-path-item `$ref`s (internal `#/components/...` only; throws via `resolveRef` otherwise).
  * No type resolution happens here — that's each language generator's job.
@@ -251,7 +270,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
         untagged: !operation.tags?.length,
         parameters: opParams,
         requestBody,
-        responses: operation.responses,
+        responses: method === 'head' ? withoutContent(doc, operation.responses) : operation.responses,
         summary: operation.summary,
         description: operation.description,
         deprecated: operation.deprecated,
@@ -267,7 +286,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
  * other than 204 is declared without `content`. A 204 is bodyless by definition and never counts. Any success
  * response that does declare content makes the method return it, so the operation is not listed. A server that sends
  * a body here (a PDF, say) has it dropped unseen, which only the spec can fix, so generation reports these rather than
- * guessing. A HEAD response never has a body.
+ * guessing. A HEAD response never has a body, so `walkOperations` drops its content and it is never listed.
  */
 export const findBodylessSuccessOperations = (doc: OpenAPIV3.Document, operations: RawOperation[]): RawOperation[] =>
   operations.filter((op) => {

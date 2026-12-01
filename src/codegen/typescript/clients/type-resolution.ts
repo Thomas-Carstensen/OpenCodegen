@@ -1,5 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {resolveIfRef} from '../../../parser/resolver.js';
+import {resolveIfRef, unwrapNullable} from '../../../parser/resolver.js';
 import type {InlineScope} from '../../naming.js';
 import {findSuccessResponse} from '../../operations.js';
 import {assertSomethingSupported, findJsonContent, pickContentType, type ResolvedContentType} from '../../content-types.js';
@@ -118,8 +118,15 @@ export const getErrorResponseType = (
   return schema && !needsOperationTypeName(schema, ctx) ? getTypeFromSchema(schema, ctx) : null;
 };
 
-/** What an operation's method returns on success: a JSON schema, text, a binary body, or nothing. */
-export type SuccessBody = {kind: 'json'; schema?: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
+/**
+ * What an operation's method returns on success: a JSON schema, text, a binary body, or nothing. `mayBeEmpty` is the
+ * shared `SuccessResponse.mayBeEmpty`: another success code is declared without content, so the result is nullable.
+ */
+export type SuccessBody =
+  | {kind: 'json'; schema?: Schema; mayBeEmpty: boolean}
+  | {kind: 'text'}
+  | {kind: 'blob'}
+  | {kind: 'void'};
 
 /**
  * What the success response an operation's method returns (the shared `findSuccessResponse`) holds. The content type
@@ -133,19 +140,30 @@ export const resolveSuccessBody = (
   doc: OpenAPIV3.Document,
   operationName: string,
 ): SuccessBody => {
-  const content = findSuccessResponse(doc, responses)?.content;
-  assertSomethingSupported(content, operationName, 'response');
-  const picked = pickContentType(content);
-  if (!picked) return {kind: 'void'};
-  if (picked.family === 'json') return {kind: 'json', schema: picked.mediaType.schema};
+  const success = findSuccessResponse(doc, responses);
+  assertSomethingSupported(success?.content, operationName, 'response');
+  const picked = pickContentType(success?.content);
+  if (!success || !picked) return {kind: 'void'};
+  if (picked.family === 'json') return {kind: 'json', schema: picked.mediaType.schema, mayBeEmpty: success.mayBeEmpty};
   return picked.family === 'text' ? {kind: 'text'} : {kind: 'blob'};
 };
+
+/**
+ * Whether a JSON success body's type must admit the empty value: its schema is nullable, it has none (`unknown`), or a
+ * success code without content is declared beside it. `request()` then returns the empty value, else it throws.
+ */
+export const jsonBodyIsNullable = (success: SuccessBody & {kind: 'json'}, doc: OpenAPIV3.Document): boolean =>
+  success.mayBeEmpty || success.schema === undefined || unwrapNullable(success.schema, doc).nullable;
 
 /** The response type for an operation's success body (from `resolveSuccessBody`), its inline types named at `scope`. */
 export const getResponseType = (success: SuccessBody, ctx: GenerationContext, scope: InlineScope): string => {
   switch (success.kind) {
-    case 'json':
-      return getTypeFromSchema(success.schema ?? {}, ctx, {scope, property: 'Response'});
+    case 'json': {
+      const type = getTypeFromSchema(success.schema ?? {}, ctx, {scope, property: 'Response'});
+      // A schema that is nullable itself already carries the empty value in its type; a declared bodyless code does not.
+      const widen = success.mayBeEmpty && success.schema !== undefined && !unwrapNullable(success.schema, ctx.doc).nullable;
+      return widen ? `${type} | ${ctx.config.nullableType}` : type;
+    }
     case 'text':
       return 'string';
     case 'blob':

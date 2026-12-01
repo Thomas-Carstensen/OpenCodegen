@@ -26,7 +26,8 @@ import {
 } from '../naming.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
 import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
-import {numericStringPairType, readDictionaryKeyEnum, readEnumVarNames} from '../schema-extensions.js';
+import {dictionaryKeyEnumOf} from '../dictionary-keys.js';
+import {numericStringPairType, readEnumVarNames} from '../schema-extensions.js';
 import {DICTIONARY, JSON_ELEMENT, LIST} from './bcl.js';
 import type {InlineEnum} from './enums.js';
 
@@ -68,6 +69,8 @@ export interface CsharpGenerationContext {
   names: NameTable;
   /** Every component schema's properties through its `allOf`, merged once per run. */
   mergedProperties: MergedPropertiesOf;
+  /** The validated key enums by component name, the only ones a dictionary is keyed by. */
+  dictionaryKeys: DocumentAnalysis['dictionaryKeys'];
   genericTemplates: Set<string>;
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
   templateAnchors: Map<string, string[]>;
@@ -88,6 +91,7 @@ export const createCsharpContext = (
     synthesizedNames: new Set(),
     names: analysis.names,
     mergedProperties: analysis.mergedProperties,
+    dictionaryKeys: analysis.dictionaryKeys,
     genericTemplates,
     concreteInstantiations,
     templateAnchors,
@@ -450,7 +454,7 @@ export const dictionaryType = (
   scope?: InlineScope,
 ): string => {
   const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, scope);
-  const keyEnum = readDictionaryKeyEnum(schema, location);
+  const keyEnum = dictionaryKeyEnumOf(schema, location, ctx.dictionaryKeys);
   const keyType = keyEnum ? schemaToCsharpType({$ref: schemaRef(keyEnum)}, ctx) : 'string';
   return csharpDictionary(keyType, valueType);
 };

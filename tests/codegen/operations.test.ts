@@ -30,12 +30,35 @@ describe('the success response (T8)', () => {
     ['206', {'206': {description: 'Partial', content: petJson}}],
     ['2XX', {'2XX': {description: 'OK', content: petJson}}],
     ['a default declared alone', {default: {description: 'Any', content: petJson}}],
-    ['a later 2xx after a 200 without content', {'200': {description: 'OK'}, '206': {description: 'Partial', content: petJson}}],
   ])('a body declared under %s is typed and returned in both languages', (_label, responses) => {
     const {ts, cs} = signatures(docWith(responses as OpenAPIV3.ResponsesObject));
 
     expect(ts).toContain('Promise<Pet>');
     expect(cs).toContain('Task<Pet>');
+  });
+
+  test.each([
+    ['a 204 beside the 200', {'200': {description: 'OK', content: petJson}, '204': {description: 'No pet'}}],
+    ['a 200 without content before a 206', {'200': {description: 'OK'}, '206': {description: 'Partial', content: petJson}}],
+  ])('a success code declared without content (%s) makes the result nullable in both languages', (_label, responses) => {
+    const doc = docWith(responses as OpenAPIV3.ResponsesObject);
+    const {ts, cs} = signatures(doc);
+    const tsClient = generateCode(structuredClone(doc), typescript).get('pets-client.ts')!;
+    const csClient = generateCode(structuredClone(doc), csharp).get('PetsClient.cs')!;
+
+    expect(ts).toContain('Promise<Pet | null>');
+    expect(tsClient).toContain("emptyBody: 'null'");
+    expect(cs).toContain('Task<Pet?>');
+    expect(csClient).toContain('ReadJsonOrDefaultAsync<Pet?>');
+  });
+
+  test("under nullableType 'undefined' the result admits undefined, which request() returns for an empty body", () => {
+    const doc = docWith({'200': {description: 'OK', content: petJson}, '204': {description: 'No pet'}});
+    const config: OpenCodegenConfig = {...typescript, codegen: {...typescript.codegen, nullableType: 'undefined'}} as OpenCodegenConfig;
+    const client = generateCode(doc, config).get('pets-client.ts')!;
+
+    expect(client).toContain('Promise<Pet | undefined>');
+    expect(client).not.toContain('emptyBody');
   });
 
   test('explicit codes go before 2XX, and a default beside another code stays an error response', () => {
@@ -49,6 +72,17 @@ describe('the success response (T8)', () => {
 
     expect(ts).toContain('Promise<Pet>');
     expect(cs).toContain('Task<Pet>');
+  });
+
+  test('a HEAD operation declaring JSON content returns nothing in both languages, since a HEAD response has no body', () => {
+    const doc = docWith({'200': {description: 'OK', content: petJson}});
+    doc.paths['/pet'] = {head: doc.paths['/pet']!.get!};
+    const ts = generateCode(structuredClone(doc), typescript).get('pets-client.ts')!;
+    const cs = generateCode(structuredClone(doc), csharp).get('PetsClient.cs')!;
+
+    expect(ts).toContain('Promise<void>');
+    expect(ts).not.toContain('emptyBody');
+    expect(cs).toContain('global::System.Threading.Tasks.Task GetPetAsync(');
   });
 
   test('the bodyless warning follows the same rule: a 2XX without content is listed, one with content anywhere is not', () => {

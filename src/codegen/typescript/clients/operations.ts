@@ -1,6 +1,5 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {ResolvedCodegenConfig} from '../../../config/schema.js';
-import {unwrapNullable} from '../../../parser/resolver.js';
 import {toCamelCase, isValidIdentifier, type GenerationContext} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
@@ -16,7 +15,7 @@ import {
 import {acceptedContentTypes, declaredRequestContentType, resolveContentType} from '../../content-types.js';
 import {resolveParameterType} from './params.js';
 import {getMultipartBodyType} from './multipart.js';
-import {getRequestBodyType, getResponseType, resolveSuccessBody, type SuccessBody} from './type-resolution.js';
+import {getRequestBodyType, getResponseType, jsonBodyIsNullable, resolveSuccessBody, type SuccessBody} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
@@ -94,10 +93,10 @@ export const nameOperationsForTag = (ops: ParsedOperation[], tag: string, names:
 };
 
 /**
- * What `request()` makes of an empty JSON success body, as the C# client does: an `ApiError` when the response schema
- * is not nullable (`unwrapNullable`, the C# reading too), since its type admits no `undefined`, else the empty value
- * `nullableType` types it with (`null`, or `undefined`, which needs nothing passed). A JSON response without a schema
- * is nullable, as in C#. Absent for a response that is not JSON. Called after the response type is resolved, which
+ * What `request()` makes of an empty JSON success body, as the C# client does: an `ApiError` when the result is not
+ * nullable (`jsonBodyIsNullable`: a nullable schema, no schema, or a success code declared without content), since
+ * its type admits no empty value, else the empty value `nullableType` types it with (`null`, or `undefined`, which
+ * needs nothing passed). Absent for a response that is not JSON. Called after the response type is resolved, which
  * reports a broken `$ref` first.
  */
 const emptyJsonBody = (
@@ -106,7 +105,7 @@ const emptyJsonBody = (
   nullableType: ResolvedCodegenConfig['nullableType'],
 ): 'null' | 'error' | undefined => {
   if (success.kind !== 'json') return undefined;
-  if (success.schema !== undefined && !unwrapNullable(success.schema, doc).nullable) return 'error';
+  if (!jsonBodyIsNullable(success, doc)) return 'error';
   return nullableType === 'null' ? 'null' : undefined;
 };
 

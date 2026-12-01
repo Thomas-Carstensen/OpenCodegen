@@ -1,6 +1,7 @@
 import {describe, expect, test, spyOn} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../src/config/schema.js';
+import {generateCode} from '../../../src/codegen/index.js';
 import {generateEnum, generateInterface, toCamelCase} from '../../../src/codegen/typescript/types.js';
 import {generateTypes, typeContext} from '../../helpers/generators.js';
 
@@ -591,6 +592,46 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
 
     expect(result).toContain('Online: 0');
     expect(result).toContain('counts: Partial<Record<ConnectionStatusKey, number>>;');
+  });
+
+  test("an NSwag x-dictionaryKey on a string enum keeps the dictionary string-keyed, as NSwag writes it for every enum key", () => {
+    const doc = createDoc({
+      Status: {type: 'string', enum: ['online', 'offline']},
+      Summary: {
+        type: 'object',
+        required: ['counts'],
+        properties: {
+          counts: {type: 'object', 'x-dictionaryKey': {$ref: '#/components/schemas/Status'}, additionalProperties: {type: 'integer'}},
+        },
+      },
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+    const result = generateTypes(doc, {});
+
+    expect(result).toContain('counts: Record<string, number>;');
+    expect(result).not.toContain('StatusKey');
+  });
+
+  test('generateCode warns once about an unused NSwag x-dictionaryKey, naming the dictionary and the reason', () => {
+    const doc = createDoc({
+      Status: {type: 'string', enum: ['online', 'offline']},
+      Summary: {
+        type: 'object',
+        properties: {
+          counts: {type: 'object', 'x-dictionaryKey': {$ref: '#/components/schemas/Status'}, additionalProperties: {type: 'integer'}},
+        },
+      },
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      generateCode(doc, {source: 's', target: 't', codegen: {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'}});
+
+      const messages = warn.mock.calls.map((call) => String(call[0])).filter((m) => m.includes('x-dictionaryKey'));
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("Summary.properties.counts: key enum 'Status' is a string enum");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

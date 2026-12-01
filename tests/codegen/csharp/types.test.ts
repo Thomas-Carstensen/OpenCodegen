@@ -494,6 +494,21 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
     expect(types).toContain('Online = 0,');
     expect(types).toContain('global::System.Collections.Generic.Dictionary<ConnectionStatus, int>? Counts');
   });
+
+  test("an NSwag x-dictionaryKey on a string enum keeps the dictionary string-keyed, as NSwag writes it for every enum key", () => {
+    const doc = openApiDoc({
+      Status: {type: 'string', enum: ['online', 'offline']},
+      Summary: {
+        type: 'object',
+        properties: {
+          counts: {type: 'object', 'x-dictionaryKey': {$ref: '#/components/schemas/Status'}, additionalProperties: {type: 'integer'}},
+        },
+      },
+    });
+    const types = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+
+    expect(types).toContain('global::System.Collections.Generic.Dictionary<string, int>? Counts');
+  });
 });
 
 describe('primitive-alias schemas (resolve-through — C# has no type-alias equivalent)', () => {

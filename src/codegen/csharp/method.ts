@@ -7,6 +7,7 @@ import {
   operationNameSource,
   type RawOperation,
   type RawParameter,
+  type SuccessResponse,
 } from '../operations.js';
 import {formatCsharpStringLiteral, formatXmlDocElements, sanitizeIdentifier, toParamName, type XmlDocElement} from './identifiers.js';
 import {firstFreeName, operationBaseName, operationScope, type InlineScope} from '../naming.js';
@@ -24,7 +25,6 @@ import {
 import {
   csharpList,
   resolveCsharpNullability,
-  resolveNullableType,
   resolveParamWire,
   resolveRequiredNullableType,
   schemaToCsharpType,
@@ -102,22 +102,22 @@ export const resolveCsharpMethodName = (raw: Pick<RawOperation, 'method' | 'path
  * resolves to `bodyless` — a plain `Task` return, never `Task<void>`.
  */
 const resolveResponseShape = (
-  successContent: Record<string, OpenAPIV3.MediaTypeObject> | undefined,
+  success: SuccessResponse | undefined,
   ctx: CsharpGenerationContext,
   methodName: string,
   scope: InlineScope,
 ): ResponseShape => {
-  const resolved = resolveContentType(successContent, methodName, 'response');
-  if (!resolved) return {kind: 'bodyless'};
+  const resolved = resolveContentType(success?.content, methodName, 'response');
+  if (!success || !resolved) return {kind: 'bodyless'};
 
   if (resolved.family === 'json') {
     const schema = resolved.mediaType.schema;
-    // A response body is always "optional" in the required/nullable sense — the server
-    // may legitimately send nothing — so `nullable` here reflects the *schema's* own
-    // nullability, which is what decides whether a null body is a contract violation.
     if (!schema) return {kind: 'json', type: 'object?', nullable: true};
-    const {nullable} = resolveCsharpNullability(schema, ctx);
-    return {kind: 'json', type: resolveNullableType(schema, ctx, scope, 'Response'), nullable};
+    // An empty body is a contract violation only when the schema is not nullable and no success code is declared
+    // without content (`200: Pet` beside `204`). A body that may be empty is "not required", so the one
+    // required/nullable rule makes the type nullable and the decision travels with it.
+    const {type, nullable} = resolveRequiredNullableType(schema, ctx, !success.mayBeEmpty, scope, 'Response');
+    return {kind: 'json', type, nullable};
   }
   if (resolved.family === 'text') return {kind: 'text'};
   return {kind: 'binary'};
@@ -441,7 +441,7 @@ export const buildCsharpMethod = (raw: RawOperation, ctx: CsharpGenerationContex
 
   // --- Response & error shape -------------------------------------------------------
   const successResponse = findSuccessResponse(ctx.doc, raw.responses);
-  const responseShape = resolveResponseShape(successResponse?.content, ctx, operationName, operationTypes);
+  const responseShape = resolveResponseShape(successResponse, ctx, operationName, operationTypes);
   const errorType = resolveErrorType(raw.responses, ctx);
   const returnType = responseShape.kind === 'bodyless' ? TASK : `${TASK}<${responseTypeString(responseShape)}>`;
 

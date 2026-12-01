@@ -82,7 +82,20 @@ const analyse = (doc: OpenAPIV3.Document, naming: NamingOptions, acknowledgedBod
   const analysis = analyseDocument(doc, naming);
   warnAboutSuffixedInlineNames(analysis);
   warnAboutBodylessSuccessResponses(doc, analysis, acknowledgedBodyless);
+  warnAboutIgnoredDictionaryKeys(analysis);
   return analysis;
+};
+
+/** One warning listing every NSwag `x-dictionaryKey` whose key enum cannot be used, so the dictionary is string-keyed. */
+const warnAboutIgnoredDictionaryKeys = (analysis: DocumentAnalysis): void => {
+  const {ignoredDictionaryKeys: ignored} = analysis;
+  if (ignored.length === 0) return;
+
+  const listed = ignored.map((key) => `  ${key.location}: ${key.reason}`).join('\n');
+  console.warn(
+    `${ignored.length} dictionary(s) carry NSwag's x-dictionaryKey, but the key enum cannot be used, so their keys ` +
+      `stay strings:\n${listed}`,
+  );
 };
 
 /** One warning listing every inline type that took a numeral suffix, with where it sits and what holds its name. */
@@ -142,7 +155,7 @@ const generateTypeScriptCode = (
   generateClients(ctx, analysis, dateAnalysis, files);
 
   // Rendered once every operation is resolved, so it holds the types they named.
-  files.add({name: 'types.ts', content: renderTypesFile(ctx, schemaDeclarations), source: 'the types file'});
+  files.add({name: 'types.ts', content: renderTypesFile(ctx, schemaDeclarations, [...errorTypes].sort()), source: 'the types file'});
   if (hasDateLayouts) {
     files.add({name: 'dates.ts', content: renderDateLayoutsFile(dateAnalysis.layouts), source: 'the date layouts file'});
   }

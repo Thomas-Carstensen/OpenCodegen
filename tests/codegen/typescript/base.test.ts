@@ -1,5 +1,7 @@
 import {describe, expect, test} from 'bun:test';
-import type {CodegenConfig} from '../../src/config/schema.js';
+import type {OpenAPIV3} from 'openapi-types';
+import {generateCode} from '../../../src/codegen/index.js';
+import type {CodegenConfig, OpenCodegenConfig} from '../../src/config/schema.js';
 import {generateBase} from '../../helpers/generators.js';
 
 const defaultConfig: CodegenConfig = {
@@ -18,20 +20,13 @@ describe('generateBase', () => {
     expect(result).toContain('protected async request<T>(');
   });
 
-  test('imports only the names inside non-identifier error types, keeping the full strings in ApiErrorBody', () => {
-    const errorTypes = new Set(['Foo[]', 'string', 'Record<string, Bar>', 'PagedResult<Baz>']);
-    const result = generateBase({config: defaultConfig, errorTypes});
+  test('imports only ApiErrorBody from types.ts and re-exports it, never an error schema that could shadow a global', () => {
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['Error', 'Response[]'])});
 
-    expect(result).toContain("import type { Bar, Baz, Foo, PagedResult } from './types.js';");
-    expect(result).toContain('export type ApiErrorBody = ');
-    expect(result).toContain('PagedResult<Baz>');
-  });
-
-  test('omits the types import when every error type is a built-in', () => {
-    const result = generateBase({config: defaultConfig, errorTypes: new Set(['string'])});
-
-    expect(result).not.toContain("from './types.js'");
-    expect(result).toContain('export type ApiErrorBody = string;');
+    expect(result).toContain("import type { ApiErrorBody } from './types.js';");
+    expect(result).toContain('export type { ApiErrorBody };');
+    expect(result).not.toContain('export type ApiErrorBody =');
+    expect(result).toContain('export class ApiError extends Error {');
   });
 
   test('generates BaseApi class when clientSuffix is Api', () => {
@@ -203,20 +198,30 @@ describe('generateBase with AbortSignal', () => {
 });
 
 describe('generateBase with typed error responses', () => {
-  test('generates ApiErrorBody type for single error type', () => {
-    const errorTypes = new Set(['ProblemDetails']);
-    const result = generateBase({config: defaultConfig, errorTypes});
+  test('types ApiError.body as ApiErrorBody', () => {
+    const result = generateBase({config: defaultConfig, errorTypes: new Set(['ProblemDetails'])});
 
-    expect(result).toContain('export type ApiErrorBody = ProblemDetails;');
     expect(result).toContain('body?: ApiErrorBody;');
   });
 
-  test('generates ApiErrorBody union for multiple error types', () => {
-    const errorTypes = new Set(['ValidationError', 'NotFoundError']);
-    const result = generateBase({config: defaultConfig, errorTypes});
+  test('declares ApiErrorBody in types.ts as the sorted union of the error types, full strings kept', () => {
+    const errorResponse = (schema: object) => ({description: 'Error', content: {'application/json': {schema}}});
+    const doc = {
+      openapi: '3.0.3',
+      info: {title: 'T', version: '1'},
+      paths: {
+        '/a': {get: {tags: ['a'], operationId: 'getA', responses: {'200': {description: 'OK'}, '404': errorResponse({$ref: '#/components/schemas/NotFound'})}}},
+        '/b': {get: {tags: ['a'], operationId: 'getB', responses: {'200': {description: 'OK'}, '400': errorResponse({type: 'array', items: {$ref: '#/components/schemas/Error'}})}}},
+      },
+      components: {
+        schemas: {NotFound: {type: 'object', properties: {id: {type: 'string'}}}, Error: {type: 'object', properties: {message: {type: 'string'}}}},
+      },
+    } as unknown as OpenAPIV3.Document;
+    const config: OpenCodegenConfig = {source: 's', target: 't', codegen: {...defaultConfig, acknowledgedBodylessOperations: ['getA', 'getB']}};
 
-    expect(result).toContain('export type ApiErrorBody = NotFoundError | ValidationError;');
-    expect(result).toContain('body?: ApiErrorBody;');
+    const types = generateCode(doc, config).get('types.ts')!;
+
+    expect(types).toContain('export type ApiErrorBody = Error[] | NotFound;');
   });
 
   test('types the error-body local as ApiErrorBody so it can be passed to ApiError', () => {
@@ -225,13 +230,6 @@ describe('generateBase with typed error responses', () => {
 
     expect(result).toContain('let body: ApiErrorBody | undefined;');
     expect(result).not.toContain('let body: unknown;');
-  });
-
-  test('imports error types from types.ts', () => {
-    const errorTypes = new Set(['ProblemDetails']);
-    const result = generateBase({config: defaultConfig, errorTypes});
-
-    expect(result).toContain("import type { ProblemDetails } from './types.js';");
   });
 
   test('no ApiErrorBody when no error types', () => {

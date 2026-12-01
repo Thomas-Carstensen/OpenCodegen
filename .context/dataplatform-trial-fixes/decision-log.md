@@ -104,3 +104,38 @@
 - **Decided:** when every location uses one property name, the enum takes that name if free. Otherwise the first-location name stays (Thomas).
 - **Rejected:** always the first-location name.
 - **Consequence:** NSwag-like names in the common case. Locations with different property names (`consumptionType`, `metricType`) keep the first-location name.
+
+## 2026-12-01: an `openEnums` `Unknown` value is read-only
+
+- **Context:** the second consumer review found that `Unknown` drops the original wire string, so writing back a DTO read with an unlisted value throws in `ToWire`, and `[EnumMember]` reflection returns null for it.
+- **Decided:** keep the throw and document that an `Unknown` value cannot be written and has no `[EnumMember]` (Thomas).
+- **Rejected:** writing `Unknown` as JSON `null`, which can silently clear a server value, and string-backed structs, which would break `[EnumMember]` reflection and every `switch` over the enum.
+- **Consequence:** a read-modify-write of a DTO holding `Unknown` fails loudly at the write, so the caller clears or replaces it first.
+
+## 2026-12-01: an unusable NSwag `x-dictionaryKey` leaves the dictionary string-keyed
+
+- **Context:** PR review run 10 found that NSwag writes `x-dictionaryKey` for every enum-keyed dictionary, string enums included. Reading it as a fallback made such specs stop generation on the string-enum check, where 0.4.0 generated them, and a consumer of a third-party spec has no way around it.
+- **Decided:** a key enum that cannot be used stops generation only for our `x-dictionary-key`. For NSwag's it is recorded in `DictionaryKeys.ignored`, printed as one warning, and the dictionary stays string-keyed. The resolvers read the key through `dictionaryKeyEnumOf`, which keeps only enums the validation pass accepted. A dereferenced `x-dictionaryKey` still stops.
+- **Rejected:** stopping for both, which regresses 0.4.0 output.
+- **Consequence:** NSwag string-enum dictionaries generate as before, with a warning naming each.
+
+## 2026-12-01: a HEAD operation's response content is dropped in the shared walk
+
+- **Context:** PR review run 10 found that a TypeScript HEAD operation declaring JSON content threw `ApiError` on every call, since the empty-body ruling treats its always-empty body as a non-nullable violation. C# already failed the same way.
+- **Decided:** `walkOperations` drops `content` from every HEAD response (RFC 9110: a HEAD response has no body), so both languages return `void`/`Task`, send no `Accept` and name no inline response types.
+- **Rejected:** the reviewer's TypeScript-only check in `emptyJsonBody`, which leaves C# reading a body that never arrives and keeps the declared return type.
+- **Consequence:** a HEAD method's return type changes from the declared body to nothing.
+
+## 2026-12-01: TypeScript `ApiErrorBody` is declared in `types.ts`, not `base.ts`
+
+- **Context:** `/code-review` found that `base.ts` imported every error schema by name, so an error response whose schema is named `Error` generated `import type { Error }` beside `class ApiError extends Error`, which does not compile. 0.4.0 had the same bug.
+- **Decided:** `ApiErrorBody` is declared in `types.ts` beside the schemas it unions, and `base.ts` imports and re-exports only that name, which is already reserved. No schema can then shadow a global `base.ts` writes bare.
+- **Rejected:** reserving `Error` and the other globals `base.ts` uses, which would stop generation for the many specs with an `Error` schema.
+- **Consequence:** imports of `ApiErrorBody` from `base.js` keep working. The third-party-shapes fixture compiles an `Error` error schema in both smoke builds.
+
+## 2026-12-01: a success code declared without content makes the result nullable
+
+- **Context:** PR review run 11 found that `200: Pet` beside a bodyless `204` threw on the documented 204 in both languages, since the 200's schema is non-nullable. 0.4.0 returned `undefined` typed as `Pet` in TypeScript and threw `JsonException` in C#.
+- **Decided:** when another success code is declared without content (`SuccessResponse.mayBeEmpty`), the result is nullable in both languages: TypeScript `Pet | null` (`| undefined` under `nullableType: 'undefined'`) with the empty value for an empty body, C# `Task<Pet?>` through `ReadJsonOrDefaultAsync` (Thomas).
+- **Rejected:** returning null without widening the type, which hides it from the caller, and keeping the throw, which turns a documented response into an exception.
+- **Consequence:** such methods change return type, and callers must handle the empty value.

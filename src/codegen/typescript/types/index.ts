@@ -352,6 +352,7 @@ export const createGenerationContext = (
     templateAnchors,
     names: analysis.names,
     mergedProperties: analysis.mergedProperties,
+    dictionaryKeys: analysis.dictionaryKeys,
     operationTypes: new Map(),
     declarationKinds: new Map(),
   };
@@ -375,11 +376,28 @@ export const declareSchemas = (ctx: GenerationContext, analysis: DocumentAnalysi
 };
 
 /**
- * The generated `types.ts`: the inline enums, the component declarations, then the inline operation schemas named so
- * far. Rendered once every operation is resolved, so each type an operation named is in it.
+ * `ApiErrorBody`, the union of the declared error response types, declared here beside them rather than in `base.ts`.
+ * `base.ts` writes globals such as `Error` and `Response` bare, so importing an error schema of that name there would
+ * shadow the global (`class ApiError extends Error` extending the imported type). `base.ts` imports and re-exports it.
  */
-export const renderTypesFile = (ctx: GenerationContext, schemaDeclarations: string[]): string => {
-  if (schemaDeclarations.length === 0 && ctx.inlineEnums.length === 0 && ctx.operationTypes.size === 0) {
+const apiErrorBodyLines = (errorTypes: readonly string[]): string[] => {
+  if (errorTypes.length === 0) return [];
+  const doc = errorTypes.length === 1 ? 'Type of the error response body.' : 'Union of all possible error response body types.';
+  return ['/**', ` * ${doc}`, ' */', `export type ApiErrorBody = ${errorTypes.join(' | ')};`, ''];
+};
+
+/**
+ * The generated `types.ts`: the inline enums, the component declarations, the inline operation schemas named so far,
+ * then `ApiErrorBody` over `errorTypes` (sorted by the caller). Rendered once every operation is resolved, so each
+ * type an operation named is in it.
+ */
+export const renderTypesFile = (ctx: GenerationContext, schemaDeclarations: string[], errorTypes: readonly string[]): string => {
+  if (
+    schemaDeclarations.length === 0 &&
+    ctx.inlineEnums.length === 0 &&
+    ctx.operationTypes.size === 0 &&
+    errorTypes.length === 0
+  ) {
     return '// No schemas found in OpenAPI spec\n';
   }
 
@@ -405,6 +423,8 @@ export const renderTypesFile = (ctx: GenerationContext, schemaDeclarations: stri
     parts.push('// Operation schemas');
     for (const declaration of ctx.operationTypes.values()) parts.push(declaration, '');
   }
+
+  parts.push(...apiErrorBodyLines(errorTypes));
 
   return parts.join('\n');
 };

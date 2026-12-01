@@ -1,5 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {readDictionaryKeyEnum, readEnumVarNames} from '../../schema-extensions.js';
+import {dictionaryKeyEnumOf, type DictionaryKeyEnum} from '../../dictionary-keys.js';
+import {readEnumVarNames} from '../../schema-extensions.js';
 import {
   hasAdditionalProperties,
   hasFixedProperties,
@@ -58,6 +59,8 @@ export interface GenerationContext {
   names: NameTable;
   /** Every component schema's properties through its `allOf`, merged once per run. */
   mergedProperties: MergedPropertiesOf;
+  /** The validated key enums by component name, the only ones a dictionary is keyed by. */
+  dictionaryKeys: ReadonlyMap<string, DictionaryKeyEnum>;
   /** The declarations of inline operation schemas named so far (`PostContactPersonsBody`), by type name, for `types.ts`. */
   operationTypes: Map<string, string>;
   /** How each component schema is declared, classified once per name. */
@@ -262,7 +265,7 @@ export const dictionaryTypeString = (
   location: string,
 ): string => {
   const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx);
-  const keyEnum = readDictionaryKeyEnum(schema, location);
+  const keyEnum = dictionaryKeyEnumOf(schema, location, ctx.dictionaryKeys);
   if (!keyEnum) return `Record<string, ${valueType}>`;
   const enumTypeName = schemaToTypeString({$ref: schemaRef(keyEnum)}, ctx);
   return enumKeyedRecordType(enumCompanionName(ctx.names, enumTypeName), valueType);

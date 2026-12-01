@@ -1,5 +1,5 @@
 import type {CodegenConfig, ResolvedCodegenConfig} from '../../config/schema.js';
-import {extractImportedTypes, TS_GLOBAL_TYPE_NAMES} from './clients/type-resolution.js';
+import {TS_GLOBAL_TYPE_NAMES} from './clients/type-resolution.js';
 import {TS_HEADER_LINE} from '../file-headers.js';
 
 /**
@@ -103,11 +103,10 @@ const importLines = (dateObject: DateObjectType, hasDateLayouts: boolean, errorT
   if (dateObject && hasDateLayouts) {
     lines.push("import { dateLayouts } from './dates.js';", '');
   }
-  // `ApiErrorBody` keeps the full strings (`Foo[]`, `PagedResult<X>`); only the names inside them are imported.
-  // `extractImportedTypes` skips `Dayjs`: it comes from the dayjs package, which the dayjs flavour already imports above.
-  const importedNames = [...new Set(errorTypeList.flatMap(extractImportedTypes))].sort();
-  if (importedNames.length > 0) {
-    lines.push(`import type { ${importedNames.join(', ')} } from './types.js';`, '');
+  // `ApiErrorBody` is declared in types.ts, so no error schema name is imported here to shadow a global this file
+  // writes bare (`Error`, `Response`).
+  if (errorTypeList.length > 0) {
+    lines.push("import type { ApiErrorBody } from './types.js';", '');
   }
   return lines;
 };
@@ -410,16 +409,8 @@ const apiErrorLines = (errorTypeList: string[]): string[] => {
   const errorBodyType = errorTypeList.length > 0 ? 'ApiErrorBody' : 'unknown';
   const lines: string[] = [];
 
-  if (errorTypeList.length === 1) {
-    lines.push('/**', ' * Type of the error response body.', ' */', `export type ApiErrorBody = ${errorTypeList[0]};`, '');
-  } else if (errorTypeList.length > 1) {
-    lines.push(
-      '/**',
-      ' * Union of all possible error response body types.',
-      ' */',
-      `export type ApiErrorBody = ${errorTypeList.join(' | ')};`,
-      '',
-    );
+  if (errorTypeList.length > 0) {
+    lines.push('export type { ApiErrorBody };', '');
   }
 
   lines.push(

@@ -3,6 +3,7 @@ import type {OpenAPIV3} from 'openapi-types';
 import type {CodegenConfig} from '../../../src/config/schema.js';
 import {generateBase, generateClients, generateTypes} from '../../helpers/generators.js';
 import {TS_BASE_CLIENT_MEMBERS, tsGeneratedTypeNames} from '../../../src/codegen/typescript/base.js';
+import {TS_GLOBAL_TYPE_NAMES} from '../../../src/codegen/typescript/clients/type-resolution.js';
 
 const config: CodegenConfig = {dateType: 'string', enumType: 'constObject', propertyNameStyle: 'original', nullableType: 'null'};
 
@@ -184,12 +185,15 @@ describe('method names against the generated base class', () => {
       const declared = [
         ...base.matchAll(/^(?:export )?(?:type|interface|class|const|function|enum) ([A-Z][A-Za-z0-9]*)\b/gm),
         ...base.matchAll(/^import (?:\w+, )?\{ (?:type )?([A-Z]\w*) \} from '(?!\.\/types)/gm),
+        // `ApiErrorBody` is declared in types.ts and re-exported here.
+        ...base.matchAll(/^export type \{ ([A-Z]\w*) \};/gm),
       ].map((m) => m[1]!);
 
-      // A subset: the reserved names also hold the global types the generated code names bare (`Record`, `Date`).
-      const reserved = new Set(tsGeneratedTypeNames({clientSuffix: 'Api', dateType}));
+      // The reserved names are exactly what the base declares, plus the global types the generated code names bare.
+      const globals = new Set(TS_GLOBAL_TYPE_NAMES);
+      const reserved = tsGeneratedTypeNames({clientSuffix: 'Api', dateType}).filter((name) => !globals.has(name));
       expect(declared.length).toBeGreaterThan(0);
-      expect(declared.filter((name) => !reserved.has(name))).toEqual([]);
+      expect([...new Set(declared)].sort()).toEqual([...new Set(reserved)].sort());
     },
   );
 });
