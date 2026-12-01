@@ -98,6 +98,11 @@ try {
 }
 ```
 
+### What the output needs
+
+- **Imports end in `.js`** (`import { BaseClient } from './base.js'`), as ES modules require. Vite and TypeScript's `moduleResolution: 'bundler'` or `'nodenext'` resolve them to the `.ts` files as they are. Webpack 5 needs `resolve.extensionAlias: { '.js': ['.ts', '.js'] }`, and Jest a `moduleNameMapper` such as `{ '^(\\.{1,2}/.*)\\.js$': '$1' }`.
+- **The DOM lib types.** The client uses `fetch` and its types (`RequestInit`, `BodyInit`, `File`), so `lib` in your `tsconfig.json` must include `"DOM"`, which it does by default. A Node-only project that sets `lib` itself adds `"DOM"` to it.
+
 ## Authentication
 
 `BaseClient` accepts a `headers` option that's resolved on every request. It can be a static object, a sync function, or an async function — pick whichever fits your token source.
@@ -290,7 +295,7 @@ With `dateType: 'Date'` or `'dayjs'` the client converts dates for you, exactly 
 - **Request bodies.** `date-time` values are written by their own `toJSON` as ISO timestamps. `date` values are written as `YYYY-MM-DD`. The client converts a copy, so the object you pass in is never modified.
 - **Parameters.** Date values in the path, query, headers and cookies are sent as ISO strings (`toISOString()` for `date-time`, `YYYY-MM-DD` for `date`), including inside the optional parameter objects and in arrays.
 
-A `date` is a calendar day in your local time zone. `"2026-11-26"` is read as local midnight of the 26th, and written back from the local year, month and day, so it shows the same day on every machine and round-trips unchanged. A `date-time` is an instant and is read with `new Date(value)` or `dayjs(value)`.
+A `date` is a calendar day in your local time zone. `"2026-11-26"` is read as local midnight of the 26th, and written back from the local year, month and day, so it shows the same day on every machine and round-trips unchanged. A `date-time` is an instant and is read with `new Date(value)` or `dayjs(value)`. A value without an offset (`2026-11-30T10:00:00`) is therefore read as 10:00 in the time zone of the machine running the client, as `new Date` reads it, so it means different instants on machines in different time zones. A value with `Z` or an offset is the same instant everywhere. The C# target behaves the same way, see [Dates and offsets](#dates-and-offsets).
 
 The schemas' date positions are written to a generated `dates.ts` next to `base.ts`. Generation stops with an error naming the schema when a date sits somewhere the client cannot convert it reliably, such as a `prefixItems` tuple or a `oneOf` without a discriminator. Add a discriminator, or use `dateType: 'string'` for such a spec.
 
@@ -521,7 +526,7 @@ catch (ApiException ex)
 }
 ```
 
-An ASP.NET validation 400 (`title`, `errors`) is usually not a declared error schema, so `Body` is null for it. Read it with `ReadBodyAs<T>()` and a type of your own. It uses the same web defaults as the client, so camelCase JSON binds to PascalCase properties. `ApiException<TError>` is an `ApiException`, so put this catch first:
+An ASP.NET validation 400 (`title`, `errors`) is usually not a declared error schema, so `Body` is null for it. Read it with `ReadBodyAs<T>()` and a type of your own. It uses the same web defaults as the client, so camelCase JSON binds to PascalCase properties. It never throws: an empty body (a bare `NotFound()`, most 401s) or one that is not JSON of that shape (an HTML 502 from a proxy) gives `null` (the type's default), so the original exception is not masked. `ApiException<TError>` is an `ApiException`, so put this catch first:
 
 ```csharp
 public sealed record ValidationProblem(string? Title, Dictionary<string, string[]>? Errors);
@@ -662,17 +667,22 @@ Without `clientInterfaces` the clients have no interfaces, they are `sealed`, an
 | `partial void PrepareRequest(...)`, `ProcessResponse(...)`, `static partial void UpdateJsonSerializerSettings(...)` on each client | The same three partial methods, with the same parameter lists, on `BaseClient` (see [Partial hooks](#partial-hooks)). Move your implementation from `partial class PetsClient` to `partial class BaseClient` |
 | `IPetsClient` interfaces (`GenerateClientInterfaces`) | `clientInterfaces: true`, which also generates the aggregate client |
 | `ApiException` with `StatusCode`, `Response`, `Headers` | `ApiException` with `StatusCode`, `ResponseBody`, `Headers`, and `ApiException<TError>` with a typed `Body` |
-| `[EnumMember]` on string-enum members | The same, so code that reads wire values by reflection keeps working |
-| String-enum values read in any casing | The same when exactly one member matches (`DISTRICT_HEATING`). `openEnums: true` also reads an unlisted value as `Unknown` |
-| `decimal` for `number` (its `NumberType` setting) | `numberType: 'decimal'`. `format: decimal`, `float` and `double` map to their own types either way |
+| `ApiException<T>.Result` | `ApiException<TError>.Body` |
+| `ICollection<T>` for arrays | `List<T>` |
+| `[EnumMember]` on string-enum members | The same, so code that reads wire values by reflection keeps working. With `openEnums`, `Unknown` has no `[EnumMember]`, so reflection returns null for it |
+| String-enum values read in any casing | The same when exactly one member matches (`DISTRICT_HEATING`). `openEnums: true` also reads an unlisted value as `Unknown`, which is read-only: a DTO holding it cannot be sent back, so clear or replace the value first |
+| `decimal` for `number` (its `NumberType` setting) | `numberType: 'decimal'`. `format: decimal`, `float` and `double` map to their own types either way, so a `format: float` field stays `float` |
 | `DateTime` for `date-time` (its `DateTimeType` setting) | `dateTimeType: 'DateTime'`, see [Dates and offsets](#dates-and-offsets) |
+| `DateTime` for `format: date` | `DateOnly` |
 | `AdditionalProperties` extension data | `additionalProperties: 'extensionData'` |
-| Null properties sent as `null` | The same by default. `omitNullProperties: true` leaves them out of request bodies, which a PATCH endpoint usually needs |
+| Null properties sent as `null` | The same by default. `omitNullProperties: true` leaves them out of request bodies, which a PATCH endpoint usually needs, but then a request cannot set a field to `null` |
 | `x-enumNames` and `x-dictionaryKey` in its specs | Both read, so an NSwag spec keeps its enum names and enum-keyed dictionaries |
 | `FileResponse` with `StatusCode` and `Headers` | The same |
 | Sends `Accept: application/json` | Sends the content types the operation's success response declares. Override it in `PrepareRequest` |
 
 Generated DTOs use `required` members and `init` accessors. Code that creates a DTO with `new Pet()` and assigns properties later no longer compiles: set every `required` property in the object initializer, or use `setterStyle: 'set'` for mutable properties. `required` is also enforced when a response is read: System.Text.Json (net7 and later) throws a `JsonException` for a JSON object that lacks a `required` property, so a response that omits one fails the call instead of leaving the property unset. It does not make the property non-null, a `null` value is still accepted for a non-nullable one. The generated DTOs keep `required` because it is the spec's contract. The exception names the type and the missing property, but not the endpoint, and the raw response text is not on it. To see the text, log the response body in a `DelegatingHandler` on the `HttpClient`, or read the `Path` and message of the `JsonException` together with the call that threw it.
+
+Nullability follows the spec. A spec that marks everything nullable, as many do, gives `List<Room?>?` properties and `Task<RoomResponseList?>` methods. Code ported from NSwag then gets nullable warnings (CS8602, CS8604) where it dereferences them. Check for null at those sites, or mark the values that are never null as non-nullable in the spec.
 
 #### Binary responses
 
@@ -691,7 +701,7 @@ await photo.Stream.CopyToAsync(file);
 - **Schema names that match .NET types** (`DayOfWeek`, `Task`) compile in the generated code, which names every .NET type `global::`-qualified. In a file of yours that imports `System` as well as the generated namespace, a reference can still be ambiguous (CS0104). Use a using alias, for example `using DayOfWeek = Your.Namespace.DayOfWeek;`.
 - **`TimeSpan`.** ASP.NET describes a `TimeSpan` only with the regex `pattern` `^-?(\d+\.)?\d{2}:\d{2}:\d{2}(\.\d{1,7})?$`. A string schema with exactly that pattern is a `TimeSpan`, sent as `ToString("c")`. Any other pattern stays a `string`, and TypeScript keeps `string`.
 - **String enums carry `[EnumMember(Value = "<wire value>")]`** on every member, so code that reads wire values by reflection works. Integer enums get none, since their wire value is the number.
-- **An empty body for a non-nullable response is an `ApiException`** carrying the status, as with NSwag. A nullable response schema reads an empty body as `null`. A body that is not valid JSON for the declared type is an `ApiException` too, naming the request URI and status, with the `JsonException` inside.
+- **An empty body for a non-nullable response is an `ApiException`** carrying the status, as with NSwag. A nullable response schema reads an empty body as `null`. A body that is not valid JSON for the declared type is an `ApiException` too, naming the request URI and status, with the `JsonException` inside. So is a polymorphic body whose type discriminator is unknown (a `JsonException` inside) or missing (a `NotSupportedException` inside, which on .NET 8 is also what a discriminator after other properties gives).
 - **An error response with an empty body** gets a message from the reason phrase and the response's declared description: `HTTP 401: Unauthorized - Error` for NSwag's `default` response described as `Error`. Without a description it is `HTTP 401: Unauthorized`.
 - **`Content-*` header parameters describe the body.** They are sent with the request body, and skipped when an optional body is left null, since there is nothing for them to describe.
 - **Mostly optional query parameters** come from the API's binding, not the generator. Use `[Required]` or `[FromQuery(Name = ...)]` on the server if a parameter must be present.
@@ -720,11 +730,11 @@ A `DateTime` loses the sender's offset, and an offset-less value means different
 | `codegen.objectStyle` | `'class' \| 'record'` | `'class'` | DTOs as classes or records (always property-style — never positional) |
 | `codegen.setterStyle` | `'init' \| 'set'` | `'init'` | Property accessor: immutable (`init`) or mutable (`set`) |
 | `codegen.clientSuffix` | `'Client' \| 'Api'` | `'Client'` | Suffix on generated class names |
-| `codegen.numberType` | `'double' \| 'decimal'` | `'double'` | The type of a `number` with no `format`. `float`, `double` and `decimal` formats always map to their own types |
+| `codegen.numberType` | `'double' \| 'decimal'` | `'double'` | The type of a `number` with no `format`. `float`, `double` and `decimal` formats always map to their own types. **With `'decimal'`, a `format: float` field stays `float`**, which holds about 7 significant digits (coordinates lose precision), so fix the format in the spec if that matters |
 | `codegen.dateTimeType` | `'DateTimeOffset' \| 'DateTime'` | `'DateTimeOffset'` | The type of `format: date-time`, see [Dates and offsets](#dates-and-offsets) |
 | `codegen.additionalProperties` | `'ignore' \| 'extensionData'` | `'ignore'` | With `'extensionData'`, the root type of each inheritance chain keeps unknown JSON fields in `[JsonExtensionData] IDictionary<string, JsonElement> AdditionalProperties`, so they survive a round trip |
-| `codegen.omitNullProperties` | `boolean` | `false` | Leave null properties out of request bodies. Turn it on for an API with PATCH or other partial updates, where a property sent as `null` clears the value on the server, while one left out keeps it |
-| `codegen.openEnums` | `boolean` | `false` | Give each string enum an `Unknown` member (`UnknownValue` when `Unknown` is taken) that an unlisted value reads as. Recommended for a spec whose enums are documented as open-ended (Dalux says its enums are "not final"), since a closed enum throws on a value the server adds later |
+| `codegen.omitNullProperties` | `boolean` | `false` | Leave null properties out of request bodies. Turn it on for an API with PATCH or other partial updates, where a property sent as `null` clears the value on the server, while one left out keeps it. It applies to every request, so a request can then no longer set a field to `null` |
+| `codegen.openEnums` | `boolean` | `false` | Give each string enum an `Unknown` member (`UnknownValue` when `Unknown` is taken) that an unlisted value reads as. Recommended for a spec whose enums are documented as open-ended (Dalux says its enums are "not final"), since a closed enum throws on a value the server adds later. `Unknown` is read-only: it has no wire value, so a DTO holding it cannot be written back (serializing it, or passing `Unknown` as a parameter, throws a `JsonException`). Clear or replace the value before sending the DTO. For the same reason `Unknown` carries no `[EnumMember]`, and reflection returns null for it |
 | `codegen.clientInterfaces` | `boolean` | `false` | An interface per client and an aggregate client, see [Interfaces and the aggregate client](#interfaces-and-the-aggregate-client) |
 | `codegen.aggregateClientName` | `string` | `info.title` + suffix | The aggregate client's name. Needs `clientInterfaces: true` |
 | `codegen.acknowledgedBodylessOperations` | `string[]` | `[]` | As in TypeScript |

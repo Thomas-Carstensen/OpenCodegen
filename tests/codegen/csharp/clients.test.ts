@@ -1376,6 +1376,29 @@ describe('generated BaseClient runtime behaviour (text assertions on the emitted
     expect(strict).not.toContain('throw new global::System.Text.Json.JsonException');
   });
 
+  test('ReadBodyAs reads an empty, blank, non-JSON or discriminator-less body as default instead of throwing', () => {
+    const readBodyAs = base.slice(base.indexOf('public T? ReadBodyAs<T>'), base.indexOf('public class ApiException<TError>'));
+    expect(readBodyAs).toContain('if (string.IsNullOrWhiteSpace(ResponseBody)) return default;');
+    expect(readBodyAs).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
+  });
+
+  test('a typed error body that cannot be read still throws the ApiException for the HTTP error', () => {
+    const typed = base.slice(base.indexOf('Task EnsureSuccessAsync<TError>'));
+    expect(typed).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
+    expect(typed).toContain('throw new ApiException<TError>(');
+  });
+
+  test('a body System.Text.Json cannot place, a NotSupportedException included, becomes an ApiException', () => {
+    const deserialize = base.slice(base.indexOf('private T? DeserializeResponse<T>'), base.indexOf('ReadTextAsync'));
+    expect(deserialize).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
+  });
+
   test('the file response is read asynchronously and disposes the response when that fails', () => {
     const fileRead = base.slice(base.indexOf('ReadFileResponseAsync'));
     expect(fileRead).toContain('ReadAsStreamAsync(cancellationToken)');

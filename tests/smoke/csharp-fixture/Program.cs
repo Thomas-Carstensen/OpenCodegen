@@ -85,6 +85,11 @@ var notFound = await CatchApiException(() => new FilesClient(new FakeHandler(404
 Check(notFound.StatusCode == 404 && notFound.Message == "HTTP 404: Not Found - Upload session not found", $"a 404 with no body carries the reason phrase and the declared description (message '{notFound.Message}')");
 Check(notFound.Headers.TryGetValue("x-request-id", out var requestId) && string.Join(",", requestId) == "r1", "ApiException exposes the response headers by case-insensitive name");
 
+// ReadBodyAs is best-effort: an empty error body and an HTML one both read as default instead of throwing from the catch block.
+Check(notFound.ReadBodyAs<Building>() is null, "ReadBodyAs reads an empty error body as default");
+var badGateway = await CatchApiException(() => new BuildingsClient(new FakeHandler(502, "<html><body>Bad Gateway</body></html>").Client()).GetBuildingAsync("b1"));
+Check(badGateway.ReadBodyAs<Building>() is null, "ReadBodyAs reads an HTML error body as default");
+
 // FileResponse carries the status and the headers, content headers included, as NSwag's does.
 using (var file = await new FilesClient(new FakeHandler(200, "abc").Client()).ReplaceFileAsync(global::System.Guid.Empty, new global::System.IO.MemoryStream()))
 {
@@ -150,6 +155,14 @@ Check(hooked.Prepared == "http://localhost/health", $"PrepareRequest gets the re
 Check(OpenCodegen.Smoke.BaseClient.ProcessedResponses == 1, "ProcessResponse runs once per response");
 Check(OpenCodegen.Smoke.BaseClient.SettingsUpdates >= 1, "UpdateJsonSerializerSettings runs on the derived options");
 
+// A polymorphic response System.Text.Json cannot place is an ApiException naming the URI, with the original inside: an
+// unknown discriminator throws a JsonException, a missing one a NotSupportedException (so does an out-of-order one on .NET 8).
+var reader = new ResponseReader();
+var unknownPet = await Catch<OpenCodegen.Smoke.ApiException>(() => reader.ReadPetAsync("""{"petType":"bird","name":"Tweety"}"""));
+Check(unknownPet.InnerException is JsonException && unknownPet.Message.Contains(ResponseReader.Uri), $"an unknown discriminator is an ApiException naming the URI (message '{unknownPet.Message}')");
+var untypedPet = await Catch<OpenCodegen.Smoke.ApiException>(() => reader.ReadPetAsync("""{"name":"Tom"}"""));
+Check(untypedPet.InnerException is global::System.NotSupportedException && untypedPet.Message.Contains(ResponseReader.Uri), $"a missing discriminator is an ApiException naming the URI (message '{untypedPet.Message}')");
+
 #if NET9_0_OR_GREATER
 // Out-of-order discriminators (C17): from .NET 9 on, the derived options read a discriminator that is not first.
 var pet = JsonSerializer.Deserialize<OpenCodegen.Smoke.Pet>("""{"name":"Tom","petType":"cat"}""", new OptionsProbe().Options);
@@ -191,17 +204,21 @@ static async global::System.Threading.Tasks.Task CheckThrowsAsync<TException>(gl
     throw new global::System.InvalidOperationException($"Check failed: {what} (no {typeof(TException).Name})");
 }
 
-static async global::System.Threading.Tasks.Task<ApiException> CatchApiException(global::System.Func<global::System.Threading.Tasks.Task> action)
+static global::System.Threading.Tasks.Task<ApiException> CatchApiException(global::System.Func<global::System.Threading.Tasks.Task> action) =>
+    Catch<ApiException>(action);
+
+static async global::System.Threading.Tasks.Task<TException> Catch<TException>(global::System.Func<global::System.Threading.Tasks.Task> action)
+    where TException : global::System.Exception
 {
     try
     {
         await action();
     }
-    catch (ApiException exception)
+    catch (TException exception)
     {
         return exception;
     }
-    throw new global::System.InvalidOperationException("Check failed: expected an ApiException");
+    throw new global::System.InvalidOperationException($"Check failed: expected a {typeof(TException).Name}");
 }
 
 /// <summary>Answers every request with one status and body, and records what the request carried.</summary>
@@ -233,6 +250,22 @@ sealed class FakeHandler(int status, string body) : global::System.Net.Http.Http
         };
         response.Headers.TryAddWithoutValidation("X-Request-Id", "r1");
         return response;
+    }
+}
+
+/// <summary>Reads a 200 response body as a <c>Pet</c> through the generated response reader.</summary>
+sealed class ResponseReader() : OpenCodegen.Smoke.BaseClient(new global::System.Net.Http.HttpClient())
+{
+    public const string Uri = "http://localhost/pets/1";
+
+    public global::System.Threading.Tasks.Task<OpenCodegen.Smoke.Pet> ReadPetAsync(string body)
+    {
+        var response = new global::System.Net.Http.HttpResponseMessage(global::System.Net.HttpStatusCode.OK)
+        {
+            RequestMessage = new global::System.Net.Http.HttpRequestMessage(global::System.Net.Http.HttpMethod.Get, Uri),
+            Content = new global::System.Net.Http.StringContent(body, global::System.Text.Encoding.UTF8, "application/json"),
+        };
+        return ReadJsonAsync<OpenCodegen.Smoke.Pet>(response, default);
     }
 }
 

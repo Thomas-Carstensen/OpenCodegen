@@ -10,3 +10,6 @@
 - 2026-12-01 debt: TypeScript `types.ts` may import `Dayjs` when only a client uses it, an unused type import that compiles.
 - 2026-12-01 debt: tests are outside `tsconfig.json`'s `include`, so `tsc` never checks them and several build loose objects the editor flags.
 - 2026-12-01 debt: TypeScript returns `null` for a literal JSON `null` body on a non-nullable response, where C# throws. The empty-body ruling covered only empty bodies.
+- 2026-12-01 idea: a TypeScript aggregate client or registry, as C# has with `clientInterfaces`, so a consumer with many tag clients (DataPlatformAU has 27) builds them from one `ApiConfig` instead of one by one. Raised by the second 0.5.0 consumer review.
+- 2026-12-01 idea: a looser TypeScript `ApiError.body` type. It is the union of declared error schemas, but a validation 400 or an authentication 401 lacks fields such as `ErrorDetails.statusCode` that the type marks required. Raised by the second 0.5.0 consumer review.
+- 2026-12-01 idea: C# aggregate properties named by tag (`Location`, `Room`, `Building`) shadow the DTO classes of the same name inside the partial aggregate class, which confuses a team extending it. Raised by the second 0.5.0 consumer review.

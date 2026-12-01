@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A parameter's `examples` was read as an array**, so its `@example` JSDoc was missing or taken from `example` instead. It is read as the map OpenAPI declares: the first entry with a `value`, a `$ref` to `components.examples` resolved.
 - **TypeScript inline objects inherited the enclosing discriminator narrowing.**
 - **A TypeScript date query parameter with an identifier-shaped name** generated a quoted key and a redundant `params?.` after a `params ?` test.
+- **C# `ApiException.ReadBodyAs<T>()` threw for an empty or non-JSON error body**, from inside the catch block it is meant for, which masked the original exception for a bare 404, most 401s and an HTML 502 from a proxy. It returns the type's default for an empty, blank or unreadable body, as its best-effort promise says.
+- **A C# polymorphic response without its type discriminator threw a bare `NotSupportedException`.** It is an `ApiException` naming the request URI and status, with the `NotSupportedException` inside, as a `JsonException` already was. On .NET 8 this also covers a discriminator that is not the first property. An unknown discriminator value was already a `JsonException` and so already wrapped.
 - **A generated file could overwrite another.** Two C# tags whose client files differ only in case (`PetStore`, `Petstore`) wrote one file on Windows and macOS, and `aggregateClientName: 'Types'` replaced `Types.cs`. Every generated file name is now checked ignoring case, and a clash stops generation naming both files' sources and the `tagName` hook or `aggregateClientName` that renames one.
 
 ## [0.4.0] - 2026-11-29
