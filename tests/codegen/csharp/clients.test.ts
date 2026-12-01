@@ -1390,6 +1390,18 @@ describe('client file names', () => {
     expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(`'${first}' and '${second}'`);
   });
 
+  test('two tags whose files differ only in case throw, since they are one file on a case-insensitive file system', () => {
+    const doc = createDoc({
+      '/a': {get: {tags: ['PetStore'], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: ['Petstore'], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(
+      "The client of the tag 'PetStore' and the client of the tag 'Petstore' are written to the files " +
+        "'PetStoreClient.cs' and 'PetstoreClient.cs', one file on a case-insensitive file system",
+    );
+  });
+
   test('an explicit empty tags list is untagged, like an absent one', () => {
     const doc = createDoc({'/x': {get: {tags: [], operationId: 'x', responses: {'204': {description: 'OK'}}}}});
 

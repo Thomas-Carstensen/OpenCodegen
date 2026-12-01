@@ -9,6 +9,7 @@ import {createLayoutPool, type LayoutPool} from './layouts.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
 import type {DateAnalysis} from '../dates.js';
 import {TS_HEADER_LINE} from '../../file-headers.js';
+import {tagClientFile, type GeneratedFileSet} from '../../generated-files.js';
 
 /** Collects all unique error response types from an OpenAPI document, from the operations `analysis` already walked. */
 export const collectErrorTypes = (ctx: GenerationContext, analysis: DocumentAnalysis): Set<string> => {
@@ -86,16 +87,16 @@ const generateClientClass = (
 };
 
 /**
- * Generates all client files (map of filename to content). `analysis` is the one `generateCode` already ran, and
- * `dateAnalysis` is undefined when dates stay strings. The inline operation schemas the clients name are declared in
- * `ctx`, for `types.ts` to be rendered from afterwards.
+ * Generates every client file, one per tag, adding each to `files`, which refuse a name an earlier file holds.
+ * `analysis` is the one `generateCode` already ran, and `dateAnalysis` is undefined when dates stay strings. The inline
+ * operation schemas the clients name are declared in `ctx`, for `types.ts` to be rendered from afterwards.
  */
 export const generateClients = (
   ctx: GenerationContext,
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
-): Map<string, string> => {
-  const files = new Map<string, string>();
+  files: GeneratedFileSet,
+): void => {
   const {clientSuffix: suffix} = ctx.config;
 
   const operations = parseOperations(ctx, analysis, dateAnalysis);
@@ -136,8 +137,6 @@ export const generateClients = (
     const fileName = `${clientNames(analysis.names, tag).fileStem}-client.ts`;
     const layoutBlock = layoutDeclarations.length > 0 ? [...layoutDeclarations, ''] : [];
     const content = [...imports, ...layoutBlock, clientCode, ''].join('\n');
-    files.set(fileName, content);
+    files.add(tagClientFile(tag, fileName, content));
   }
-
-  return files;
 };

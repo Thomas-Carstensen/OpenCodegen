@@ -7,6 +7,7 @@ import {
 } from '../../src/config/schema.js';
 import {analyseDocument, type DocumentAnalysis} from '../../src/codegen/document-analysis.js';
 import {csharpNamingOptions, typeScriptNamingOptions} from '../../src/codegen/index.js';
+import {createGeneratedFileSet} from '../../src/codegen/generated-files.js';
 import {generateBase as generateBaseWithDefaults, type GenerateBaseOptions} from '../../src/codegen/typescript/base.js';
 import {generateCsharpBase as generateCsharpBaseWithDefaults} from '../../src/codegen/csharp/base.js';
 import {
@@ -59,7 +60,9 @@ export const generateClients = (doc: OpenAPIV3.Document, config: Partial<Codegen
   const analysis = analyseTs(doc, config);
   // With dateType 'string' nothing is analysed, as in `generateCode`.
   const dates = fullConfig.dateType === 'string' ? undefined : analyzeDateLayouts(doc, analysis.generics, analysis.mergedProperties);
-  return generateClientsWithAnalysis(createGenerationContext(doc, fullConfig, analysis), analysis, dates);
+  const files = createGeneratedFileSet();
+  generateClientsWithAnalysis(createGenerationContext(doc, fullConfig, analysis), analysis, dates, files);
+  return files.files;
 };
 
 export const generateBase = (configOrOptions: Partial<CodegenConfig> | (Omit<GenerateBaseOptions, 'config'> & {config: Partial<CodegenConfig>})): string =>
@@ -89,7 +92,9 @@ export const generateCsharpTypes = (doc: OpenAPIV3.Document, config: CSharpCodeg
 /** The client files alone. The inline types their operations reach are in `generateCsharpCode`'s `Types.cs`. */
 export const generateCsharpClients = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> => {
   const analysis = analyseCsharp(doc, config);
-  return generateCsharpClientsWithAnalysis(analysis, createCsharpContextWithAnalysis(doc, analysis, applyCSharpCodegenDefaults(config)));
+  const files = createGeneratedFileSet();
+  generateCsharpClientsWithAnalysis(analysis, createCsharpContextWithAnalysis(doc, analysis, applyCSharpCodegenDefaults(config)), files);
+  return files.files;
 };
 
 export const generateCsharpCode = (doc: OpenAPIV3.Document, config: CSharpCodegenConfig): Map<string, string> =>

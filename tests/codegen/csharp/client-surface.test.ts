@@ -82,7 +82,18 @@ describe('interfaces and aggregate (C12)', () => {
   });
 
   test('an aggregate that differs from a client only in case stops generation, since their files would collide', () => {
-    expect(() => generateCsharpCode(doc, {...withInterfaces, aggregateClientName: 'PETSClient'})).toThrow('differ only in case');
+    expect(() => generateCsharpCode(doc, {...withInterfaces, aggregateClientName: 'PETSClient'})).toThrow(
+      "The client of the tag 'Pets' and the aggregate client 'PETSClient' are written to the files 'PetsClient.cs' and " +
+        "'PETSClient.cs', one file on a case-insensitive file system, so one would overwrite the other. Rename the client " +
+        "of the tag 'Pets' with the `tagName` hook, or the aggregate client 'PETSClient' with `aggregateClientName`, in the config.",
+    );
+  });
+
+  test('an aggregate named Types stops generation rather than overwrite the types file', () => {
+    expect(() => generateCsharpCode(doc, {...withInterfaces, aggregateClientName: 'Types'})).toThrow(
+      "The aggregate client 'Types' and the types file are both written to the file 'Types.cs', so one would overwrite " +
+        "the other. Rename the aggregate client 'Types' with `aggregateClientName` in the config.",
+    );
   });
 });
 

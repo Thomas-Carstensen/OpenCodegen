@@ -234,6 +234,66 @@ export const escapePointerSegment = (key: string): string => key.replace(/~/g, '
 /** The inverse of `decodePointerSegment`: a key written as one pointer segment of a URI fragment. */
 const encodePointerSegment = (key: string): string => encodeURIComponent(escapePointerSegment(key));
 
+/** The value at an internal `$ref`'s path segments, or `undefined` when a segment is missing or not navigable. */
+const valueAtPath = (doc: OpenAPIV3.Document, segments: string[]): unknown => {
+  let current: unknown = doc;
+  for (const segment of segments) {
+    if (Array.isArray(current)) current = current[Number(segment)];
+    else if (isPlainObject(current)) current = current[segment];
+    else return undefined;
+  }
+  return current;
+};
+
+/** Whether an internal `$ref` resolves when its segments are decoded as the standards require. */
+const resolvesStrictly = (doc: OpenAPIV3.Document, ref: string): boolean => {
+  try {
+    return valueAtPath(doc, ref.slice(2).split('/').map((segment) => decodePointerSegment(segment, ref))) !== undefined;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The `$ref`s a slightly off spec writes with a key's `%` or `~` left unencoded (`#/components/schemas/Discount%`),
+ * which 0.4.0 matched as written. Each one that does not resolve strictly but does when its segments are read
+ * literally is rewritten to the standard encoding, so every reader downstream can decode refs strictly. A ref that
+ * resolves neither way is left for `resolveRef` to report. Returns the document itself when nothing needs rewriting,
+ * otherwise a rewritten copy, so a caller's document is never changed.
+ */
+export const normalizeLiteralRefs = (doc: OpenAPIV3.Document): OpenAPIV3.Document => {
+  const literalTarget = (ref: string): string | undefined => {
+    if (!ref.startsWith('#/') || resolvesStrictly(doc, ref)) return undefined;
+    const segments = ref.slice(2).split('/');
+    return valueAtPath(doc, segments) === undefined ? undefined : `#/${segments.map(encodePointerSegment).join('/')}`;
+  };
+
+  let needed = false;
+  forEachRef(doc, (_holder, ref) => {
+    needed ||= literalTarget(ref) !== undefined;
+  });
+  if (!needed) return doc;
+
+  // The copy mirrors the original key for key, so each target is still worked out against the original.
+  const copy = structuredClone(doc);
+  forEachRef(copy, (holder, ref) => {
+    holder['$ref'] = literalTarget(ref) ?? ref;
+  });
+  return copy;
+};
+
+/** Calls `visit` with every object in a tree that carries a string `$ref`, and that `$ref`. */
+const forEachRef = (node: unknown, visit: (holder: Record<string, unknown>, ref: string) => void): void => {
+  if (Array.isArray(node)) {
+    node.forEach((item) => forEachRef(item, visit));
+    return;
+  }
+  if (!isPlainObject(node)) return;
+  const ref = node['$ref'];
+  if (typeof ref === 'string') visit(node, ref);
+  Object.values(node).forEach((value) => forEachRef(value, visit));
+};
+
 /** The `$ref` string of a `components.schemas` entry; the inverse of `extractRefName`. */
 export const schemaRef = (name: string): string => `${SCHEMA_REF_PREFIX}${encodePointerSegment(name)}`;
 

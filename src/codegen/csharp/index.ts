@@ -1,6 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
+import {createGeneratedFileSet, type GeneratedFiles} from '../generated-files.js';
 import {generateCsharpBase} from './base.js';
 import {generateCsharpClients} from './clients.js';
 import {generateCsharpTypes} from './types.js';
@@ -22,10 +23,11 @@ export const generateCsharpCode = (
   doc: OpenAPIV3.Document,
   config: ResolvedCSharpCodegenConfig,
   analysis: DocumentAnalysis,
-): Map<string, string> => {
+): GeneratedFiles => {
+  const files = createGeneratedFileSet();
   const ctx = createCsharpContext(doc, analysis, config);
-  const clientFiles = generateCsharpClients(analysis, ctx);
-
-  // A tag cannot overwrite `BaseClient.cs`: the name table reserves `BaseClient` for the base class.
-  return new Map([['Types.cs', generateCsharpTypes(ctx)], ['BaseClient.cs', generateCsharpBase(config)], ...clientFiles]);
+  generateCsharpClients(analysis, ctx, files);
+  files.add({name: 'Types.cs', content: generateCsharpTypes(ctx), source: 'the types file'});
+  files.add({name: 'BaseClient.cs', content: generateCsharpBase(config), source: 'the base client file'});
+  return files.files;
 };

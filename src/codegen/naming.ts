@@ -453,35 +453,23 @@ const settleSchemaNames = (
 };
 
 /**
- * Every tag's client names. Two identifiers can share a file name (`IoTData`, `IOTData`), and on a
- * case-insensitive file system so can two C# file names, so the file stem must be unique as well.
+ * Every tag's client names. Two tags may still share a file name (`IoTData`, `IOTData`): the generated file set
+ * (`generated-files.ts`) refuses that, comparing the file names themselves.
  */
 const settleClientNames = (operations: RawOperation[], options: NamingOptions, claims: NameClaims): Map<string, ClientNames> => {
   const clients = new Map<string, ClientNames>();
-  const tagByStem = new Map<string, string>();
   for (const tag of tagsInOrder(operations)) {
     const identifier = identifierOf('tagName', options.tagName, tag, `the tag '${tag}'`);
     const className = `${identifier}${options.clientSuffix}`;
     claims.claim(className, {kind: 'tag', source: tag});
-
-    const fileStem = toFileStem(identifier);
-    const sameStem = tagByStem.get(fileStem);
-    if (sameStem !== undefined) {
-      throw new Error(
-        `Tags '${sameStem}' and '${tag}' both map to the client file name '${fileStem}', so one would overwrite the other. ` +
-          'Rename one of them with the `tagName` hook in the config.',
-      );
-    }
-    tagByStem.set(fileStem, tag);
-    clients.set(tag, {identifier, className, fileStem});
+    clients.set(tag, {identifier, className, fileStem: toFileStem(identifier)});
   }
   return clients;
 };
 
 /**
  * The interface of every client (`I{Client}`) and the aggregate client with its interface. The aggregate is named
- * `aggregateClientName` when set, else the identifier of `info.title` plus the client suffix. Its file is named
- * after it, so on a case-insensitive file system it must not differ from a client's name by case alone either.
+ * `aggregateClientName` when set, else the identifier of `info.title` plus the client suffix.
  */
 const settleClientInterfaceNames = (
   doc: OpenAPIV3.Document,
@@ -503,14 +491,6 @@ const settleClientInterfaceNames = (
       : toIdentifier(interfaceOptions.aggregateClientName, 'the `aggregateClientName`', 'Use a name with a letter or digit.');
   claims.claim(aggregateClassName, {kind: 'aggregate', source: aggregateClassName});
   claims.claim(`I${aggregateClassName}`, {kind: 'aggregateInterface', source: aggregateClassName});
-
-  const sameFile = [...clients].find(([, {className}]) => className.toLowerCase() === aggregateClassName.toLowerCase());
-  if (sameFile) {
-    throw new Error(
-      `The aggregate client '${aggregateClassName}' and the client of the tag '${sameFile[0]}' differ only in case, so their ` +
-        `files would overwrite each other on a case-insensitive file system. ${remedy}`,
-    );
-  }
   return {interfaces, aggregateClassName, aggregateInterfaceName: `I${aggregateClassName}`};
 };
 

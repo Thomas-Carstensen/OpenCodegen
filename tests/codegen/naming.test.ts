@@ -299,3 +299,29 @@ describe('member names that collide after casing', () => {
     expect(types).toContain('Empty: "",\n  Æble: "æble",\n  AB: "a-B",');
   });
 });
+
+describe('a $ref written with a literal percent sign', () => {
+  const doc = (): OpenAPIV3.Document =>
+    createDoc(
+      {
+        '/discounts': {
+          get: {
+            operationId: 'getDiscount',
+            responses: {'200': {description: 'ok', content: {'application/json': {schema: {$ref: '#/components/schemas/Discount%'}}}}},
+          },
+        },
+      },
+      {'Discount%': {type: 'object', properties: {rate: {type: 'number'}}}},
+    );
+
+  test('resolves to the key as written, in both languages, as 0.4.0 did', async () => {
+    const {generateCode} = await import('../../src/codegen/index.js');
+
+    const ts = generateCode(doc(), {source: '', target: '', codegen: {}});
+    const cs = generateCode(doc(), {source: '', target: '', language: 'csharp', codegen: csharp});
+
+    expect(ts.get('types.ts')).toContain('export interface Discount');
+    expect(cs.get('Types.cs')).toContain('partial class Discount');
+    expect([...cs.values()].join('\n')).toContain('global::System.Threading.Tasks.Task<Discount>');
+  });
+});

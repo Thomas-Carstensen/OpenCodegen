@@ -76,6 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Percent-encoded and `~0`/`~1`-escaped `$ref` names** resolve to their schema.
 - **TypeScript inline objects inherited the enclosing discriminator narrowing.**
 - **A TypeScript date query parameter with an identifier-shaped name** generated a quoted key and a redundant `params?.` after a `params ?` test.
+- **A generated file could overwrite another.** Two C# tags whose client files differ only in case (`PetStore`, `Petstore`) wrote one file on Windows and macOS, and `aggregateClientName: 'Types'` replaced `Types.cs`. Every generated file name is now checked ignoring case, and a clash stops generation naming both files' sources and the `tagName` hook or `aggregateClientName` that renames one.
 
 ## [0.4.0] - 2026-11-29
 

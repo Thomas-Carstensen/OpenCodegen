@@ -2,6 +2,7 @@ import type {DocumentAnalysis} from '../document-analysis.js';
 import {assertUniqueMethodNames, groupOperationsByTag, type RawOperation} from '../operations.js';
 import {clientNames, methodNamesForTag, type ClientInterfaceNames} from '../naming.js';
 import {CSHARP_FILE_HEADER} from '../file-headers.js';
+import {tagClientFile, type GeneratedFileSet} from '../generated-files.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
 import {HTTP_CLIENT, JSON_OPTIONS} from './bcl.js';
 import {formatXmlDoc} from './identifiers.js';
@@ -135,20 +136,26 @@ const generateAggregateFile = (names: ClientInterfaceNames, tags: string[], ctx:
 };
 
 /**
- * Generate all `{Tag}Client.cs` files from an OpenAPI document, one entry per tag, and with `clientInterfaces` the
- * aggregate client's file. Every inline type an operation reaches is queued on `ctx`, which `generateCsharpTypes`
- * declares in `Types.cs` afterwards.
+ * Generate all `{Tag}Client.cs` files from an OpenAPI document, one per tag, and with `clientInterfaces` the
+ * aggregate client's file, adding each to `files`. Every inline type an operation reaches is queued on `ctx`, which
+ * `generateCsharpTypes` declares in `Types.cs` afterwards.
  *
  * @param analysis - The document analysis `generateCode` already ran, whose walked operations are generated.
  * @param ctx - The run's one context, shared with `generateCsharpTypes`.
+ * @param files - The run's files, which refuse a name an earlier file holds.
  */
-export const generateCsharpClients = (analysis: DocumentAnalysis, ctx: CsharpGenerationContext): Map<string, string> => {
-  const files = new Map<string, string>();
+export const generateCsharpClients = (analysis: DocumentAnalysis, ctx: CsharpGenerationContext, files: GeneratedFileSet): void => {
   const byTag = groupOperationsByTag(analysis.operations);
   for (const [tag, ops] of byTag) {
-    files.set(`${clientNames(ctx.names, tag).className}.cs`, generateClientFile(tag, ops, ctx));
+    files.add(tagClientFile(tag, `${clientNames(ctx.names, tag).className}.cs`, generateClientFile(tag, ops, ctx)));
   }
   const interfaces = ctx.names.clientInterfaces;
-  if (interfaces) files.set(`${interfaces.aggregateClassName}.cs`, generateAggregateFile(interfaces, [...byTag.keys()], ctx));
-  return files;
+  if (!interfaces) return;
+  const {aggregateClassName} = interfaces;
+  files.add({
+    name: `${aggregateClassName}.cs`,
+    content: generateAggregateFile(interfaces, [...byTag.keys()], ctx),
+    source: `the aggregate client '${aggregateClassName}'`,
+    renamedBy: '`aggregateClientName`',
+  });
 };

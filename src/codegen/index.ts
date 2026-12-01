@@ -23,10 +23,11 @@ import {generateCsharpCode} from './csharp/index.js';
 import {findBodylessSuccessOperations, operationKey, type RawOperation} from './operations.js';
 import {namingOptions, type NamingOptions} from './naming.js';
 import {normalizeInlinedUnionVariants} from './discriminated-unions.js';
+import {normalizeLiteralRefs} from '../parser/resolver.js';
 import {CSHARP_HEADER_LINE, HEADER_SCAN_LINES, TS_HEADER_LINE} from './file-headers.js';
+import {createGeneratedFileSet, type GeneratedFiles} from './generated-files.js';
 
-/** Map of filename to generated content. */
-export type GeneratedFiles = Map<string, string>;
+export type {GeneratedFiles} from './generated-files.js';
 
 /** Generates the files of a config, its defaults applied here. */
 export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig): GeneratedFiles =>
@@ -34,8 +35,9 @@ export const generateCode = (doc: OpenAPIV3.Document, config: OpenCodegenConfig)
 
 /** The single language-dispatch point in the pipeline, for a config whose defaults are applied (`resolveConfig`). */
 export const generateResolvedCode = (doc: OpenAPIV3.Document, config: ResolvedConfig): GeneratedFiles => {
-  // Language-neutral rewrite, so both generators see union variants as references.
-  const normalized = normalizeInlinedUnionVariants(doc);
+  // Language-neutral rewrites, before anything reads a `$ref`: literal refs to their standard encoding, then union
+  // variants as references.
+  const normalized = normalizeInlinedUnionVariants(normalizeLiteralRefs(doc));
 
   // The naming hooks stay behind: only `analyseDocument` reads them.
   const {acknowledgedBodylessOperations} = config.codegen;
@@ -124,7 +126,7 @@ const generateTypeScriptCode = (
   config: ResolvedCodegenConfig,
   analysis: DocumentAnalysis,
 ): GeneratedFiles => {
-  const files: GeneratedFiles = new Map();
+  const files = createGeneratedFileSet();
 
   // One emitter context for the schemas and the operations, so an inline type an operation names lands in types.ts.
   // The schemas are declared first, which runs the dictionary-key checks before any client-side resolution.
@@ -137,19 +139,16 @@ const generateTypeScriptCode = (
   const hasDateLayouts = dateAnalysis !== undefined && dateAnalysis.layouts.size > 0;
 
   const errorTypes = collectErrorTypes(ctx, analysis);
-  const clientFiles = generateClients(ctx, analysis, dateAnalysis);
+  generateClients(ctx, analysis, dateAnalysis, files);
 
   // Rendered once every operation is resolved, so it holds the types they named.
-  files.set('types.ts', renderTypesFile(ctx, schemaDeclarations));
+  files.add({name: 'types.ts', content: renderTypesFile(ctx, schemaDeclarations), source: 'the types file'});
   if (hasDateLayouts) {
-    files.set('dates.ts', renderDateLayoutsFile(dateAnalysis.layouts));
+    files.add({name: 'dates.ts', content: renderDateLayoutsFile(dateAnalysis.layouts), source: 'the date layouts file'});
   }
-  files.set('base.ts', generateBase({config, errorTypes, hasDateLayouts}));
-  for (const [fileName, content] of clientFiles) {
-    files.set(fileName, content);
-  }
+  files.add({name: 'base.ts', content: generateBase({config, errorTypes, hasDateLayouts}), source: 'the base client file'});
 
-  return files;
+  return files.files;
 };
 
 /** Formats with the user's resolved Prettier config; a failure here means invalid syntax in generated output (a codegen bug). */

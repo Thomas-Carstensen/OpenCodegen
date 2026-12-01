@@ -2451,7 +2451,8 @@ describe('client file names', () => {
     });
 
     expect(() => generateClients(doc, defaultConfig)).toThrow(
-      "Tags 'IoTData' and 'IOTData' both map to the client file name 'iot-data'",
+      "The client of the tag 'IoTData' and the client of the tag 'IOTData' are both written to the file 'iot-data-client.ts', " +
+        'so one would overwrite the other. Rename one of them with the `tagName` hook in the config.',
     );
   });
 
