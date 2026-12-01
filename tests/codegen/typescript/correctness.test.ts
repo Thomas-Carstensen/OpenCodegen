@@ -113,12 +113,12 @@ describe('inline enum names', () => {
     expect(types).toContain('c?: ABC2;');
   });
 
-  test('identical enums synthesized at several locations are emitted once, under the first location', () => {
+  test('identical enums synthesized under one property name are emitted once, named after the property', () => {
     const doc = createDoc({}, {B: {type: 'object', properties: {kind: enumProp}}, A: {type: 'object', properties: {kind: enumProp}}});
 
     const types = generateTypes(doc, config);
-    expect(types.match(/export const \w+Kind/g)).toEqual(['export const AKind']);
-    expect(types).toContain('export interface B {\n  kind?: AKind;');
+    expect(types.match(/export const \w*Kind/g)).toEqual(['export const Kind']);
+    expect(types).toContain('export interface B {\n  kind?: Kind;');
   });
 
   test('an enum inside an inline object is named under that object, as in C#', () => {

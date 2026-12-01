@@ -32,15 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **C# `Content-*` header parameters** (`Content-Disposition`, `Content-Range`) are sent with the request body.
 - **Documentation in the generated code.** TypeScript methods carry the summary, then the description, an `@param` for every argument and `@returns` with the success response's description. C# methods carry `<summary>`, `<remarks>`, `<param>` and `<returns>`, and each client class its tag's description.
 - **`RequestOptions` and `ApiHeaders`** are exported from the TypeScript `base.ts`.
-- **`ApiException` in C#** exposes the response `Headers`, uses the declared response description in its message when the body is empty (`HTTP 404: Upload session not found`), and has a constructor taking an inner exception.
+- **`ApiException` in C#** exposes the response `Headers`, adds the declared response description to its message when the body is empty (`HTTP 404: Not Found - Upload session not found`, so NSwag's `default` responses described as `Error` give `HTTP 401: Unauthorized - Error`), and has a constructor taking an inner exception.
 - **C# out-of-order discriminators** are read on .NET 9 and later (`AllowOutOfOrderMetadataProperties`).
+- **NSwag's spec extensions are read**, in both languages. `x-enumNames` names enum members when `x-enum-varnames` is absent, and `x-dictionaryKey` (`{"$ref": ...}`, also after Swagger 2.0 conversion as `#/definitions/X`) types a dictionary's keys like `x-dictionary-key`. Ours win when a schema carries both. An NSwag spec no longer comes out with `_0`/`_1` enum members and string-keyed dictionaries. A dereferenced `x-dictionaryKey`, the enum inlined without a `$ref`, stops generation naming the dictionary, since the key enum has no name.
+- **TypeScript `ApiConfig.fetch` and `ApiConfig.requestInit`.** `fetch` replaces the global one for the client's requests. `requestInit` holds defaults merged into every request, such as `credentials: 'include'` for cookie authentication. The method, body, headers and a per-request signal always win.
+- **C# `FileResponse` exposes `StatusCode` and `Headers`** (response and content headers, by case-insensitive name), as NSwag's does.
+- **C# `format: guid` is a `Guid`**, as `format: uuid` is, in types and on the wire. `format: duration` stays `string`.
 - **A pre-release acceptance script**, `bun run acceptance`, which generates real specs in both languages and fails on any compile error or warning. See Releasing in the README.
 
 ### Changed
 
 - **TypeScript type names are identifiers, not raw schema keys.** `pet` gives `Pet`, `user_profile` gives `UserProfile` and `Page«List«Item»»` gives `PageListItem`, in both languages by one rule. Tags that are not identifiers (`Energy reports`, `v1.0`) generate in TypeScript too, and client file names keep acronyms whole (`IoTData` gives `iot-data-client.ts`).
 - **Two schemas or tags that become the same name stop generation** in both languages, naming both and pointing at the naming hooks. A schema or tag taking a name C# generates itself (`ApiException`, `BaseClient`, `FileResponse`) stops C# generation.
-- **A synthesised inline name that is already taken gets a numeral suffix** (`MeasureType2`) with one warning, in location order, instead of stopping generation. Inline enums with the same values share one type. Properties and C# enum members that become the same name (`user_id`, `userId`) get a suffix too, keeping their wire names. In C#, a property named like its type beside one named `{Type}Value` now suffixes instead of throwing.
+- **A synthesised inline name that is already taken gets a numeral suffix** (`MeasureType2`) with one warning, in location order, instead of stopping generation. Inline enums with the same values share one type, named after the property alone (`MeasureType`) when it sits under the same property name at every location and that name is free, else after its first location. Properties and C# enum members that become the same name (`user_id`, `userId`) get a suffix too, keeping their wire names. In C#, a property named like its type beside one named `{Type}Value` now suffixes instead of throwing.
 - **TypeScript `HeadersInit` is now `ApiHeaders`**, since the old name shadowed the DOM type.
 - **TypeScript inline operation schemas are named types** in `types.ts` (`PostContactPersonsBody`, `GetEnergyReportListMeasureType`), with the names C# uses, instead of `unknown` or `string`.
 - **C# synthesised operation type names have no `Async`**: `PostContactPersonsBody`, was `PostContactPersonsAsyncBody`.
@@ -67,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An empty string C# path value throws `ArgumentException`**, so `/files/` cannot reach another endpoint.
 - **The version log adds `v` only when the version lacks one**: `v1` stays `v1`.
 - **A dangling `$ref`** stops generation naming the missing schema. It used to emit the bare name.
+- **A TypeScript JSON response declared non-nullable throws `ApiError` on an empty body** (a 204, or no content), with the status, as the C# client does. It returned `undefined`, which its type did not admit. A nullable response returns `null` under `nullableType: 'null'` and `undefined` under `'undefined'`. `ApiError`'s constructor takes an optional sixth argument, the message.
+- **A C# `Content-*` header on an operation whose body is optional is skipped when the body is left null**, since it describes the body. It threw `InvalidOperationException`.
 
 ### Fixed
 

@@ -314,7 +314,7 @@ describe('generateEnum', () => {
     ])('an entry that is not a plain identifier (%s) stops generation in every style, naming it', (_what, entry) => {
       for (const enumType of ['constObject', 'union', 'enum'] as const) {
         expect(() => generateEnum('Level', [0, 1], {...defaultConfig, enumType}, ['Low', entry])).toThrow(
-          `Schema 'Level': the 'x-enum-varnames' entry ${JSON.stringify(entry)} is not a valid TypeScript identifier`,
+          `Schema 'Level': the enum member name ${JSON.stringify(entry)} (from 'x-enum-varnames' or 'x-enumNames') is not a valid TypeScript identifier`,
         );
       }
     });
@@ -420,6 +420,26 @@ describe('x-enum-varnames extension via generateTypes', () => {
     expect(result).toContain('export enum DeviceState {');
     expect(result).toContain('Off = 0');
     expect(result).toContain('On = 1');
+  });
+
+  test("NSwag's x-enumNames names the members when x-enum-varnames is absent, and x-enum-varnames wins beside it", () => {
+    const doc = createDoc({
+      Nswag: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Ascending', 'Descending']},
+      Both: {type: 'integer', enum: [0, 1], 'x-enum-varnames': ['Off', 'On'], 'x-enumNames': ['Ignored', 'AlsoIgnored']},
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+    const result = generateTypes(doc, {enumType: 'constObject'});
+
+    expect(result).toContain('Ascending: 0');
+    expect(result).toContain('Descending: 1');
+    expect(result).toContain('Off: 0');
+    expect(result).not.toContain('Ignored');
+  });
+
+  test('a malformed x-enumNames is reported under its own name', () => {
+    const doc = createDoc({Bad: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Only']}} as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+    expect(() => generateTypes(doc, {enumType: 'enum'})).toThrow(/Bad.*'x-enumNames' length \(1\)/);
   });
 
   test('mismatched x-enum-varnames length throws clear error', () => {
@@ -549,6 +569,28 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
     const doc = keyedDoc({Broken: {type: 'object', 'x-dictionary-key': 'MeterBillingType', additionalProperties: true}});
 
     expect(() => generateTypes(doc, {})).toThrow(/Dictionary at 'Broken'/);
+  });
+
+  test("an NSwag spec's x-dictionaryKey and x-enumNames give the same record as our extensions", () => {
+    const doc = createDoc({
+      ConnectionStatus: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Online', 'Offline']},
+      Summary: {
+        type: 'object',
+        required: ['counts'],
+        properties: {
+          counts: {
+            type: 'object',
+            'x-dictionaryKey': {$ref: '#/components/schemas/ConnectionStatus'},
+            additionalProperties: {type: 'integer'},
+          },
+        },
+      },
+    } as unknown as Record<string, OpenAPIV3.SchemaObject>);
+
+    const result = generateTypes(doc, {});
+
+    expect(result).toContain('Online: 0');
+    expect(result).toContain('counts: Partial<Record<ConnectionStatusKey, number>>;');
   });
 });
 

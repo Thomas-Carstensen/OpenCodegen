@@ -62,6 +62,13 @@ const spec: OpenAPIV3.Document = {
         },
       },
     },
+    '/maybe': {
+      get: {
+        tags: ['things'],
+        operationId: 'getMaybe',
+        responses: {'200': {description: 'OK', content: {'application/json': {schema: {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]} as OpenAPIV3.SchemaObject}}}},
+      },
+    },
     '/partial': {get: {tags: ['things'], operationId: 'getPartial', responses: {'206': {description: 'Partial', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
     '/ranged': {get: {tags: ['things'], operationId: 'getRanged', responses: {'2XX': {description: 'OK', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
     '/fallback': {get: {tags: ['things'], operationId: 'getFallback', responses: {default: {description: 'Any', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
@@ -133,7 +140,8 @@ interface ThingsClient {
   patchPet(newParam: string, body: Array<{op?: string}>, requestOptions?: {headers?: Record<string, string>}): Promise<undefined>;
   getPet(): Promise<Record<string, unknown>>;
   uploadImage(body: Blob): Promise<undefined>;
-  getReport(requestOptions?: {headers?: Record<string, string>}): Promise<Record<string, unknown>>;
+  getReport(requestOptions?: {headers?: Record<string, string>; signal?: AbortSignal}): Promise<Record<string, unknown>>;
+  getMaybe(): Promise<Record<string, unknown> | null | undefined>;
   getPartial(): Promise<Record<string, unknown>>;
   getRanged(): Promise<Record<string, unknown>>;
   getFallback(): Promise<Record<string, unknown>>;
@@ -144,6 +152,8 @@ type ThingsClientClass = new (config: {
   baseUrl: string;
   headers?: Record<string, string>;
   reviver?: (key: string, value: unknown) => unknown;
+  fetch?: typeof fetch;
+  requestInit?: RequestInit;
 }) => ThingsClient;
 
 interface CaughtError extends Error {
@@ -310,6 +320,25 @@ describe('reading a success response by its content type', () => {
     expect([noContent, emptyJson, bare]).toEqual([undefined, undefined, undefined]);
   });
 
+  test('an empty body for a JSON response declared non-nullable is an ApiError carrying the status, as in C#', async () => {
+    stubFetch(null, {status: 204});
+    const noContent = await caught(client.getPet());
+
+    stubFetch('', {status: 200, headers: {'content-type': 'application/json'}});
+    const emptyJson = await caught(client.getPet());
+
+    expect(noContent.name).toBe('ApiError');
+    expect(noContent.status).toBe(204);
+    expect(noContent.message).toBe('HTTP 204: the response body was empty, but the response is declared non-nullable.');
+    expect(emptyJson.status).toBe(200);
+  });
+
+  test("an empty body for a nullable JSON response is null under nullableType 'null'", async () => {
+    stubFetch(null, {status: 204});
+
+    expect(await client.getMaybe()).toBeNull();
+  });
+
   test('a JSON content type with parameters, or a +json suffix, is parsed', async () => {
     stubJson({name: 'rex'}, 200, 'application/json; charset=utf-8');
     const plain = await client.getPet();
@@ -336,6 +365,14 @@ describe('nullableType', () => {
     expect(pet.tags).toEqual(['a', undefined]);
     expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
     expect(error.body!.title).toBeUndefined();
+  });
+
+  test("'undefined' reads an empty body for a nullable JSON response as undefined", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({baseUrl: 'https://api.test'});
+
+    stubFetch(null, {status: 204});
+
+    expect(await client.getMaybe()).toBeUndefined();
   });
 
   test("'null' leaves a parsed null as it is", async () => {
@@ -419,6 +456,41 @@ const recordRequests = (response: () => Response = () => new Response(null, {sta
 };
 
 const sentHeaders = (request: {init: RequestInit}): Record<string, string> => request.init.headers as Record<string, string>;
+
+describe('fetch and requestInit in the config', () => {
+  test('requests go through the configured fetch, with the requestInit defaults such as credentials', async () => {
+    const globalCalls = recordRequests();
+    const sent: RequestInit[] = [];
+    const client = new (await generateClient({}))({
+      baseUrl: 'https://api.test',
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        sent.push(init ?? {});
+        return new Response('{}', {headers: {'content-type': 'application/json'}});
+      }) as typeof fetch,
+      requestInit: {credentials: 'include', cache: 'no-store', method: 'POST', headers: {'X-Ignored': '1'}},
+    });
+
+    await client.getReport();
+
+    expect(globalCalls).toEqual([]);
+    expect(sent[0]!.credentials).toBe('include');
+    expect(sent[0]!.cache).toBe('no-store');
+    expect(sent[0]!.method).toBe('GET');
+    expect(sent[0]!.headers).not.toHaveProperty('X-Ignored');
+  });
+
+  test("a request's own signal wins over the requestInit one, which applies when the request passes none", async () => {
+    const sent = recordRequests(() => new Response('{}', {headers: {'content-type': 'application/json'}}));
+    const configured = new AbortController().signal;
+    const own = new AbortController().signal;
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test', requestInit: {signal: configured}});
+
+    await client.getReport({signal: own});
+    await client.getReport();
+
+    expect(sent.map((request) => request.init.signal)).toEqual([own, configured]);
+  });
+});
 
 describe('a binary request body', () => {
   let client: ThingsClient;

@@ -100,7 +100,7 @@ describe('generateCsharpEnum', () => {
     ['a reserved word', 'class'],
   ])('an x-enum-varnames entry that is not a plain C# identifier (%s) stops generation, naming it', (_what, entry) => {
     expect(() => generateCsharpEnum({name: 'Level', values: [0, 1], isNumeric: true, varNames: ['Low', entry]}, false)).toThrow(
-      `Schema 'Level': the 'x-enum-varnames' entry ${JSON.stringify(entry)} is not a valid C# identifier`,
+      `Schema 'Level': the enum member name ${JSON.stringify(entry)} (from 'x-enum-varnames' or 'x-enumNames') is not a valid C# identifier`,
     );
   });
 
@@ -176,7 +176,7 @@ describe('schemaToCsharpType', () => {
     expect(schemaToCsharpType({type: 'string', format: 'date-time'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.DateTimeOffset');
     expect(schemaToCsharpType({type: 'string', format: 'date'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.DateOnly');
     expect(schemaToCsharpType({type: 'string', format: 'uuid'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.Guid');
-    expect(schemaToCsharpType({type: 'integer', format: 'int64'} as OpenAPIV3.SchemaObject, ctx)).toBe('long');
+    expect(schemaToCsharpType({type: 'string', format: 'guid'} as OpenAPIV3.SchemaObject, ctx)).toBe('global::System.Guid');    expect(schemaToCsharpType({type: 'integer', format: 'int64'} as OpenAPIV3.SchemaObject, ctx)).toBe('long');
     expect(schemaToCsharpType({type: 'integer'} as OpenAPIV3.SchemaObject, ctx)).toBe('int');
   });
 
@@ -478,6 +478,22 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
 
     expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/Dictionary at 'Broken': key enum 'Missing'/);
   });
+
+  test("an NSwag spec's x-dictionaryKey and x-enumNames give a named enum and a dictionary keyed by it", () => {
+    const doc = openApiDoc({
+      ConnectionStatus: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Online', 'Offline']},
+      Summary: {
+        type: 'object',
+        properties: {
+          counts: {type: 'object', 'x-dictionaryKey': {$ref: '#/components/schemas/ConnectionStatus'}, additionalProperties: {type: 'integer'}},
+        },
+      },
+    });
+    const types = generateCsharpTypes(doc, {namespace: 'Test.Api'});
+
+    expect(types).toContain('Online = 0,');
+    expect(types).toContain('global::System.Collections.Generic.Dictionary<ConnectionStatus, int>? Counts');
+  });
 });
 
 describe('primitive-alias schemas (resolve-through — C# has no type-alias equivalent)', () => {
@@ -535,7 +551,7 @@ describe('synthesized inline type name collisions', () => {
     expect(generateCsharpTypes(doc, {namespace: 'Test.Api'})).toContain('public enum ApiException2');
   });
 
-  test('identical inline enums share the name of the first location, in both properties and parameters', () => {
+  test('identical inline enums under one property name share that name, in both properties and parameters', () => {
     const measure = {type: 'string', enum: ['kWh', 'm3'], 'x-enum-varnames': ['KWh', 'M3']};
     const doc = openApiDoc(
       {Reading: {type: 'object', properties: {measureType: measure}}},
@@ -546,9 +562,9 @@ describe('synthesized inline type name collisions', () => {
     );
     const files = generateCsharpCode(doc, {namespace: 'Test.Api'});
     const all = [...files.values()].join('\n');
-    expect(all.match(/public enum \w+/g)).toEqual(['public enum ReadingMeasureType']);
-    expect(files.get('DefaultClient.cs')!).toContain('GetAAsync(ReadingMeasureType? measureType = null');
-    expect(files.get('DefaultClient.cs')!).toContain('GetBAsync(ReadingMeasureType? measureType = null');
+    expect(all.match(/public enum \w+/g)).toEqual(['public enum MeasureType']);
+    expect(files.get('DefaultClient.cs')!).toContain('GetAAsync(MeasureType? measureType = null');
+    expect(files.get('DefaultClient.cs')!).toContain('GetBAsync(MeasureType? measureType = null');
   });
 
   test('enums with other values, or other x-enum-varnames, are not shared', () => {

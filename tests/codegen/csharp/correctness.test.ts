@@ -59,7 +59,7 @@ describe('method names against BaseClient', () => {
     const body = base.slice(base.indexOf('public abstract partial class BaseClient'));
     const declared = [
       ...body.matchAll(
-        /^ {4}(?:public|protected|private|internal)\s+(?:(?:static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.:[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=|\{)/gm,
+        /^ {4}(?:public|protected|private|internal)\s+(?:(?:internal|static|readonly|async|abstract)\s+)*(?:(?:[\w<>?.:[\]]|,\s*)+\s+)?(\w+)\s*(?:<\w+>)?\s*(?:\(|;|=|\{)/gm,
       ),
       // The partial hooks have no access modifier.
       ...body.matchAll(/^ {4}(?:static\s+)?partial\s+void\s+(\w+)\(/gm),

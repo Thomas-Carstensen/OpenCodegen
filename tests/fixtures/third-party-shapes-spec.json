@@ -512,7 +512,7 @@
     "/2.0/fileUpload/{uploadSessionId}": {
       "post": {
         "operationId": "uploadFilePart",
-        "summary": "Dalux: Content-Disposition and Content-Range declared as type object headers, sent with the body.",
+        "summary": "Dalux: Content-Disposition and Content-Range declared as type object headers, sent with an optional body.",
         "tags": [
           "Files"
         ],
@@ -543,7 +543,7 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/octet-stream": {
               "schema": {

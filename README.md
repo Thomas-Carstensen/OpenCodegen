@@ -39,6 +39,8 @@ Then run:
 npx opencodegen
 ```
 
+**A `.ts` config needs a runtime that loads TypeScript.** The CLI runs on Node and imports the config file as it is, so `opencodegen.config.ts` needs Node 22.18 or later (23.6 or later on the 23 line), where type stripping is on by default, or Bun (`bunx --bun opencodegen`). On Node 20, write the config as `opencodegen.config.mjs`, with the same `defineConfig` call, and pass it with `--config opencodegen.config.mjs`.
+
 Paths in the config (`source`, `target`) resolve from the config file's folder, not from where you run the command.
 
 | Flag | What it does |
@@ -157,6 +159,25 @@ const promise = client.listPets({ signal: ctrl.signal });
 ctrl.abort(); // rejects `promise` with an AbortError
 ```
 
+### Cookies and other fetch options
+
+`requestInit` holds defaults for every request's `fetch` options. Cookie authentication needs `credentials: 'include'`, so the browser sends the cookie cross-origin:
+
+```ts
+const client = new PetsClient({
+  baseUrl: 'https://api.example.com',
+  requestInit: { credentials: 'include', cache: 'no-store' },
+});
+```
+
+What the generated method sets always wins: the method, the body, the headers (give yours in `headers`) and a `signal` passed in `requestOptions`. A `signal` in `requestInit` applies to requests that pass none.
+
+`fetch` replaces the global `fetch` for the client's requests, for a test double, a polyfill or a wrapper that adds logging or retries:
+
+```ts
+const client = new PetsClient({ baseUrl: 'https://api.example.com', fetch: loggingFetch });
+```
+
 ### Sharing config across clients
 
 The `ApiConfig` object is just a plain object — build it once and pass the same reference to every client. The auth library's token cache stays shared, so a refresh triggered by `PetsClient` is reused by `StoreClient`:
@@ -242,7 +263,7 @@ const fileName = sheet instanceof File ? sheet.name : 'report.xlsx';
 
 In a browser, a cross-origin response only exposes `Content-Disposition` to scripts when the server lists it in `Access-Control-Expose-Headers`, otherwise you always get a plain `Blob`. In ASP.NET Core, add it to the CORS policy with `WithExposedHeaders("Content-Disposition")`.
 
-A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` instead of throwing. This is what ASP.NET's `Ok()` with no content sends. A method typed `string` or `Blob` returns an empty string or an empty `Blob` instead, as its type promises.
+A 2xx response with no body, whether `204`, `content-length: 0` or an empty body, returns `undefined` for a method that declares no response content (`Promise<void>`). This is what ASP.NET's `Ok()` with no content sends. A method typed `string` or `Blob` returns an empty string or an empty `Blob` instead, as its type promises. **A JSON response whose schema is not nullable throws `ApiError` on an empty body**, with the status and the message `HTTP 204: the response body was empty, but the response is declared non-nullable.`, as the C# client does, since its type admits no `undefined`. A nullable schema reads an empty body as `null` (`nullableType: 'null'`) or `undefined` (`nullableType: 'undefined'`). ASP.NET answers an action that returns `null` with an empty 204, so declare such a response nullable in the spec.
 
 **A file download needs a declared content type in the spec.** An operation whose 200 response has no `content` is generated as `Promise<void>`, so the file would be discarded, and generation prints a warning listing every such operation. In ASP.NET, declare it with `.Produces(200, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` or a `[ProducesResponseType]` with a content type. An operation that really returns nothing can be listed in `codegen.acknowledgedBodylessOperations`, by operationId or as `METHOD /path` (`['deleteDraft', 'POST /cache/flush']`), and the warning leaves it out.
 
@@ -360,7 +381,7 @@ codegen: {
 },
 ```
 
-`operationName` receives `{ operationId?, method, path, tags }` with the method in upper case. A name from it is used as it is, so the `{Tag}_` prefix is not stripped from it. When two schemas or two tags become the same identifier (`Page_List_Foo_` and `PageListFoo`), generation stops naming both, and a hook renaming one of them is the fix. Two inline types that would share a name are settled for you: the later one, in the order of their location in the spec, gets a numeral suffix (`MeasureType2`) and a warning lists each one. Inline enums with the same values share one type.
+`operationName` receives `{ operationId?, method, path, tags }` with the method in upper case. A name from it is used as it is, so the `{Tag}_` prefix is not stripped from it. When two schemas or two tags become the same identifier (`Page_List_Foo_` and `PageListFoo`), generation stops naming both, and a hook renaming one of them is the fix. Two inline types that would share a name are settled for you: the later one, in the order of their location in the spec, gets a numeral suffix (`MeasureType2`) and a warning lists each one. Inline enums with the same values (and member names) share one type. When they sit under the same property name everywhere, a `measureType` query parameter on several operations say, the type is named after the property alone (`MeasureType`), provided no schema or other inline type wants that name. Otherwise it is named after its first location (`GetReportsMeasureType`).
 
 ### Nullable fields
 
@@ -397,9 +418,9 @@ Spec text never reaches the generated code as code: descriptions, enum values, h
 
 **A relative `baseUrl`.** `baseUrl: '/api'` or `''` works, for a Vite dev proxy or a same-origin deployment: the URL is built by concatenation and handed to `fetch`, which accepts relative URLs.
 
-**Enum-keyed dictionaries (`x-dictionary-key`).** A dictionary schema carrying `"x-dictionary-key": "#/components/schemas/<Enum>"`, where the enum is an integer enum with `x-enum-varnames`, is typed with that enum's member names as keys: `Partial<Record<<Enum>Key, V>>` in TypeScript and `Dictionary<Enum, V>` in C#.
+**Enum-keyed dictionaries (`x-dictionary-key`).** A dictionary schema carrying `"x-dictionary-key": "#/components/schemas/<Enum>"`, where the enum is an integer enum with member names (`x-enum-varnames`, or NSwag's `x-enumNames`), is typed with that enum's member names as keys: `Partial<Record<<Enum>Key, V>>` in TypeScript and `Dictionary<Enum, V>` in C#. NSwag's form, `"x-dictionaryKey": { "$ref": "#/definitions/<Enum>" }` (or `#/components/schemas/<Enum>`), is read the same way, and `x-dictionary-key` wins when a schema carries both. A tool that dereferences the spec may replace NSwag's `$ref` with the enum itself, which leaves the key enum without a name, so generation stops naming the dictionary.
 
-**Integer enum names (`x-enum-varnames`).** OpenCodegen uses the [`x-enum-varnames`](https://github.com/OpenAPITools/openapi-generator/blob/master/docs/templating.md#enum) extension to name integer enum members. Without it, members fall back to synthetic `_0`, `_1`, ... names.
+**Integer enum names (`x-enum-varnames`, `x-enumNames`).** OpenCodegen uses the [`x-enum-varnames`](https://github.com/OpenAPITools/openapi-generator/blob/master/docs/templating.md#enum) extension to name enum members, and NSwag's `x-enumNames` when `x-enum-varnames` is absent, so an NSwag spec keeps its enum names. Without either, members fall back to synthetic `_0`, `_1`, ... names.
 
 ```jsonc
 {
@@ -418,7 +439,7 @@ export const Status = { Pending: 0, Active: 1, Archived: 2 } as const;
 export type Status = typeof Status[keyof typeof Status];
 ```
 
-`Microsoft.AspNetCore.OpenApi` doesn't emit `x-enum-varnames` out of the box — add a schema transformer that writes the C# enum member names into the extension before the document is serialized. NSwag's `x-enumNames` is **not** supported; pick a transformer that emits the OpenAPI Generator convention so the two ends agree. Each entry must already be a valid identifier in the target language, and is used as written in both languages. An entry that is not stops generation naming it.
+`Microsoft.AspNetCore.OpenApi` doesn't emit `x-enum-varnames` out of the box — add a schema transformer that writes the C# enum member names into the extension before the document is serialized. NSwag writes `x-enumNames` itself. When a schema carries both, `x-enum-varnames` wins. Each entry must already be a valid identifier in the target language, and is used as written in both languages. An entry that is not, or an array whose length differs from `enum`'s, stops generation naming it.
 
 **Enum members are renamed from their wire values.** Without `x-enum-varnames`, a member's name is its wire value through the identifier rule: `in_progress` becomes `InProgress`, `district heating` becomes `DistrictHeating`, `""` becomes `Empty`, and a number becomes `_1`. Two values that give one name (`a-b`, `a_b`) get a numeral suffix on the later one, with a warning. The wire value itself never changes: TypeScript keeps it as the member's value, and C# writes it through the generated converter (and `[EnumMember]`).
 
@@ -548,6 +569,8 @@ builder.Services.AddHttpClient<IPetsClient, PetsClient>(client => client.BaseAdd
 
 Inject `IPetstoreClient` (or `IPetsClient`) and mock the interface in tests. An interface or aggregate name that a schema or tag already holds stops generation naming both.
 
+The aggregate is not NSwag's single flat client. It has one property per tag client, typed by that client's interface, so a call goes through the tag: `api.Estate.SearchEstatesAsync(...)`, not `api.SearchEstatesAsync(...)`. Code moving over from a flat NSwag client changes its call sites accordingly, or injects the tag interfaces (`IEstateClient`) it uses.
+
 #### Partial hooks
 
 `BaseClient` declares three partial methods with the parameter lists of NSwag's System.Text.Json clients. Implement any of them in a `partial class BaseClient` of your own, in the generated namespace. The ones you leave out cost nothing:
@@ -593,6 +616,18 @@ builder.Services.AddHttpClient<PetsClient>(client => client.BaseAddress = new Ur
     .AddHttpMessageHandler<BearerTokenHandler>();
 ```
 
+An API key in a header (Dalux's `X-API-Key`, say) that never changes can go on the `HttpClient` itself:
+
+```csharp
+builder.Services.AddHttpClient<IDaluxClient, DaluxClient>(client =>
+{
+    client.BaseAddress = new Uri("https://api.example.com");
+    client.DefaultRequestHeaders.Add("X-API-Key", builder.Configuration["Dalux:ApiKey"]);
+});
+```
+
+When the key is read per request (from a secret store, or per tenant), set it in a `DelegatingHandler` like the one above, with `request.Headers.Add("X-API-Key", key)`.
+
 #### Base address with a path prefix
 
 `HttpClient.BaseAddress` may include a path prefix such as `https://api.example.com/v1`. Generated paths are appended to it, so `GET /pets` goes to `/v1/pets`, with or without a trailing slash on the base address.
@@ -610,7 +645,14 @@ The client copies the options and adds `NumberHandling.AllowReadingFromString` t
 
 #### Testing code that uses a client
 
-With `clientInterfaces: true`, mock `IPetsClient` (or the aggregate's interface). Without it the clients have no interfaces, they are `sealed`, and their methods are not virtual: either mock `HttpMessageHandler` and pass an `HttpClient` built on it to the real client, or put an interface of your own in front of it. Because every generated class is `partial`, the client can implement your interface from a file in your project, with no wrapper class: `public partial class PetsClient : IMyPetsClient { }`.
+With `clientInterfaces: true`, mock `IPetsClient` (or the aggregate's interface). Every method ends with `CancellationToken cancellationToken = default`, and NSwag also generated an overload without it, which OpenCodegen does not. A Moq or NSubstitute setup is an expression tree, which cannot leave out an optional argument (CS0854), so pass a matcher for the token:
+
+```csharp
+mock.Setup(c => c.GetPetAsync(123, It.IsAny<CancellationToken>())).ReturnsAsync(pet);   // Moq
+client.GetPetAsync(123, Arg.Any<CancellationToken>()).Returns(pet);                   // NSubstitute
+```
+
+Without `clientInterfaces` the clients have no interfaces, they are `sealed`, and their methods are not virtual: either mock `HttpMessageHandler` and pass an `HttpClient` built on it to the real client, or put an interface of your own in front of it. Because every generated class is `partial`, the client can implement your interface from a file in your project, with no wrapper class: `public partial class PetsClient : IMyPetsClient { }`.
 
 #### Coming from NSwag
 
@@ -625,14 +667,16 @@ With `clientInterfaces: true`, mock `IPetsClient` (or the aggregate's interface)
 | `decimal` for `number` (its `NumberType` setting) | `numberType: 'decimal'`. `format: decimal`, `float` and `double` map to their own types either way |
 | `DateTime` for `date-time` (its `DateTimeType` setting) | `dateTimeType: 'DateTime'`, see [Dates and offsets](#dates-and-offsets) |
 | `AdditionalProperties` extension data | `additionalProperties: 'extensionData'` |
-| Null properties sent as `null` | The same by default. `omitNullProperties: true` leaves them out of request bodies |
+| Null properties sent as `null` | The same by default. `omitNullProperties: true` leaves them out of request bodies, which a PATCH endpoint usually needs |
+| `x-enumNames` and `x-dictionaryKey` in its specs | Both read, so an NSwag spec keeps its enum names and enum-keyed dictionaries |
+| `FileResponse` with `StatusCode` and `Headers` | The same |
 | Sends `Accept: application/json` | Sends the content types the operation's success response declares. Override it in `PrepareRequest` |
 
 Generated DTOs use `required` members and `init` accessors. Code that creates a DTO with `new Pet()` and assigns properties later no longer compiles: set every `required` property in the object initializer, or use `setterStyle: 'set'` for mutable properties. `required` is also enforced when a response is read: System.Text.Json (net7 and later) throws a `JsonException` for a JSON object that lacks a `required` property, so a response that omits one fails the call instead of leaving the property unset. It does not make the property non-null, a `null` value is still accepted for a non-nullable one. The generated DTOs keep `required` because it is the spec's contract. The exception names the type and the missing property, but not the endpoint, and the raw response text is not on it. To see the text, log the response body in a `DelegatingHandler` on the `HttpClient`, or read the `Path` and message of the `JsonException` together with the call that threw it.
 
 #### Binary responses
 
-An operation with a binary response (`image/*`, `application/pdf`, `application/octet-stream`, `.xlsx`, ...) returns `FileResponse` — dispose it once you're done reading `Stream`. A `text/*` response returns `string`, and JSON (`application/json` or `+json`) returns the schema's type. The spec has to declare the content type, because a 200 with no `content` is generated as a plain `Task`:
+An operation with a binary response (`image/*`, `application/pdf`, `application/octet-stream`, `.xlsx`, ...) returns `FileResponse` — dispose it once you're done reading `Stream`. Besides `Stream`, `ContentType` and `FileName` it carries `StatusCode` and `Headers` (response and content headers, by case-insensitive name, as on `ApiException`), as NSwag's does. A `text/*` response returns `string`, and JSON (`application/json` or `+json`) returns the schema's type. The spec has to declare the content type, because a 200 with no `content` is generated as a plain `Task`:
 
 ```csharp
 using var photo = await pets.DownloadPetPhotoAsync(123);
@@ -642,11 +686,16 @@ await photo.Stream.CopyToAsync(file);
 
 #### Things the spec cannot say
 
-- **`format: uuid` is a `Guid`** (`Guid?` when nullable) in DTOs and parameters, and goes on the wire as `Guid.ToString("D")`. TypeScript keeps `string`.
+- **`format: uuid` is a `Guid`** (`Guid?` when nullable) in DTOs and parameters, and goes on the wire as `Guid.ToString("D")`. So is `format: guid`, as NSwag and Swashbuckle write it. TypeScript keeps `string`.
+- **`format: duration` stays a `string`.** NSwag maps it to `TimeSpan`, but the format means an ISO 8601 duration (`P1DT2H`), which System.Text.Json's `TimeSpan` does not read. ASP.NET's own `TimeSpan` shape is recognised by its pattern, see the next item.
 - **Schema names that match .NET types** (`DayOfWeek`, `Task`) compile in the generated code, which names every .NET type `global::`-qualified. In a file of yours that imports `System` as well as the generated namespace, a reference can still be ambiguous (CS0104). Use a using alias, for example `using DayOfWeek = Your.Namespace.DayOfWeek;`.
 - **`TimeSpan`.** ASP.NET describes a `TimeSpan` only with the regex `pattern` `^-?(\d+\.)?\d{2}:\d{2}:\d{2}(\.\d{1,7})?$`. A string schema with exactly that pattern is a `TimeSpan`, sent as `ToString("c")`. Any other pattern stays a `string`, and TypeScript keeps `string`.
 - **String enums carry `[EnumMember(Value = "<wire value>")]`** on every member, so code that reads wire values by reflection works. Integer enums get none, since their wire value is the number.
 - **An empty body for a non-nullable response is an `ApiException`** carrying the status, as with NSwag. A nullable response schema reads an empty body as `null`. A body that is not valid JSON for the declared type is an `ApiException` too, naming the request URI and status, with the `JsonException` inside.
+- **An error response with an empty body** gets a message from the reason phrase and the response's declared description: `HTTP 401: Unauthorized - Error` for NSwag's `default` response described as `Error`. Without a description it is `HTTP 401: Unauthorized`.
+- **`Content-*` header parameters describe the body.** They are sent with the request body, and skipped when an optional body is left null, since there is nothing for them to describe.
+- **Mostly optional query parameters** come from the API's binding, not the generator. Use `[Required]` or `[FromQuery(Name = ...)]` on the server if a parameter must be present.
+- **Named floating point literals.** A server that sets `JsonNumberHandling.AllowNamedFloatingPointLiterals` may send `NaN` or `Infinity` as strings. The client reads them into `double` without extra configuration, because the `AllowReadingFromString` setting it always applies accepts the quoted literals.
 
 #### Dates and offsets
 
@@ -659,8 +708,6 @@ await photo.Stream.CopyToAsync(file);
 | `2026-11-30T10:00:00` (no offset) | 10:00 at the machine's local offset | 10:00, `Kind` `Unspecified` |
 
 A `DateTime` loses the sender's offset, and an offset-less value means different instants on machines in different time zones. Prefer the default unless the code you move over depends on `DateTime`. `format: date` is always `DateOnly`.
-- **Mostly optional query parameters** come from the API's binding, not the generator. Use `[Required]` or `[FromQuery(Name = ...)]` on the server if a parameter must be present.
-- **Named floating point literals.** A server that sets `JsonNumberHandling.AllowNamedFloatingPointLiterals` may send `NaN` or `Infinity` as strings. The client reads them into `double` without extra configuration, because the `AllowReadingFromString` setting it always applies accepts the quoted literals.
 
 ### Config options
 
@@ -676,8 +723,8 @@ A `DateTime` loses the sender's offset, and an offset-less value means different
 | `codegen.numberType` | `'double' \| 'decimal'` | `'double'` | The type of a `number` with no `format`. `float`, `double` and `decimal` formats always map to their own types |
 | `codegen.dateTimeType` | `'DateTimeOffset' \| 'DateTime'` | `'DateTimeOffset'` | The type of `format: date-time`, see [Dates and offsets](#dates-and-offsets) |
 | `codegen.additionalProperties` | `'ignore' \| 'extensionData'` | `'ignore'` | With `'extensionData'`, the root type of each inheritance chain keeps unknown JSON fields in `[JsonExtensionData] IDictionary<string, JsonElement> AdditionalProperties`, so they survive a round trip |
-| `codegen.omitNullProperties` | `boolean` | `false` | Leave null properties out of request bodies |
-| `codegen.openEnums` | `boolean` | `false` | Give each string enum an `Unknown` member (`UnknownValue` when `Unknown` is taken) that an unlisted value reads as |
+| `codegen.omitNullProperties` | `boolean` | `false` | Leave null properties out of request bodies. Turn it on for an API with PATCH or other partial updates, where a property sent as `null` clears the value on the server, while one left out keeps it |
+| `codegen.openEnums` | `boolean` | `false` | Give each string enum an `Unknown` member (`UnknownValue` when `Unknown` is taken) that an unlisted value reads as. Recommended for a spec whose enums are documented as open-ended (Dalux says its enums are "not final"), since a closed enum throws on a value the server adds later |
 | `codegen.clientInterfaces` | `boolean` | `false` | An interface per client and an aggregate client, see [Interfaces and the aggregate client](#interfaces-and-the-aggregate-client) |
 | `codegen.aggregateClientName` | `string` | `info.title` + suffix | The aggregate client's name. Needs `clientInterfaces: true` |
 | `codegen.acknowledgedBodylessOperations` | `string[]` | `[]` | As in TypeScript |
@@ -691,7 +738,7 @@ Several TypeScript knobs don't exist here because C# already has one exact answe
 - `oneOf`/`anyOf` + `discriminator` → native System.Text.Json polymorphism (`[JsonPolymorphic]`/`[JsonDerivedType]`) — pattern-match with `pet is Cat`
 - The ASP.NET nullable-wrapper shape (`oneOf: [{type: "null"}, {$ref: X}]`) unwraps to `X?`, not a union
 - `$dynamicRef`/`$dynamicAnchor` generics → real C# generic types (`PagedResult<T>`)
-- Integer enums honor `x-enum-varnames`; string enums get a generated `JsonConverter` so non-identifier wire values (`"in-progress"`, `"n/a"`) still round-trip
+- Enums honor `x-enum-varnames` (or NSwag's `x-enumNames`); string enums get a generated `JsonConverter` so non-identifier wire values (`"in-progress"`, `"n/a"`) still round-trip
 - Binary requests/responses (`Stream` / `FileResponse`), multipart uploads (nested objects rejected — same reasoning as the TS `FormData` limitation)
 - `ApiException` / `ApiException<TError>` for uniform vs. mixed error response schemas. The message ends with the response text, cut at 500 characters, and `ResponseBody` holds the raw text. `Body` on `ApiException<TError>` is null when the response is not that schema's JSON, which is the case for responses the API did not produce, such as a 401 or 403 from authentication middleware, and for an ASP.NET validation 400. `ReadBodyAs<T>()` reads `ResponseBody` with the client's web defaults.
 - Every generated class is `partial` (clients, DTOs and `BaseClient`), so you can extend one from a separate file in your project, and `BaseClient` has NSwag's partial hooks

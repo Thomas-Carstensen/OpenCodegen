@@ -226,6 +226,9 @@ export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layou
   if (op.responseKind) {
     requestOpts.push(`responseKind: '${op.responseKind}'`);
   }
+  if (op.emptyBody) {
+    requestOpts.push(`emptyBody: '${op.emptyBody}'`);
+  }
   if (op.accept) {
     requestOpts.push(`accept: ${JSON.stringify(op.accept)}`);
   }

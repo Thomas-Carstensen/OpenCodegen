@@ -1,11 +1,11 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {getNonNullTypes, hasAdditionalProperties, hasFixedProperties, isPlainObject, isRef} from '../parser/resolver.js';
-import {readDictionaryKeyEnum, readEnumVarNames} from './schema-extensions.js';
+import {dictionaryKeyExtensionOf, readDictionaryKeyEnum, readEnumVarNames, type DictionaryKeyExtension} from './schema-extensions.js';
 
 /** An integer enum used as a dictionary key: its component name and the member names the keys are written as. */
 export interface DictionaryKeyEnum {
   name: string;
-  /** From `x-enum-varnames`, without the member of a `null` enum value (`null` is never a key). */
+  /** From `x-enum-varnames` (or `x-enumNames`), without the member of a `null` enum value (`null` is never a key). */
   memberNames: string[];
 }
 
@@ -20,7 +20,7 @@ const resolveKeyEnum = (name: string, location: string, doc: OpenAPIV3.Document)
 
   const target = doc.components?.schemas?.[name];
   if (!target) throw fail('is not in components.schemas.');
-  if (isRef(target)) throw fail('is itself a $ref. Point x-dictionary-key at the enum schema directly.');
+  if (isRef(target)) throw fail('is itself a $ref. Point the dictionary key at the enum schema directly.');
   if (target.allOf || target.oneOf || target.anyOf) throw fail('is a composition, not an integer enum.');
   if (!Array.isArray(target.enum)) throw fail('has no enum, so it cannot be a dictionary key.');
 
@@ -36,15 +36,18 @@ const resolveKeyEnum = (name: string, location: string, doc: OpenAPIV3.Document)
 
   const varNames = readEnumVarNames(target, name, values.length);
   if (!varNames) {
-    throw fail('has no x-enum-varnames, so the key names cannot be known. Keys are written as the enum member names.');
+    throw fail(
+      "has no x-enum-varnames (or NSwag's x-enumNames), so the key names cannot be known. Keys are written as the enum member names.",
+    );
   }
 
   return {name, memberNames: varNames.filter((_, index) => values[index] !== null)};
 };
 
-/** Validates one schema carrying `x-dictionary-key`. */
+/** Validates one schema carrying `extension`, `x-dictionary-key` or NSwag's `x-dictionaryKey`. */
 const resolveDictionary = (
   schema: JsonNode,
+  extension: DictionaryKeyExtension,
   location: string,
   isAllOfMember: boolean,
   doc: OpenAPIV3.Document,
@@ -52,13 +55,13 @@ const resolveDictionary = (
   const fail = (reason: string): Error => new Error(`Dictionary at '${location}': ${reason}`);
 
   if (isAllOfMember) {
-    throw fail('x-dictionary-key is not supported on an allOf member. Put it on the dictionary schema itself.');
+    throw fail(`${extension} is not supported on an allOf member. Put it on the dictionary schema itself.`);
   }
   if (!hasAdditionalProperties(schema)) {
-    throw fail('carries x-dictionary-key but is not a dictionary (it needs additionalProperties).');
+    throw fail(`carries ${extension} but is not a dictionary (it needs additionalProperties).`);
   }
   if (hasFixedProperties(schema)) {
-    throw fail('carries x-dictionary-key but also declares fixed properties. Only a pure dictionary can have enum keys.');
+    throw fail(`carries ${extension} but also declares fixed properties. Only a pure dictionary can have enum keys.`);
   }
 
   // Only `undefined` when the extension is absent, which the walk has already ruled out.
@@ -66,7 +69,7 @@ const resolveDictionary = (
   return resolveKeyEnum(name, location, doc);
 };
 
-/** Walks any part of the document, validating every object that carries `x-dictionary-key`. */
+/** Walks any part of the document, validating every object that carries `x-dictionary-key` or `x-dictionaryKey`. */
 const walk = (
   node: unknown,
   location: string,
@@ -80,8 +83,9 @@ const walk = (
   }
   if (!isPlainObject(node)) return;
 
-  if ('x-dictionary-key' in node) {
-    const keyEnum = resolveDictionary(node, location, isAllOfMember, doc);
+  const extension = dictionaryKeyExtensionOf(node);
+  if (extension !== undefined) {
+    const keyEnum = resolveDictionary(node, extension, location, isAllOfMember, doc);
     found.set(keyEnum.name, keyEnum);
   }
 
@@ -100,7 +104,7 @@ const operationLocation = (method: string, path: string, operation: unknown): st
 };
 
 /**
- * Finds and validates every `x-dictionary-key` in the document, returning the key enums by
+ * Finds and validates every `x-dictionary-key` (and NSwag's `x-dictionaryKey`) in the document, returning the key enums by
  * component name. Throws naming the dictionary's location when an extension cannot be honoured,
  * so the resolvers, which read the enum name from the extension themselves, never meet a broken
  * one. Pure, so each generator entry point runs it before emitting anything.

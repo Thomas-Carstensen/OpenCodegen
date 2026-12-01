@@ -262,12 +262,33 @@ describe('inline names (settled once, in location order)', () => {
     );
   });
 
-  test('identical inline enums on several operations are emitted once, under the first location', () => {
+  test('identical inline enums under one property name everywhere are emitted once, named after the property', () => {
     const doc = createDoc({'/z': queryOp('listZ', measureType), '/y': queryOp('listY', measureType)});
     const files = generateCsharpCode(doc, csharp);
-    const client = files.get('DefaultClient.cs')!;
-    expect(files.get('Types.cs')!.match(/public enum \w+/g)).toEqual(['public enum ListYMeasureType']);
-    expect(client).toContain('ListZAsync(ListYMeasureType? measureType = null');
+    expect(files.get('Types.cs')!.match(/public enum \w+/g)).toEqual(['public enum MeasureType']);
+    expect(files.get('DefaultClient.cs')).toContain('ListZAsync(MeasureType? measureType = null');
+  });
+
+  test('a shared enum is named under its first location when the property name is taken, or the names differ', () => {
+    const taken = createDoc({'/z': queryOp('listZ', measureType), '/y': queryOp('listY', measureType)}, {MeasureType: {type: 'object'}});
+    const differing = createDoc({
+      '/z': queryOp('listZ', measureType),
+      '/y': {get: {operationId: 'listY', parameters: [{name: 'unit', in: 'query' as const, schema: measureType}], responses: ok}},
+    });
+
+    expect(generateCsharpCode(taken, csharp).get('Types.cs')!.match(/public enum \w+/g)).toEqual(['public enum ListYMeasureType']);
+    expect(generateCsharpCode(differing, csharp).get('Types.cs')!.match(/public enum \w+/g)).toEqual(['public enum ListYUnit']);
+  });
+
+  test("a shared enum yields the property's name to a site that wants it as its own, whatever the order", () => {
+    // `Measure.type` wants `MeasureType` as its own; the shared `measureType` enum falls back to its first location.
+    const measure = {Measure: {type: 'object' as const, properties: {type: {type: 'string' as const, enum: ['a']}}}};
+    const ops = {'/z': queryOp('listZ', measureType), '/y': queryOp('listY', measureType)};
+    const reversed = Object.fromEntries(Object.entries(ops).reverse());
+    const enums = (doc: OpenAPIV3.Document) => generateCsharpCode(doc, csharp).get('Types.cs')!.match(/public enum \w+/g)!.sort();
+
+    expect(enums(createDoc(ops, measure))).toEqual(['public enum ListYMeasureType', 'public enum MeasureType']);
+    expect(enums(createDoc(reversed, measure))).toEqual(enums(createDoc(ops, measure)));
   });
 });
 

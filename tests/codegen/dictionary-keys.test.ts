@@ -86,6 +86,31 @@ describe('resolveDictionaryKeys', () => {
       expect([...resolveDictionaryKeys(doc).keys()].sort()).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
     });
 
+    test("NSwag's x-dictionaryKey object resolves like ours, from a components or a Swagger 2.0 definitions reference", () => {
+      for (const ref of [BILLING_REF, '#/definitions/MeterBillingType']) {
+        const dictionary = {type: 'object', 'x-dictionaryKey': {$ref: ref}, additionalProperties: {type: 'integer'}};
+
+        expect([...resolveDictionaryKeys(propertyDoc(dictionary)).keys()]).toEqual(['MeterBillingType']);
+      }
+    });
+
+    test('x-dictionary-key wins when a schema carries both', () => {
+      const doc = propertyDoc(
+        keyedBy('#/components/schemas/Level', {'x-dictionaryKey': {$ref: BILLING_REF}}),
+        {Level: {type: 'integer', enum: [0], 'x-enum-varnames': ['Low']}},
+      );
+
+      expect([...resolveDictionaryKeys(doc).keys()]).toEqual(['Level']);
+    });
+
+    test("a key enum named by NSwag's x-enumNames gives its member names", () => {
+      const doc = propertyDoc(keyedBy('#/components/schemas/Status'), {
+        Status: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Online', 'Offline']},
+      });
+
+      expect(resolveDictionaryKeys(doc).get('Status')?.memberNames).toEqual(['Online', 'Offline']);
+    });
+
     test('a document without the extension resolves to no key enums', () => {
       const doc = propertyDoc({type: 'object', additionalProperties: {type: 'integer'}});
 
@@ -125,6 +150,14 @@ describe('resolveDictionaryKeys', () => {
         /Summary\.properties\.counts.*#\/components\/schemas\/Name.*"MeterBillingType"/,
       );
       expect(() => resolveDictionaryKeys(propertyDoc(keyedBy({$ref: BILLING_REF})))).toThrow(/must be a reference string/);
+    });
+
+    test('a dereferenced x-dictionaryKey (the enum inlined, no $ref) stops, saying the key enum has no name', () => {
+      const dictionary = {type: 'object', 'x-dictionaryKey': BILLING_TYPE, additionalProperties: {type: 'integer'}};
+
+      expect(() => resolveDictionaryKeys(propertyDoc(dictionary))).toThrow(
+        /Dictionary at 'Summary\.properties\.counts': 'x-dictionaryKey' holds an inline schema.*no name/,
+      );
     });
 
     test('a missing target names the target', () => {

@@ -61,7 +61,7 @@ CheckThrows<JsonException>(() => JsonSerializer.Deserialize<EnergyReport>("""{"s
 
 // Accept (S5): an operation declaring JSON beside XML asks for the JSON type only.
 var reports = new FakeHandler(200, "{}");
-await new EnergyReportsClient(reports.Client()).GetEnergyReportListUsingGET1Async(EnergyReportMeasureType.HEAT);
+await new EnergyReportsClient(reports.Client()).GetEnergyReportListUsingGET1Async(MeasureType.HEAT);
 Check(reports.Accept == "application/json", $"GetEnergyReportListUsingGET1Async sends Accept: application/json (sent '{reports.Accept}')");
 
 // TimeSpan on the wire (C16): the invariant constant format.
@@ -75,10 +75,22 @@ await new FilesClient(upload.Client()).UploadFilePartAsync("s1", "attachment; fi
 Check(upload.ContentDisposition?.Contains("a.bin") == true, $"UploadFilePartAsync sends Content-Disposition with the body (sent '{upload.ContentDisposition}')");
 Check(upload.ContentRange == "bytes 0-2/3", $"UploadFilePartAsync sends Content-Range with the body (sent '{upload.ContentRange}')");
 
-// ApiException (C14): an empty error body takes the declared description, and the headers are readable.
+// An optional body left null: the Content-* headers describe the body, so they are skipped rather than thrown on.
+var bodiless = new FakeHandler(200, """{"totalItems":1}""");
+await new FilesClient(bodiless.Client()).UploadFilePartAsync("s1", "attachment", body: null);
+Check(bodiless.RequestBody is null && bodiless.ContentDisposition is null, "UploadFilePartAsync with no body sends no content headers");
+
+// ApiException (C14): an empty error body takes the reason phrase and the declared description, and the headers are readable.
 var notFound = await CatchApiException(() => new FilesClient(new FakeHandler(404, "").Client()).UploadFilePartAsync("s1", "attachment", new global::System.IO.MemoryStream()));
-Check(notFound.StatusCode == 404 && notFound.Message.Contains("Upload session not found"), $"a 404 with no body carries the declared description (message '{notFound.Message}')");
+Check(notFound.StatusCode == 404 && notFound.Message == "HTTP 404: Not Found - Upload session not found", $"a 404 with no body carries the reason phrase and the declared description (message '{notFound.Message}')");
 Check(notFound.Headers.TryGetValue("x-request-id", out var requestId) && string.Join(",", requestId) == "r1", "ApiException exposes the response headers by case-insensitive name");
+
+// FileResponse carries the status and the headers, content headers included, as NSwag's does.
+using (var file = await new FilesClient(new FakeHandler(200, "abc").Client()).ReplaceFileAsync(global::System.Guid.Empty, new global::System.IO.MemoryStream()))
+{
+    Check(file.StatusCode == 200, $"FileResponse exposes the status code (got {file.StatusCode})");
+    Check(file.Headers.ContainsKey("x-request-id") && file.Headers.ContainsKey("Content-Type"), "FileResponse exposes response and content headers by case-insensitive name");
+}
 
 // Empty non-nullable body (C6): an ApiException with the status, not a JsonException.
 var empty = await CatchApiException(() => new BuildingsClient(new FakeHandler(200, "").Client()).GetBuildingAsync("b1"));

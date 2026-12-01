@@ -343,7 +343,7 @@ export const schemaToCsharpType = (
     case 'string':
       if (schemaObj.format === 'date-time') return `global::System.${ctx.config.dateTimeType}`;
       if (schemaObj.format === 'date') return 'global::System.DateOnly';
-      if (schemaObj.format === 'uuid') return 'global::System.Guid';
+      if (isGuidSchema(schemaObj)) return 'global::System.Guid';
       if (isTimeSpanSchema(schemaObj)) return 'global::System.TimeSpan';
       return 'string';
 
@@ -411,6 +411,9 @@ const numberTypeOf = (schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationConte
   if (schema.format === 'float' || schema.format === 'double' || schema.format === 'decimal') return schema.format;
   return ctx.config.numberType;
 };
+
+/** Whether a string schema is a `Guid`: `format: uuid`, or `guid` as NSwag and Swashbuckle write it. */
+const isGuidSchema = (schema: OpenAPIV3.SchemaObject): boolean => schema.format === 'uuid' || schema.format === 'guid';
 
 /** The `pattern` ASP.NET emits for a `TimeSpan`, matched exactly: a similar pattern is not recognised. */
 const ASPNET_TIMESPAN_PATTERN = String.raw`^-?(\d+\.)?\d{2}:\d{2}:\d{2}(\.\d{1,7})?$`;
@@ -538,7 +541,7 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   if (type === 'string') {
     if (schema.format === 'date-time') return 'date-time';
     if (schema.format === 'date') return 'date';
-    if (schema.format === 'uuid') return 'uuid';
+    if (isGuidSchema(schema)) return 'uuid';
     if (isTimeSpanSchema(schema)) return 'timespan';
     return 'string';
   }

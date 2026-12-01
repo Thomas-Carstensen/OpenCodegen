@@ -13,6 +13,7 @@ import {
   type Schema31,
 } from '../parser/resolver.js';
 import {pickContentType} from './content-types.js';
+import {declaredEnumNames} from './schema-extensions.js';
 import {tryParseInstantiation, type GenericsClassification} from './generics.js';
 import {findSuccessResponse, operationKey, type HttpMethod, type RawOperation} from './operations.js';
 
@@ -48,7 +49,7 @@ export type InlineSite = {
 } & (
   | {
       kind: 'enum';
-      /** What decides that two enums are the same one: the ordered values and the `x-enum-varnames`. */
+      /** What decides that two enums are the same one: the ordered values and the member names (`x-enum-varnames`, `x-enumNames`). */
       signature: string;
       numeric: boolean;
     }
@@ -283,11 +284,10 @@ export const isComposition = (schema: OpenAPIV3.SchemaObject): boolean => {
   return members !== undefined && !(members.length === 1 && isRef(members[0]));
 };
 
-/** Whether an enum is numeric, and its ordered values and `x-enum-varnames` with that, as one comparable string. */
+/** Whether an enum is numeric, and its ordered values and member names with that, as one comparable string. */
 const enumIdentity = (schema: OpenAPIV3.SchemaObject): {signature: string; numeric: boolean} => {
   const numeric = isNumericSchema(schema);
-  const s: Schema31 = schema;
-  return {signature: JSON.stringify([numeric, schema.enum, s['x-enum-varnames'] ?? null]), numeric};
+  return {signature: JSON.stringify([numeric, schema.enum, declaredEnumNames(schema) ?? null]), numeric};
 };
 
 /**

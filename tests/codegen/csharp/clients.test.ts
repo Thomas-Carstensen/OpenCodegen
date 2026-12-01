@@ -980,6 +980,13 @@ describe('wire serialization is culture-invariant', () => {
     expect(nullable).toContain('value?.ToString("D")');
   });
 
+  test('format: guid, as NSwag writes it, is a Guid on the wire too', () => {
+    const client = clientFor({type: 'string', format: 'guid'});
+
+    expect(client).toContain('global::System.Guid value');
+    expect(client).toContain('value.ToString("D")');
+  });
+
   test('booleans lower-case to JSON true/false rather than .NET True/False', () => {
     expect(clientFor({type: 'boolean'})).toContain('(value ? "true" : "false")');
   });

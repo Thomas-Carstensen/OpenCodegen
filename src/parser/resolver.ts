@@ -74,6 +74,8 @@ export interface Schema31 {
   /** `false` closes a 3.1 tuple. */
   items?: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject | false;
   'x-enum-varnames'?: unknown;
+  /** NSwag's enum member names, read when `x-enum-varnames` is absent. */
+  'x-enumNames'?: unknown;
   example?: unknown;
   examples?: unknown;
 }

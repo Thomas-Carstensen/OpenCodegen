@@ -198,7 +198,7 @@ describe('generateBase with AbortSignal', () => {
   test('fetch call includes signal', () => {
     const result = generateBase(defaultConfig);
 
-    expect(result).toContain('signal: options?.signal,');
+    expect(result).toContain('signal: options?.signal ?? this.config.requestInit?.signal,');
   });
 });
 

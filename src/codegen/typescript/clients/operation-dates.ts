@@ -32,7 +32,7 @@ export const resolveOperationDates = (
   body: ResolvedContentType | null,
 ): OperationDates => {
   const success = resolveSuccessBody(raw.responses, doc, operationName);
-  const response = success.kind === 'json' ? analysis.layoutOf(success.schema, `${operationName} response`) : undefined;
+  const response = success.kind === 'json' && success.schema ? analysis.layoutOf(success.schema, `${operationName} response`) : undefined;
 
   return {
     response,

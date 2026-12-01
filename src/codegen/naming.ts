@@ -554,12 +554,38 @@ const scopeName = (
   return name;
 };
 
+/** The enum sites of each signature, in location order: the sites one deduplicated enum is shared by. */
+const groupEnumsBySignature = (sorted: InlineSite[]): Map<string, InlineSite[]> => {
+  const groups = new Map<string, InlineSite[]>();
+  for (const site of sorted) {
+    if (site.kind !== 'enum') continue;
+    const group = groups.get(site.signature);
+    if (group) group.push(site);
+    else groups.set(site.signature, [site]);
+  }
+  return groups;
+};
+
 /**
- * Names every inline site, in location order, so reordering the spec renames nothing. An enum with the ordered values
- * and `x-enum-varnames` of one named before it shares that name. Any other site takes `{scope}{Property}`, or, when a
- * schema, a generated type, an enum companion or an earlier site holds that, the first free `{scope}{Property}{n}`
- * from 2: nobody can rename an inline schema in a third-party spec, so a clash is settled rather than reported.
- * `taken` gains each name, and the companion of an inline enum that gets one.
+ * The property a shared enum is found under at every location, which it may be named after alone, or `undefined`.
+ * Only for an enum shared by several sites, and never for an operation's `Body` or `Response`, which name a role.
+ */
+const sharedPropertyOf = (group: InlineSite[]): string | undefined => {
+  if (group.length < 2) return undefined;
+  const property = group[0]!.property;
+  const named = group.every((site) => site.property === property && !(site.scope.kind === 'operation' && site.scope.role.kind === 'operation'));
+  return named ? property : undefined;
+};
+
+/**
+ * Names every inline site, in location order, so reordering the spec renames nothing. Any site takes
+ * `{scope}{Property}`, or, when a schema, a generated type, an enum companion or an earlier site holds that, the first
+ * free `{scope}{Property}{n}` from 2: nobody can rename an inline schema in a third-party spec, so a clash is settled
+ * rather than reported. Enums with the same ordered values and member names share one name, their first location's,
+ * except that one found under the same property at every location is named after the property alone (`MeasureType`)
+ * when that is free, since naming it after one operation misleads at the others. Those are named after every other
+ * site, so the property's name yields to a site that wants it as its own. `taken` gains each name, and the companion
+ * of an inline enum that gets one.
  */
 const settleInlineNames = (
   sites: Map<string, InlineSite>,
@@ -569,29 +595,45 @@ const settleInlineNames = (
   companions: CompanionClaims,
 ): SettledInlineNames => {
   const inline = new Map<string, string>();
-  const bySignature = new Map<string, string>();
   const suffixed: SuffixedInlineName[] = [];
 
-  // A parent sorts before its children, so an enclosing object is always named before what it holds.
-  for (const site of [...sites.values()].sort(compareSites)) {
-    const key = siteKey(site.scope, site.property);
-    const shared = site.kind === 'enum' ? bySignature.get(site.signature) : undefined;
-    if (shared !== undefined) {
-      inline.set(key, shared);
-      continue;
-    }
+  /** The name a site wants from its scope: `{scope}{Property}`. */
+  const scopedName = (site: InlineSite): string =>
+    toIdentifier(
+      `${scopeName(site.scope, schemas, operationTypes, inline)} ${site.property}`,
+      `the inline schema at '${describeSite(site.scope, site.property)}', named`,
+    );
 
+  /** Claims `wanted`, or the first free name after it, for `site`, with an enum's companion. */
+  const claim = (site: InlineSite, wanted: string): string => {
     const location = describeSite(site.scope, site.property);
-    const scope = scopeName(site.scope, schemas, operationTypes, inline);
-    const wanted = toIdentifier(`${scope} ${site.property}`, `the inline schema at '${location}', named`);
     const name = firstFreeName(wanted, taken);
     if (name !== wanted) suffixed.push({location, wanted, name, heldBy: taken.get(wanted)!});
-
     taken.set(name, `the inline ${site.kind} at '${location}'`);
-    inline.set(key, name);
-    if (site.kind !== 'enum') continue;
-    bySignature.set(site.signature, name);
-    if (companions.isStringEnumCompanion && !site.numeric) companions.claim(name, name, taken);
+    if (site.kind === 'enum' && companions.isStringEnumCompanion && !site.numeric) companions.claim(name, name, taken);
+    return name;
+  };
+
+  const nameAll = (group: InlineSite[], name: string): void => {
+    for (const site of group) inline.set(siteKey(site.scope, site.property), name);
+  };
+
+  // A parent sorts before its children, so an enclosing object is always named before what it holds.
+  const sorted = [...sites.values()].sort(compareSites);
+  const enumGroups = groupEnumsBySignature(sorted);
+  const namedByProperty: {group: InlineSite[]; property: string}[] = [];
+  for (const site of sorted) {
+    const group = site.kind === 'enum' ? enumGroups.get(site.signature)! : [site];
+    if (group[0] !== site) continue;
+    const property = sharedPropertyOf(group);
+    if (property !== undefined) namedByProperty.push({group, property});
+    else nameAll(group, claim(site, scopedName(site)));
+  }
+
+  for (const {group, property} of namedByProperty) {
+    const first = group[0]!;
+    const own = toIdentifier(property, `the inline enum at '${describeSite(first.scope, first.property)}', named`);
+    nameAll(group, claim(first, taken.has(own) ? scopedName(first) : own));
   }
   return {inline, suffixed};
 };

@@ -1,4 +1,6 @@
 import type {OpenAPIV3} from 'openapi-types';
+import type {ResolvedCodegenConfig} from '../../../config/schema.js';
+import {unwrapNullable} from '../../../parser/resolver.js';
 import {toCamelCase, isValidIdentifier, type GenerationContext} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
@@ -14,7 +16,7 @@ import {
 import {acceptedContentTypes, declaredRequestContentType, resolveContentType} from '../../content-types.js';
 import {resolveParameterType} from './params.js';
 import {getMultipartBodyType} from './multipart.js';
-import {getRequestBodyType, getResponseType, resolveSuccessBody} from './type-resolution.js';
+import {getRequestBodyType, getResponseType, resolveSuccessBody, type SuccessBody} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
@@ -52,6 +54,8 @@ export interface ParsedOperation {
   bodyContentType?: string;
   /** How `request()` reads a success body declared as text or binary, whatever content type the server sends. */
   responseKind?: 'text' | 'blob';
+  /** What `request()` makes of an empty JSON success body (see `emptyJsonBody`); absent means `undefined`. */
+  emptyBody?: 'null' | 'error';
   /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
   dates?: OperationDates;
 }
@@ -87,6 +91,23 @@ export const nameOperationsForTag = (ops: ParsedOperation[], tag: string, names:
     TS_BASE_CLIENT_MEMBERS,
   );
   return ops.map((op, i) => ({...op, operationId: methodNames[i]!}));
+};
+
+/**
+ * What `request()` makes of an empty JSON success body, as the C# client does: an `ApiError` when the response schema
+ * is not nullable (`unwrapNullable`, the C# reading too), since its type admits no `undefined`, else the empty value
+ * `nullableType` types it with (`null`, or `undefined`, which needs nothing passed). A JSON response without a schema
+ * is nullable, as in C#. Absent for a response that is not JSON. Called after the response type is resolved, which
+ * reports a broken `$ref` first.
+ */
+const emptyJsonBody = (
+  success: SuccessBody,
+  doc: OpenAPIV3.Document,
+  nullableType: ResolvedCodegenConfig['nullableType'],
+): 'null' | 'error' | undefined => {
+  if (success.kind !== 'json') return undefined;
+  if (success.schema !== undefined && !unwrapNullable(success.schema, doc).nullable) return 'error';
+  return nullableType === 'null' ? 'null' : undefined;
 };
 
 /**
@@ -148,6 +169,7 @@ export const parseOperations = (
       multipartFieldTypes: multipartBodyType?.fieldTypes,
       bodyContentType: declaredRequestContentType(body),
       responseKind: success.kind === 'text' || success.kind === 'blob' ? success.kind : undefined,
+      emptyBody: emptyJsonBody(success, doc, ctx.config.nullableType),
       dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc, body),
     };
   });

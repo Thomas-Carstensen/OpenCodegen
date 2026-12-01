@@ -76,9 +76,9 @@ describe('inline operation schemas are named in types.ts', () => {
       },
     });
 
-    expect(types.match(/export const \w+MeasureType = /g)).toEqual(['export const DeleteReportsMeasureType = ']);
-    expect(client).toContain('params: { measureType: DeleteReportsMeasureType }');
-    expect(client).toContain('params?: { measureType?: DeleteReportsMeasureType }');
+    expect(types.match(/export const \w*MeasureType = /g)).toEqual(['export const MeasureType = ']);
+    expect(client).toContain('params: { measureType: MeasureType }');
+    expect(client).toContain('params?: { measureType?: MeasureType }');
     expect(client).toContain('Promise<Record<string, unknown>>');
   });
 

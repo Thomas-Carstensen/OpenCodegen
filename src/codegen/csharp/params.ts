@@ -203,7 +203,8 @@ export const buildHeaderAppendLines = (
 
 /**
  * Build the statement(s) adding one `Content-*` header parameter to the request body's headers, the only place .NET
- * accepts it. `BaseClient.AddContentHeader` throws, naming the header, when there is no body or the value is rejected.
+ * accepts it. `BaseClient.AddContentHeader` skips it when an optional body was left null and throws, naming the
+ * header, when the value is rejected.
  */
 export const buildContentHeaderLines = (
   param: RawParameter,

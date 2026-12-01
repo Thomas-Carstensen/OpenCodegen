@@ -119,7 +119,7 @@ export const getErrorResponseType = (
 };
 
 /** What an operation's method returns on success: a JSON schema, text, a binary body, or nothing. */
-export type SuccessBody = {kind: 'json'; schema: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
+export type SuccessBody = {kind: 'json'; schema?: Schema} | {kind: 'text'} | {kind: 'blob'} | {kind: 'void'};
 
 /**
  * What the success response an operation's method returns (the shared `findSuccessResponse`) holds. The content type
@@ -137,7 +137,7 @@ export const resolveSuccessBody = (
   assertSomethingSupported(content, operationName, 'response');
   const picked = pickContentType(content);
   if (!picked) return {kind: 'void'};
-  if (picked.family === 'json') return {kind: 'json', schema: picked.mediaType.schema ?? {}};
+  if (picked.family === 'json') return {kind: 'json', schema: picked.mediaType.schema};
   return picked.family === 'text' ? {kind: 'text'} : {kind: 'blob'};
 };
 
@@ -145,7 +145,7 @@ export const resolveSuccessBody = (
 export const getResponseType = (success: SuccessBody, ctx: GenerationContext, scope: InlineScope): string => {
   switch (success.kind) {
     case 'json':
-      return getTypeFromSchema(success.schema, ctx, {scope, property: 'Response'});
+      return getTypeFromSchema(success.schema ?? {}, ctx, {scope, property: 'Response'});
     case 'text':
       return 'string';
     case 'blob':

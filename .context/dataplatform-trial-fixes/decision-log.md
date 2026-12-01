@@ -76,3 +76,31 @@
 - **Decided:** `normalizeLiteralRefs` rewrites each `$ref` that resolves only when read as written to its standard encoding before generation (Thomas approved the fix).
 - **Rejected:** decoding leniently at every reader.
 - **Consequence:** readers decode strictly, and specs that worked in 0.4.0 still work.
+
+## 2026-12-01: NSwag's spec extensions are read as fallbacks
+
+- **Context:** the consumer review fed an NSwag-produced spec, whose 65 enums came out as `_0`, `_1` because only `x-enum-varnames` was read.
+- **Decided:** read `x-enumNames` behind `x-enum-varnames`, and `x-dictionaryKey` in NSwag's object form behind `x-dictionary-key`. A dereferenced key enum stops generation (Thomas).
+- **Rejected:** a README note that NSwag-produced specs lose enum names, and the earlier no-fallback-alias decision.
+- **Consequence:** NSwag-produced specs get named enums and typed dictionary keys, and our own extensions still win.
+
+## 2026-12-01: TypeScript throws on an empty body for a non-nullable response
+
+- **Context:** `request()` returned `undefined` for a 204 or empty body while the method was typed `Promise<T>`, and C# already throws for the same case.
+- **Decided:** throw `ApiError` with C#'s wording. A nullable response returns `null` or `undefined` per `nullableType` (Thomas).
+- **Rejected:** keeping `undefined` and documenting the difference.
+- **Consequence:** a wrong server answer fails at the call. DataPlatformAU's `GetFilterById` throws until it answers 404.
+
+## 2026-12-01: the TypeScript client takes a custom fetch and request defaults
+
+- **Context:** cookie-authenticated apps need `credentials: 'include'`, and tests need an injected fetch.
+- **Decided:** optional `ApiConfig.fetch` and `ApiConfig.requestInit`, merged under the generated method, body, headers and signal (Thomas).
+- **Rejected:** `fetch` alone, and leaving it in the backlog.
+- **Consequence:** cookie auth is one config line.
+
+## 2026-12-01: a shared inline enum is named after its common property
+
+- **Context:** a deduplicated enum took the first location's name, so EnergyKey's measure type read `EnergyReportMeasureType` everywhere.
+- **Decided:** when every location uses one property name, the enum takes that name if free. Otherwise the first-location name stays (Thomas).
+- **Rejected:** always the first-location name.
+- **Consequence:** NSwag-like names in the common case. Locations with different property names (`consumptionType`, `metricType`) keep the first-location name.
