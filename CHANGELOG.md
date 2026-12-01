@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.0] - unreleased
+## [0.5.0] - 2026-12-01
 
 0.4.0 was tried as an NSwag replacement against four real APIs, three of them third-party, in both languages. This release answers everything that trial found. Upgrading regenerates into several breaking renames, listed under Changed.
 

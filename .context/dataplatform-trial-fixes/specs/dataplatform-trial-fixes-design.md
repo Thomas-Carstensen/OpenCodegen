@@ -1,5 +1,7 @@
 ---
-status: active
+status: superseded
+superseded: 2026-12-01
+branch: feature/0.5.0
 ---
 # DataPlatform Trial Fixes Design
 

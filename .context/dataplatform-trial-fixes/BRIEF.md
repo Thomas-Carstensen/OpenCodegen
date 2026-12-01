@@ -14,7 +14,7 @@ The trial found a code-injection hole in both generators, a schema bug that empt
 
 ## Where it stands
 
-Built and reviewed on branch `feature/0.5.0`, 11 commits, the last holding the fixes from PR review runs 10 and 11 and a `/code-review` of `be35e7e`, local only, not pushed and with no PR yet. Plan `plans/dataplatform-trial-fixes-plan.md` is done. Every gate is green with those fixes (997 unit tests, 79 smoke tests, the C# smoke build on net8.0 and net10.0 in both object styles), and `bun run acceptance` passed on the six specs listed in `.local/acceptance-specs.json` (the five trial specs plus DataPlatformAU's NSwag Swagger 2.0 file). Every finding of runs 10 and 11 is fixed (`.prreview/runs/10.json`, `11.json`), the 200 plus 204 one by Thomas's ruling. The second cold consumer review (`.local/consumer-review-0.5.0-r2/report.md`, on the OpenAPI 3.1 spec) said it would adopt the output. Remaining before publishing: push, a PR to `main`, and the npm release with the CHANGELOG date set.
+Released as 0.5.0 on 2026-12-01: `feature/0.5.0` merged into `main` (PR #2), tagged `v0.5.0` and published to npm. Spec and plan are superseded. Every gate is green with those fixes (997 unit tests, 79 smoke tests, the C# smoke build on net8.0 and net10.0 in both object styles), and `bun run acceptance` passed on the six specs listed in `.local/acceptance-specs.json` (the five trial specs plus DataPlatformAU's NSwag Swagger 2.0 file). Every finding of runs 10 and 11 is fixed (`.prreview/runs/10.json`, `11.json`), the 200 plus 204 one by Thomas's ruling. The second cold consumer review (`.local/consumer-review-0.5.0-r2/report.md`, on the OpenAPI 3.1 spec) said it would adopt the output. Follow-up work is parked in `backlog.md`.
 
 ## Live decisions & open questions
 

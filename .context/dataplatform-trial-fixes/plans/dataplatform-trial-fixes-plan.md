@@ -1,5 +1,6 @@
 ---
-status: done
+status: superseded
+superseded: 2026-12-01
 done: 2026-12-01
 branch: feature/0.5.0
 ---
