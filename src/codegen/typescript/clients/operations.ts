@@ -1,19 +1,21 @@
 import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../../config/schema.js';
-import {toCamelCase, isValidIdentifier} from '../types.js';
+import type {ResolvedCodegenConfig} from '../../../config/schema.js';
+import {toCamelCase, isValidIdentifier, type GenerationContext} from '../types.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
+import {methodNamesForTag, operationBaseName, operationScope, toCamelIdentifier, type NameTable} from '../../naming.js';
 import {
-  lastPathSegment,
-  methodNamesForTag,
-  templateFallbackName,
+  findSuccessResponse,
+  operationKey,
+  operationNameSource,
   type HttpMethod,
   type RawOperation,
   type RawParameter,
 } from '../../operations.js';
-import {declaredRequestContentType, resolveContentType} from '../../content-types.js';
+import {acceptedContentTypes, declaredRequestContentType, resolveContentType} from '../../content-types.js';
+import {resolveParameterType} from './params.js';
 import {getMultipartBodyType} from './multipart.js';
-import {findSuccessResponse, getRequestBodyType, getResponseType} from './type-resolution.js';
+import {getRequestBodyType, getResponseType, jsonBodyIsNullable, resolveSuccessBody, type SuccessBody} from './type-resolution.js';
 import type {DateAnalysis} from '../dates.js';
 import {resolveOperationDates, type OperationDates} from './operation-dates.js';
 
@@ -27,12 +29,18 @@ export interface ParsedOperation {
   source: RawOperation;
   tags: string[];
   parameters: RawParameter[];
+  /** Each parameter's type, resolved once, since resolving names the parameter's inline types. */
+  paramTypes: Map<RawParameter, string>;
   requestBody?: OpenAPIV3.RequestBodyObject;
   responseType: string;
+  /** The `Accept` value from the declared success response (see `acceptedContentTypes`); absent without content. */
+  accept?: string;
   /** Operation summary (short description) */
   summary?: string;
   /** Operation description (detailed) */
   description?: string;
+  /** The success response's description, which documents the return value; absent when it has none. */
+  returnsDescription?: string;
   /** Whether the operation is deprecated */
   deprecated?: boolean;
   /** Whether the request body is multipart/form-data */
@@ -45,64 +53,60 @@ export interface ParsedOperation {
   bodyContentType?: string;
   /** How `request()` reads a success body declared as text or binary, whatever content type the server sends. */
   responseKind?: 'text' | 'blob';
+  /** What `request()` makes of an empty JSON success body (see `emptyJsonBody`); absent means `undefined`. */
+  emptyBody?: 'null' | 'error';
   /** Where the operation's payloads and parameters hold dates; absent for dateType 'string'. */
   dates?: OperationDates;
 }
 
-/** Converts a string (hyphens, dots, etc.) to a valid JS identifier, e.g. "X-Tenant-Id" → "xTenantId". */
-export const toSafeVarName = (name: string): string => {
-  const parts = name.split(/[^a-zA-Z0-9]+/);
-  return parts
-    .map((part, i) => {
-      if (!part) return '';
-      return i === 0 ? part.charAt(0).toLowerCase() + part.slice(1) : part.charAt(0).toUpperCase() + part.slice(1);
-    })
-    .join('');
-};
+/**
+ * A path segment as a method name, kept close to the path: camelCased when it holds `-` or `_`, else with its first
+ * letter lower-cased. C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so the
+ * last segment is the action name.
+ */
+const pathSegmentToMethodName = (segment: string): string =>
+  /[-_]/.test(segment) ? toCamelCase(segment) : segment.charAt(0).toLowerCase() + segment.slice(1);
 
 /**
- * Derives a method name from a path when operationId is missing — the last non-template segment, camelCased.
- * C# specs without operationIds typically follow `[Route("api/[controller]/[action]")]`, so that segment is the action name.
- * Null when no usable segment exists (e.g. "/" or template-only paths).
+ * The camelCased method name for an operation, given its base name (see `operationBaseName`: the `operationName`
+ * hook's, else the operationId, stripped of its client's `{Tag}_` prefix; `undefined` when there is neither). A base
+ * name always goes through the shared identifier rule, so `GetFaculties` and `get-faculties` both give `getFaculties`.
+ * Without one the name falls back to the last path segment (else the method and path), which is passed through when
+ * it is already a valid identifier and made one otherwise.
  */
-const lastPathSegmentToMethodName = (path: string): string | null => {
-  const last = lastPathSegment(path);
-  if (last === null) return null;
-  if (/[-_]/.test(last)) {
-    return toCamelCase(last);
-  }
-  return last.charAt(0).toLowerCase() + last.slice(1);
-};
-
-/**
- * The camelCased method name for an operation, given the operationId to use (already stripped of its client's `{Tag}_`
- * prefix; `undefined` when the spec declares none). A declared id is always camelCased, so `GetFaculties` and
- * `get-faculties` both give `getFaculties`. Without one the name falls back to the last path segment, which is
- * passed through when it is already a valid identifier and sanitized otherwise.
- */
-export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, operationId: string | undefined): string => {
-  const rawName = operationId ?? lastPathSegmentToMethodName(raw.path) ?? templateFallbackName(raw.method, raw.path);
-  const safe = operationId === undefined && isValidIdentifier(rawName) ? rawName : toSafeVarName(rawName);
-  // `toSafeVarName` keeps a leading digit (`2024Summary`), which no JS method name may start with.
-  const name = /^[0-9]/.test(safe) ? `_${safe}` : safe;
-  if (!name) {
-    throw new Error(
-      `Operation '${raw.method.toUpperCase()} ${raw.path}' has an operationId (${JSON.stringify(rawName)}) with no ` +
-        `alphanumeric characters to build a method name from. Rename it in the OpenAPI spec.`,
-    );
-  }
-  return name;
+export const resolveMethodName = (raw: Pick<RawOperation, 'method' | 'path'>, baseName: string | undefined): string => {
+  const rawName = operationNameSource(raw, baseName, pathSegmentToMethodName);
+  if (baseName === undefined && isValidIdentifier(rawName)) return rawName;
+  return toCamelIdentifier(rawName, `the operation '${operationKey(raw)}', named`);
 };
 
 /** One client's operations as that client names them: each method name drops the `{Tag}_` prefix (see `methodNamesForTag`). */
-export const nameOperationsForTag = (ops: ParsedOperation[], tag: string): ParsedOperation[] => {
-  const names = methodNamesForTag(
+export const nameOperationsForTag = (ops: ParsedOperation[], tag: string, names: NameTable): ParsedOperation[] => {
+  const methodNames = methodNamesForTag(
     ops.map((op) => op.source),
     tag,
-    (source, operationId) => resolveMethodName(source, operationId),
+    names,
+    resolveMethodName,
     TS_BASE_CLIENT_MEMBERS,
   );
-  return ops.map((op, i) => ({...op, operationId: names[i]!}));
+  return ops.map((op, i) => ({...op, operationId: methodNames[i]!}));
+};
+
+/**
+ * What `request()` makes of an empty JSON success body, as the C# client does: an `ApiError` when the result is not
+ * nullable (`jsonBodyIsNullable`: a nullable schema, no schema, or a success code declared without content), since
+ * its type admits no empty value, else the empty value `nullableType` types it with (`null`, or `undefined`, which
+ * needs nothing passed). Absent for a response that is not JSON. Called after the response type is resolved, which
+ * reports a broken `$ref` first.
+ */
+const emptyJsonBody = (
+  success: SuccessBody,
+  doc: OpenAPIV3.Document,
+  nullableType: ResolvedCodegenConfig['nullableType'],
+): 'null' | 'error' | undefined => {
+  if (success.kind !== 'json') return undefined;
+  if (!jsonBodyIsNullable(success, doc)) return 'error';
+  return nullableType === 'null' ? 'null' : undefined;
 };
 
 /**
@@ -110,30 +114,39 @@ export const nameOperationsForTag = (ops: ParsedOperation[], tag: string): Parse
  * on top of the shared walk in `analysis.operations`, plus each operation's date positions when a date analysis is given.
  */
 export const parseOperations = (
-  doc: OpenAPIV3.Document,
-  config: CodegenConfig,
+  ctx: GenerationContext,
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
 ): ParsedOperation[] => {
-  const {generics} = analysis;
-
+  const {doc} = ctx;
   return analysis.operations.map((raw) => {
     // Named without a tag here, which is what diagnostics use; each client renames it for its own tag.
     // `pets.list` / `get-pet` are legal operationIds but not legal JS method names, so a declared id is always
     // camelCased rather than emitted verbatim (which would fail later as a Prettier "invalid syntax" error).
-    const operationId = resolveMethodName(raw, raw.operationId);
+    const operationId = resolveMethodName(raw, operationBaseName(analysis.names, raw));
+    const scope = operationScope(analysis.names, raw);
+
+    const paramTypes = new Map(
+      raw.parameters.map((param) => [
+        param,
+        resolveParameterType(param, ctx, operationId, operationScope(analysis.names, raw, {kind: 'parameters', in: param.in})),
+      ]),
+    );
 
     // The body's content type is classified once, by the same rule the C# generator uses; a type nobody supports throws here.
     const body = resolveContentType(raw.requestBody?.content, operationId, 'request');
     const multipartBodyType =
-      body?.family === 'multipart' ? getMultipartBodyType(body.mediaType, operationId, config, generics, doc) : null;
+      body?.family === 'multipart'
+        ? getMultipartBodyType(body.mediaType, operationId, ctx, operationScope(analysis.names, raw, {kind: 'multipart'}))
+        : null;
     const isMultipart = multipartBodyType !== null;
 
     // Resolved once here — reused by both generateMethod and generateClientClass.
-    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, config, generics);
+    const resolvedBodyType = multipartBodyType ? multipartBodyType.type : getRequestBodyType(body, ctx, scope);
 
-    const success = findSuccessResponse(raw.responses, doc, operationId);
-    const responseType = getResponseType(success, config, generics);
+    const success = resolveSuccessBody(raw.responses, doc, operationId);
+    const responseType = getResponseType(success, ctx, scope);
+    const successResponse = findSuccessResponse(doc, raw.responses);
 
     return {
       method: raw.method,
@@ -142,16 +155,20 @@ export const parseOperations = (
       source: raw,
       tags: raw.tags,
       parameters: raw.parameters,
+      paramTypes,
       requestBody: raw.requestBody,
       responseType,
+      accept: acceptedContentTypes(successResponse?.content),
       summary: raw.summary,
       description: raw.description,
+      returnsDescription: successResponse?.description,
       deprecated: raw.deprecated,
       isMultipart,
       resolvedBodyType: resolvedBodyType ?? undefined,
       multipartFieldTypes: multipartBodyType?.fieldTypes,
       bodyContentType: declaredRequestContentType(body),
       responseKind: success.kind === 'text' || success.kind === 'blob' ? success.kind : undefined,
+      emptyBody: emptyJsonBody(success, doc, ctx.config.nullableType),
       dates: dateAnalysis && resolveOperationDates(raw, operationId, dateAnalysis, doc, body),
     };
   });

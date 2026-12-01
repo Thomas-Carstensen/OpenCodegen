@@ -191,7 +191,7 @@
       "post": {
         "operationId": "addWidgetLabel",
         "tags": ["Widgets"],
-        "description": "Exercises an inline (unnamed) request body object, synthesized as AddWidgetLabelAsyncBody and emitted alongside WidgetsClient.cs.",
+        "description": "Exercises an inline (unnamed) request body object, synthesized as AddWidgetLabelBody and emitted alongside WidgetsClient.cs.",
         "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
         "requestBody": {
           "required": true,
@@ -217,7 +217,7 @@
       "get": {
         "operationId": "filterWidgets",
         "tags": ["Widgets"],
-        "description": "Exercises a required query parameter and a required header parameter that are each an inline (non-$ref) enum, synthesized as FilterWidgetsAsyncStatus and FilterWidgetsAsyncXPriority. Regression coverage for a bug where a required inline-enum parameter's schema was resolved twice, emitting the enum and its JsonConverter twice into the same file.",
+        "description": "Exercises a required query parameter and a required header parameter that are each an inline (non-$ref) enum, synthesized as FilterWidgetsStatus and FilterWidgetsXPriority. Regression coverage for a bug where a required inline-enum parameter's schema was resolved twice, emitting the enum and its JsonConverter twice into the same file.",
         "parameters": [
           {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
           {"name": "status", "in": "query", "required": true, "schema": {"type": "string", "enum": ["active", "inactive"]}},
@@ -235,7 +235,7 @@
       "get": {
         "operationId": "getWidgetSummary",
         "tags": ["Widgets"],
-        "description": "Exercises an inline (unnamed) response body object, synthesized as GetWidgetSummaryAsyncResponse and emitted alongside WidgetsClient.cs.",
+        "description": "Exercises an inline (unnamed) response body object, synthesized as GetWidgetSummaryResponse and emitted alongside WidgetsClient.cs.",
         "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
         "responses": {
           "200": {

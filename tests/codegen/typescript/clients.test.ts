@@ -183,7 +183,7 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('async createPet(body: Pet, requestOptions?:');
+    expect(content).toContain('async createPet(body?: Pet, requestOptions?:');
     expect(content).toContain('body, headers: requestOptions?.headers');
     expect(content).toContain('signal: requestOptions?.signal');
   });
@@ -340,7 +340,7 @@ describe('generateClients', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('requestOptions?: { headers?: Record<string, string>; signal?: AbortSignal }');
+    expect(content).toContain('requestOptions?: RequestOptions');
     expect(content).toContain('headers: requestOptions?.headers');
     expect(content).toContain('signal: requestOptions?.signal');
   });
@@ -393,7 +393,7 @@ describe('generateClients', () => {
     expect(content).toContain('@param petId - The unique pet identifier');
   });
 
-  test('emits @param only for a parameter or body that has a description', () => {
+  test('every argument has an @param, from its description or else what it is (T6)', () => {
     const doc = createDoc({
       '/pets/{petId}': {
         put: {
@@ -416,11 +416,50 @@ describe('generateClients', () => {
 
     const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
-    expect(content).not.toMatch(/@param (body|petId)\s*$/m);
+    expect(content).toContain("@param petId - The path parameter 'petId'.");
+    expect(content).toContain('@param body - The request body.');
     expect(content).toContain('@param body - The pet to store');
+    expect(content).toContain('@param requestOptions - Optional request configuration');
   });
 
-  test('generates JSDoc with @returns', () => {
+  test('summary then description, multi-line text keeps its asterisks, and query members are nested (T6)', () => {
+    const doc = createDoc({
+      '/pets': {
+        get: {
+          tags: ['pets'],
+          operationId: 'listPets',
+          summary: 'List pets',
+          description: 'Every pet.\nPaged.',
+          parameters: [
+            {name: 'limit', in: 'query', description: 'At most\nthis many', schema: {type: 'integer'}},
+            {name: 'page-size', in: 'query', description: 'Page size', schema: {type: 'integer'}},
+            {name: 'quiet', in: 'query', schema: {type: 'boolean'}},
+          ],
+          responses: {'204': {description: 'OK'}},
+        },
+      },
+    });
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain(
+      [
+        '  /**',
+        '   * List pets',
+        '   *',
+        '   * Every pet.',
+        '   * Paged.',
+        '   * @param params - Query parameters',
+        '   * @param params.limit - At most',
+        '   * this many',
+        '   * @param params["page-size"] - Page size',
+        '   * @param requestOptions - Optional request configuration',
+        '   */',
+      ].join('\n'),
+    );
+  });
+
+  test('@returns carries the success response description, and is left out without one (T6)', () => {
     const doc = createDoc(
       {
         '/pets': {
@@ -429,20 +468,22 @@ describe('generateClients', () => {
             operationId: 'listPets',
             responses: {
               '200': {
-                description: 'OK',
+                description: 'Every pet in the store',
                 content: {'application/json': {schema: {type: 'array', items: {$ref: '#/components/schemas/Pet'}}}},
               },
             },
           },
         },
+        '/pets/{id}': {delete: {tags: ['pets'], operationId: 'deletePet', parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}], responses: {'204': {description: 'Deleted'}}}},
       },
       {Pet: {type: 'object', properties: {name: {type: 'string'}}}},
     );
 
-    const files = generateClients(doc, defaultConfig);
-    const content = files.get('pets-client.ts')!;
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
-    expect(content).toContain('@returns Pet[]');
+    expect(content).toContain('@returns Every pet in the store');
+    expect(content).not.toContain('@returns Deleted');
+    expect(content.match(/@returns/g)).toHaveLength(1);
   });
 });
 
@@ -878,32 +919,47 @@ describe('OAS 3.1 nullable via type array in clients', () => {
 });
 
 describe('OAS examples preference in method JSDoc', () => {
-  test('examples array preferred over example in path parameter JSDoc (OAS 3.1 style)', () => {
+  const docWithIdExamples = (
+    examples: Record<string, OpenAPIV3.ExampleObject | OpenAPIV3.ReferenceObject>,
+    componentExamples: Record<string, OpenAPIV3.ExampleObject> = {},
+  ): OpenAPIV3.Document => {
     const doc = createDoc({
       '/pets/{id}': {
         get: {
           tags: ['pets'],
           operationId: 'getPet',
-          parameters: [
-            {
-              in: 'path',
-              name: 'id',
-              required: true,
-              schema: {type: 'string'},
-              example: 'old-example',
-              examples: ['preferred-example'],
-            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
-          ],
+          parameters: [{in: 'path', name: 'id', required: true, schema: {type: 'string'}, example: 'old-example', examples}],
           responses: {'200': {description: 'OK'}},
         },
       },
     });
+    return {...doc, components: {...doc.components, examples: componentExamples}};
+  };
 
-    const files = generateClients(doc, defaultConfig);
-    const content = files.get('pets-client.ts')!;
+  test('the first entry of a parameter examples map is preferred over example', () => {
+    const doc = docWithIdExamples({short: {value: 'preferred-example'}, long: {value: 'second-example'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
     expect(content).toContain('@example "preferred-example"');
     expect(content).not.toContain('@example "old-example"');
+    expect(content).not.toContain('second-example');
+  });
+
+  test('an examples entry that is a $ref is resolved under components.examples', () => {
+    const doc = docWithIdExamples({shared: {$ref: '#/components/examples/PetId'}}, {PetId: {value: 'pet-from-components'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain('@example "pet-from-components"');
+  });
+
+  test('an examples map whose entries have only an externalValue falls back to example', () => {
+    const doc = docWithIdExamples({remote: {externalValue: 'https://example.test/pet.json'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain('@example "old-example"');
   });
 
   test('example used when examples absent in path parameter JSDoc', () => {
@@ -1198,6 +1254,18 @@ describe('query array style/explode serialization', () => {
     expect(content).toContain('.join("|")');
   });
 
+  test('the override uses a plain key for an identifier-shaped name and a quoted one otherwise, with no params?. inside the params test (T13)', () => {
+    const pipe = (name: string) =>
+      ({name, in: 'query', style: 'pipeDelimited', schema: {type: 'array', items: {type: 'integer'}}}) satisfies OpenAPIV3.ParameterObject;
+    const doc = createDoc({'/items': {get: {tags: ['items'], operationId: 'listItems', parameters: [pipe('ids'), pipe('page-ids')], responses: {'200': {description: 'OK'}}}}});
+
+    const content = generateClients(doc, defaultConfig).get('items-client.ts')!;
+
+    expect(content).toContain('...(params.ids !== undefined ? { ids: (params.ids as unknown[]).map(String).join("|") } : {})');
+    expect(content).toContain('...(params["page-ids"] !== undefined ? { "page-ids": (params["page-ids"] as unknown[]).map(String).join("|") } : {})');
+    expect(content).not.toContain('params?.');
+  });
+
   test('an OAS 3.1 nullable array (type: [array, null]) still honors its declared style', () => {
     // Regression: a bare `schema.type === 'array'` check missed this form and silently dropped the style.
     const doc = createDoc({
@@ -1342,7 +1410,7 @@ describe('path and header array behavior (pinning existing behavior)', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Ids':");
+    expect(content).toContain('"X-Ids":');
     expect(content).toContain(".map(String).join(',')");
   });
 });
@@ -1379,7 +1447,7 @@ describe('path parameter encoding and naming', () => {
     });
     const content = generateClients(doc, defaultConfig).get('things-client.ts')!;
 
-    expect(content).toContain('async put(bodyParam: string, body: string');
+    expect(content).toContain('async put(bodyParam: string, body?: string');
     expect(content).toContain('encodeURIComponent(String(bodyParam))');
   });
 
@@ -1629,8 +1697,23 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Tenant-Id': String(xTenantId)");
+    expect(content).toContain('"X-Tenant-Id": String(xTenantId)');
     expect(content).toContain('xTenantId: string');
+  });
+
+  test('a header name keeps letters of every script in its argument name', () => {
+    const doc = createDoc({
+      '/items': {
+        get: {
+          tags: ['items'],
+          operationId: 'listItems',
+          parameters: [{name: 'X-Hent-Ørred', in: 'header', required: true, schema: {type: 'string'}}],
+          responses: {'200': {description: 'OK'}},
+        },
+      },
+    });
+
+    expect(generateClients(doc, defaultConfig).get('items-client.ts')!).toContain('xHentØrred: string');
   });
 
   test('optional header param goes into headerParams object', () => {
@@ -1655,7 +1738,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("headerParams?: { 'X-Request-Id'?: string }");
+    expect(content).toContain('headerParams?: { "X-Request-Id"?: string }');
   });
 
   test('header array param joins with comma (simple style)', () => {
@@ -1680,7 +1763,7 @@ describe('header and cookie parameters', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('items-client.ts')!;
 
-    expect(content).toContain("'X-Ids': ");
+    expect(content).toContain('"X-Ids": ');
     expect(content).toContain(".map(String).join(',')");
   });
 
@@ -1818,7 +1901,7 @@ describe('header and cookie parameters', () => {
     const content = files.get('items-client.ts')!;
 
     // Spec headers must spread before requestOptions.headers, so user overrides win.
-    const specHeaderIdx = content.indexOf("'X-Tenant-Id':");
+    const specHeaderIdx = content.indexOf('"X-Tenant-Id":');
     const requestOptionsIdx = content.indexOf('...requestOptions?.headers');
     expect(specHeaderIdx).toBeGreaterThan(-1);
     expect(requestOptionsIdx).toBeGreaterThan(-1);
@@ -2081,7 +2164,7 @@ describe('multipart/form-data request body', () => {
     const files = generateClients(doc, defaultConfig);
     const content = files.get('pets-client.ts')!;
 
-    expect(content).toContain('body: Pet');
+    expect(content).toContain('body?: Pet');
     expect(content).not.toContain('multipart: true');
   });
 });
@@ -2312,23 +2395,23 @@ describe('date parameter formatting', () => {
   const content = generateClients(doc, {...defaultConfig, dateType: 'Date'}).get('days-client.ts')!;
 
   test('imports the formatter from the base', () => {
-    expect(content).toContain("import { BaseClient, formatDateParam } from './base.js';");
+    expect(content).toContain("import { BaseClient, formatDateParam, type RequestOptions } from './base.js';");
   });
 
   test('formats path, required header and required cookie params, array items one by one', () => {
     expect(content).toContain(`encodeURIComponent(formatDateParam(day, 'date'))`);
-    expect(content).toContain(`'X-Since': formatDateParam(xSince, 'date-time')`);
+    expect(content).toContain(`"X-Since": formatDateParam(xSince, 'date-time')`);
     expect(content).toContain(`encodeURIComponent(seen.map((v) => formatDateParam(v, 'date')).join(','))`);
   });
 
   test('overrides the date keys in the query object, before the explode or join logic', () => {
-    expect(content).toContain(`...(params?.["from"] !== undefined ? { ["from"]: formatDateParam(params["from"], 'date-time') } : {})`);
-    expect(content).toContain(`...(params?.["days"] !== undefined ? { ["days"]: params["days"].map((v) => formatDateParam(v, 'date')) } : {})`);
-    expect(content).toContain(`{ ["stamps"]: params["stamps"].map((v) => formatDateParam(v, 'date-time')).join("|") }`);
+    expect(content).toContain(`...(params.from !== undefined ? { from: formatDateParam(params.from, 'date-time') } : {})`);
+    expect(content).toContain(`...(params.days !== undefined ? { days: params.days.map((v) => formatDateParam(v, 'date')) } : {})`);
+    expect(content).toContain(`{ stamps: params.stamps.map((v) => formatDateParam(v, 'date-time')).join("|") }`);
   });
 
   test('formats optional params inside the grouped header and cookie objects', () => {
-    expect(content).toContain(`...(headerParams?.["X-Until"] !== undefined ? { 'X-Until': formatDateParam(headerParams["X-Until"], 'date') } : {})`);
+    expect(content).toContain(`...(headerParams?.["X-Until"] !== undefined ? { "X-Until": formatDateParam(headerParams["X-Until"], 'date') } : {})`);
     expect(content).toContain(`encodeURIComponent(formatDateParam(cookieParams["last"], 'date-time'))`);
   });
 
@@ -2356,6 +2439,36 @@ describe('client file names', () => {
 
   test('normalizes separators and spaces', () => {
     expect(fileNameFor('energy_budgets v2')).toEqual(['energy-budgets-v2-client.ts']);
+  });
+
+  test.each([
+    ['IoTData', 'iot-data-client.ts', 'IoTDataClient'],
+    ['HTTPRequest', 'http-request-client.ts', 'HTTPRequestClient'],
+    ['UserProfile', 'user-profile-client.ts', 'UserProfileClient'],
+    ['æbler', 'æbler-client.ts', 'ÆblerClient'],
+    ['Energy reports', 'energy-reports-client.ts', 'EnergyReportsClient'],
+    ['v1.0', 'v10-client.ts', 'V10Client'],
+    ['Foo/Bar', 'foo-bar-client.ts', 'FooBarClient'],
+    ['1st', '1st-client.ts', '_1stClient'],
+  ])('tag %p gives the file %p holding the class %p', (tag, fileName, className) => {
+    const doc = createDoc({'/x': {get: {tags: [tag], responses: {'204': {description: 'OK'}}}}});
+
+    const files = generateClients(doc, defaultConfig);
+
+    expect([...files.keys()]).toEqual([fileName]);
+    expect(files.get(fileName)).toContain(`export class ${className} extends BaseClient {`);
+  });
+
+  test('two tags with one file name stop generation naming both', () => {
+    const doc = createDoc({
+      '/a': {get: {tags: ['IoTData'], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: ['IOTData'], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateClients(doc, defaultConfig)).toThrow(
+      "The client of the tag 'IoTData' and the client of the tag 'IOTData' are both written to the file 'iot-data-client.ts', " +
+        'so one would overwrite the other. Rename one of them with the `tagName` hook in the config.',
+    );
   });
 
   test.each([
@@ -2448,7 +2561,7 @@ describe('optional header and cookie params', () => {
   const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
 
   test('an absent optional header adds no key, so no value is typed string | undefined', () => {
-    expect(content).toContain(`...(headerParams?.["X-Opt"] !== undefined ? { 'X-Opt': String(headerParams["X-Opt"]) } : {})`);
+    expect(content).toContain(`...(headerParams?.["X-Opt"] !== undefined ? { "X-Opt": String(headerParams["X-Opt"]) } : {})`);
   });
 
   test('an empty cookie list adds no Cookie key', () => {
@@ -2868,7 +2981,7 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
           tags: ['t'],
           operationId: 'getX',
           parameters: [
-            {name: 'Authorization', in: 'header', required: false, schema: {type: 'string'}},
+            {name: 'Tenant', in: 'header', required: false, schema: {type: 'string'}},
             {name: 'sessionId', in: 'cookie', required: false, schema: {type: 'string'}},
             {name: 'page-size', in: 'query', required: false, schema: {type: 'integer'}},
           ] as unknown as import('openapi-types').OpenAPIV3.ParameterObject[],
@@ -2878,13 +2991,13 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
     });
 
   test('an identifier-shaped optional header/cookie name is quoted inside computed access', () => {
-    // Unquoted, `headerParams?.[Authorization]` is a reference to an undeclared variable —
+    // Unquoted, `headerParams?.[Tenant]` is a reference to an undeclared variable —
     // syntactically valid, so Prettier passes it and the consumer's tsc fails with TS2304.
     const content = generateClients(doc(), defaultConfig).get('t-client.ts')!;
 
-    expect(content).toContain('headerParams?.["Authorization"]');
+    expect(content).toContain('headerParams?.["Tenant"]');
     expect(content).toContain('cookieParams?.["sessionId"]');
-    expect(content).not.toMatch(/headerParams\?\.\[Authorization\]/);
+    expect(content).not.toMatch(/headerParams\?\.\[Tenant\]/);
     expect(content).not.toMatch(/cookieParams\?\.\[sessionId\]/);
   });
 
@@ -2893,7 +3006,7 @@ describe('generated code must reference keys, not undeclared identifiers', () =>
     // silently send `?pageSize=` for a spec's `page-size`.
     for (const propertyNameStyle of ['original', 'camelCase'] as const) {
       const content = generateClients(doc(), {...defaultConfig, propertyNameStyle}).get('t-client.ts')!;
-      expect(content).toContain("'page-size'?: number");
+      expect(content).toContain('"page-size"?: number');
       expect(content).not.toContain('pageSize');
     }
   });
@@ -2930,6 +3043,12 @@ describe('operationId naming: camelCase, and the {Tag}_ prefix stripped', () => 
     const content = clientFor([{id: 'GetFaculties', path: '/a'}, {id: 'AuditLog_Get_by-id', path: '/b'}]).get('audit-log-client.ts')!;
     expect(content).toContain('async getFaculties(');
     expect(content).toContain('async getById(');
+  });
+
+  test('a declared id keeps letters of every script, by the identifier rule C# uses (T2)', () => {
+    const content = clientFor([{id: 'hent_ørred', path: '/a'}, {id: '_leading_separator', path: '/b'}]).get('audit-log-client.ts')!;
+    expect(content).toContain('async hentØrred(');
+    expect(content).toContain('async leadingSeparator(');
   });
 
   test('nothing is stripped when nothing would remain, or when the prefix is another tag', () => {
@@ -3019,8 +3138,13 @@ describe('cookie values are percent-encoded', () => {
       {name: 'session', in: 'cookie', required: true, schema: {type: 'string'}},
       {name: 'theme', in: 'cookie', required: false, schema: {type: 'string'}},
     ]);
-    expect(content).toContain('session=${encodeURIComponent(String(session))}');
-    expect(content).toContain('theme=${encodeURIComponent(String(cookieParams?.["theme"]))}');
+    expect(content).toContain('"session=" + encodeURIComponent(String(session))');
+    expect(content).toContain('"theme=" + encodeURIComponent(String(cookieParams?.["theme"]))');
+  });
+
+  test('a cookie name is a string literal of its own, so template syntax in it stays text', () => {
+    const content = clientFor([{name: 'a${b}`c', in: 'cookie', required: true, schema: {type: 'string'}}]);
+    expect(content).toContain('"a${b}`c=" + encodeURIComponent(');
   });
 });
 
@@ -3054,7 +3178,7 @@ describe('enum-keyed dictionaries (x-dictionary-key)', () => {
     const content = generateClients(doc, defaultConfig).get('rooms-client.ts')!;
 
     expect(content).toContain('Promise<Partial<Record<RoomCategoryKey, string>>>');
-    expect(content).toContain('body: Partial<Record<RoomCategoryKey, string>>');
+    expect(content).toContain('body?: Partial<Record<RoomCategoryKey, string>>');
   });
 
   test('the key type is imported from types.js', () => {
@@ -3124,7 +3248,7 @@ describe('success response content types', () => {
     });
     const content = generateClients(doc, defaultConfig).get('x-client.ts')!;
 
-    expect(content).toContain('async postX(body: unknown, requestOptions');
+    expect(content).toContain('async postX(body?: unknown, requestOptions');
     expect(content).toContain('{ body, headers');
   });
 
@@ -3154,10 +3278,10 @@ describe('the nullable wrapper at an operation call site', () => {
     expect(returnTypeOf({type: 'array', items: nullableRef('oneOf')})).toBe('Pet[]');
   });
 
-  test('a union of several non-null branches is not unwrapped', () => {
+  test('a union of several non-null branches is not unwrapped, so it is named as the operation response', () => {
     const union = {oneOf: [{$ref: '#/components/schemas/Pet'}, {type: 'string'}]} as OpenAPIV3.SchemaObject;
 
-    expect(returnTypeOf(union)).toBe('unknown');
+    expect(returnTypeOf(union)).toBe('GetXResponse');
   });
 });
 

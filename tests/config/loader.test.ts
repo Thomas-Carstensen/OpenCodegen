@@ -46,11 +46,72 @@ describe('validateConfig', () => {
     );
   });
 
+  test.each([
+    ['numberType', 'float'],
+    ['dateTimeType', 'DateOnly'],
+    ['additionalProperties', 'keep'],
+  ])('rejects a typo in the C# type option %s', (option, value) => {
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', [option]: value}})).toThrow(
+      `unknown \`codegen.${option}\` "${value}"`,
+    );
+  });
+
+  test('rejects a switch that is not a boolean, in each language that has it', () => {
+    expect(check({...base, codegen: {openEnums: 'yes'}})).toThrow('`codegen.openEnums` must be true or false, got "yes"');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', omitNullProperties: 1}})).toThrow(
+      '`codegen.omitNullProperties` must be true or false, got 1',
+    );
+    expect(() => validateConfig({...base, language: 'csharp', codegen: {namespace: 'A.B', openEnums: true, omitNullProperties: false}}, 'c')).not.toThrow();
+  });
+
+  test('rejects openEnums beside a TypeScript enum, which cannot be widened', () => {
+    expect(check({...base, codegen: {enumType: 'enum', openEnums: true}})).toThrow('`codegen.openEnums` cannot widen a TypeScript `enum`');
+    expect(() => validateConfig({...base, codegen: {enumType: 'union', openEnums: true}}, 'c')).not.toThrow();
+  });
+
   test('lists the legal values in the error, and accepts every legal one and an omitted option', () => {
     expect(check({...base, codegen: {enumType: 'enums'}})).toThrow("'constObject', 'union', 'enum'");
     for (const enumType of TS_CODEGEN_CHOICES.enumType) {
       expect(() => validateConfig({...base, codegen: {enumType}}, 'c')).not.toThrow();
     }
+  });
+
+  test.each(['operationName', 'schemaName', 'tagName'])('rejects a naming hook %s that is not a function, in both languages', (hook) => {
+    expect(check({...base, codegen: {[hook]: 'Pets'}})).toThrow(`\`codegen.${hook}\` must be a function`);
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', [hook]: {}}})).toThrow(`\`codegen.${hook}\` must be a function`);
+    expect(() => validateConfig({...base, codegen: {[hook]: () => undefined}}, 'c')).not.toThrow();
+  });
+
+  test('rejects the new switches when they are not booleans, in each language that has them', () => {
+    expect(check({...base, codegen: {cleanTarget: 'no'}})).toThrow('`codegen.cleanTarget` must be true or false');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', cleanTarget: 0}})).toThrow('`codegen.cleanTarget` must be true or false');
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', clientInterfaces: 'yes'}})).toThrow(
+      '`codegen.clientInterfaces` must be true or false',
+    );
+  });
+
+  test('acknowledgedBodylessOperations must be an array of strings, in both languages', () => {
+    expect(check({...base, codegen: {acknowledgedBodylessOperations: 'GET /health'}})).toThrow(
+      '`codegen.acknowledgedBodylessOperations` must be an array of strings',
+    );
+    expect(check({...base, language: 'csharp', codegen: {namespace: 'A.B', acknowledgedBodylessOperations: [1]}})).toThrow(
+      '`codegen.acknowledgedBodylessOperations` must be an array of strings',
+    );
+    expect(() => validateConfig({...base, codegen: {acknowledgedBodylessOperations: ['GET /health', 'getReport']}}, 'c')).not.toThrow();
+  });
+
+  test('aggregateClientName must be a string, and needs clientInterfaces', () => {
+    const csharp = (codegen: object) => check({...base, language: 'csharp', codegen: {namespace: 'A.B', ...codegen}});
+    expect(csharp({clientInterfaces: true, aggregateClientName: 5})).toThrow('`codegen.aggregateClientName` must be a string');
+    expect(csharp({aggregateClientName: 'ShopClient'})).toThrow('needs `codegen.clientInterfaces: true`');
+    expect(csharp({clientInterfaces: true, aggregateClientName: 'ShopClient'})).not.toThrow();
+  });
+
+  test('source and target must be strings when given', () => {
+    expect(check({source: 5, target: 't', codegen: {}})).toThrow('`source` must be a string, got 5');
+    expect(check({source: 's', target: ['t'], codegen: {}})).toThrow('`target` must be a string');
+    // Either may be left to --source and --target.
+    expect(() => validateConfig({codegen: {}}, 'c')).not.toThrow();
   });
 
   test('accepts a dotted namespace and an omitted language', () => {

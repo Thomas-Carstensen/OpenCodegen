@@ -1,10 +1,10 @@
 import {describe, test, expect, beforeAll, afterAll, afterEach} from 'bun:test';
-import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {OpenAPIV3} from 'openapi-types';
 import {generateCode, writeGeneratedFiles} from '../../src/codegen/index.js';
+import {compileGeneratedTypeScript} from '../helpers/tsc.js';
 
 // Generates the 'Date' flavour client for the dates fixture through the real write path (Prettier included), imports
 // it and drives it against a stubbed fetch. The only test that proves the generated date conversion runs correctly;
@@ -58,7 +58,8 @@ describe('generated client date conversion (dateType Date)', () => {
     for (const file of ['events-client.ts', 'shapes-client.ts', 'days-client.ts', 'uploads-client.ts']) {
       Object.assign(clients, await import(join(workDir, file)));
     }
-  });
+    // Generating, formatting and importing outlasts bun's 5s hook default on a loaded machine.
+  }, 60_000);
 
   afterEach(() => {
     globalThis.fetch = realFetch;
@@ -242,8 +243,6 @@ describe('generated client date conversion (dateType Date)', () => {
 });
 
 describe('generated clients compile under tsc --strict', () => {
-  const tsc = join(import.meta.dir, '..', '..', 'node_modules', 'typescript', 'bin', 'tsc');
-
   // `verbatimModuleSyntax` is the Vite react-ts default: a value import of a type is an error there (TS1484).
   const settings = {
     'strict': {},
@@ -267,13 +266,8 @@ describe('generated clients compile under tsc --strict', () => {
           codegen: {dateType, enumType: 'constObject', propertyNameStyle: 'original', nullableType},
         });
         await writeGeneratedFiles(files, dir);
-        const tsconfig = {
-          compilerOptions: {target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', lib: ['ES2022', 'DOM'], strict: true, noEmit: true, skipLibCheck: true, types: [], ...extra},
-          include: ['*.ts'],
-        };
-        writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
 
-        const result = spawnSync(process.execPath, [tsc, '-p', join(dir, 'tsconfig.json')], {encoding: 'utf-8'});
+        const result = compileGeneratedTypeScript(dir, extra);
 
         expect(result.stdout).toBe('');
         expect(result.status).toBe(0);

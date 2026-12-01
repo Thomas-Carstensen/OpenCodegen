@@ -2,9 +2,8 @@ import {describe, expect, test} from 'bun:test';
 import {join} from 'node:path';
 import type {OpenAPIV3} from 'openapi-types';
 import {parseOpenApiSpec} from '../../../src/parser/index.js';
-import {createCsharpContext, generateCsharpClients, generateCsharpCode} from '../../helpers/generators.js';
-import {generateCsharpMethod, resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
-import {generateCsharpBase} from '../../../src/codegen/csharp/base.js';
+import {createCsharpContext, generateCsharpBase, generateCsharpClients, generateCsharpCode, generateCsharpMethod} from '../../helpers/generators.js';
+import {resolveCsharpMethodName, RESERVED_METHOD_NAMES} from '../../../src/codegen/csharp/method.js';
 import {resolveContentType} from '../../../src/codegen/content-types.js';
 import type {RawParameter} from '../../../src/codegen/operations.js';
 import {getQueryArrayJoin} from '../../../src/codegen/csharp/params.js';
@@ -131,20 +130,25 @@ describe('params: getQueryArrayJoin', () => {
 });
 
 describe('method: resolveCsharpMethodName', () => {
+  const methodNameOf = (doc: OpenAPIV3.Document): string => {
+    const op = soleOperation(doc);
+    return resolveCsharpMethodName(op, op.operationId);
+  };
+
   test('a real operationId is PascalCased and gets the Async suffix, regardless of its own casing', () => {
     const doc = createDoc({'/pets': {get: {operationId: 'list_pets', responses: {'200': {description: 'OK'}}}}});
-    expect(resolveCsharpMethodName(soleOperation(doc))).toBe('ListPetsAsync');
+    expect(methodNameOf(doc)).toBe('ListPetsAsync');
   });
 
   test('missing operationId falls back to the last path segment, PascalCased', () => {
     const doc = createDoc({'/api/Dalux/GetMeters': {get: {responses: {'200': {description: 'OK'}}}}});
-    expect(resolveCsharpMethodName(soleOperation(doc))).toBe('GetMetersAsync');
+    expect(methodNameOf(doc)).toBe('GetMetersAsync');
   });
 
   test('a template-only path falls back to the method+slug template, sanitized', () => {
     // lastPathSegment("/{id}") is null, so this falls through to templateFallbackName("get", "/{id}") = "get__id_", PascalCased.
     const doc = createDoc({'/{id}': {get: {responses: {'200': {description: 'OK'}}}}});
-    expect(resolveCsharpMethodName(soleOperation(doc))).toBe('GetIdAsync');
+    expect(methodNameOf(doc)).toBe('GetIdAsync');
   });
 });
 
@@ -154,7 +158,7 @@ describe('method: generateCsharpMethod', () => {
   test('bodyless 204 returns plain Task, not Task<T>', () => {
     const doc = createDoc({'/pets/{id}': {delete: {operationId: 'deletePet', parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}], responses: {'204': {description: 'No Content'}}}}});
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('public async Task DeletePetAsync(int id, CancellationToken cancellationToken = default)');
+    expect(code).toContain('public async global::System.Threading.Tasks.Task DeletePetAsync(int id, global::System.Threading.CancellationToken cancellationToken = default)');
     expect(code).not.toContain('return');
   });
 
@@ -207,7 +211,9 @@ describe('method: generateCsharpMethod', () => {
       {Err: {type: 'object', properties: {message: {type: 'string'}}}},
     );
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('EnsureSuccessAsync<Err>(response, cancellationToken)');
+    expect(code).toContain(
+      'EnsureSuccessAsync<Err>(response, static x => x switch { 404 => "Not found", 500 => "Error", _ => null }, cancellationToken)',
+    );
   });
 
   test('mixed error schemas fall back to plain ApiException', () => {
@@ -227,21 +233,21 @@ describe('method: generateCsharpMethod', () => {
       {A: {type: 'object'}, B: {type: 'object'}},
     );
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toMatch(/EnsureSuccessAsync\(response, cancellationToken\)/);
+    expect(code).toContain('EnsureSuccessAsync(response, static x => x switch { 404 => "Not found", 500 => "Error", _ => null }, cancellationToken)');
     expect(code).not.toContain('EnsureSuccessAsync<');
   });
 
   test('an operation with no error responses declared still gets plain error handling', () => {
     const doc = createDoc({'/pets': {get: {operationId: 'listPets', responses: {'200': {description: 'OK', content: {'application/json': {schema: {type: 'string'}}}}}}}});
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('EnsureSuccessAsync(response, cancellationToken)');
+    expect(code).toContain('EnsureSuccessAsync(response, null, cancellationToken)');
   });
 
   test('a binary response returns Task<FileResponse> and sends with ResponseHeadersRead, without disposing the response', () => {
     const doc = createDoc({'/files/{id}': {get: {operationId: 'downloadFile', parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}], responses: {'200': {description: 'OK', content: {'application/pdf': {schema: {type: 'string', format: 'binary'}}}}}}}});
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('Task<FileResponse> DownloadFileAsync');
-    expect(code).toContain('HttpCompletionOption.ResponseHeadersRead');
+    expect(code).toContain('global::System.Threading.Tasks.Task<FileResponse> DownloadFileAsync');
+    expect(code).toContain('global::System.Net.Http.HttpCompletionOption.ResponseHeadersRead');
     expect(code).not.toContain('using var response');
     expect(code).toContain('return await ReadFileResponseAsync(response, cancellationToken).ConfigureAwait(false);');
   });
@@ -295,7 +301,7 @@ describe('method: generateCsharpMethod', () => {
     });
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
     expect(code).toContain('int? count,');
-    expect(code).toContain('AppendQueryParam(query, "count", count?.ToString(CultureInfo.InvariantCulture));');
+    expect(code).toContain('AppendQueryParam(query, "count", count?.ToString(global::System.Globalization.CultureInfo.InvariantCulture));');
   });
 
   test('a required query parameter with an inline enum schema emits the enum and its JsonConverter exactly once', () => {
@@ -311,12 +317,11 @@ describe('method: generateCsharpMethod', () => {
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
+    const content = generateCsharpCode(doc, defaultConfig).get('Types.cs')!;
 
-    expect((content.match(/public enum ListPetsAsyncStatus\b/g) ?? []).length).toBe(1);
-    expect((content.match(/class ListPetsAsyncStatusJsonConverter\b/g) ?? []).length).toBe(1);
-    expect((content.match(/public override ListPetsAsyncStatus Read\(/g) ?? []).length).toBe(1);
+    expect((content.match(/public enum ListPetsStatus\b/g) ?? []).length).toBe(1);
+    expect((content.match(/class ListPetsStatusJsonConverter\b/g) ?? []).length).toBe(1);
+    expect((content.match(/public override ListPetsStatus Read\(/g) ?? []).length).toBe(1);
   });
 
   test('a required header parameter with an inline enum schema also emits exactly once', () => {
@@ -331,11 +336,10 @@ describe('method: generateCsharpMethod', () => {
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
+    const content = generateCsharpCode(doc, defaultConfig).get('Types.cs')!;
 
-    expect((content.match(/public enum ListPetsAsyncXPriority\b/g) ?? []).length).toBe(1);
-    expect((content.match(/class ListPetsAsyncXPriorityJsonConverter\b/g) ?? []).length).toBe(1);
+    expect((content.match(/public enum ListPetsXPriority\b/g) ?? []).length).toBe(1);
+    expect((content.match(/class ListPetsXPriorityJsonConverter\b/g) ?? []).length).toBe(1);
   });
 
   test('an optional parameter with an inline enum schema still emits exactly once (the pre-existing short-circuit path)', () => {
@@ -351,11 +355,10 @@ describe('method: generateCsharpMethod', () => {
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
+    const content = generateCsharpCode(doc, defaultConfig).get('Types.cs')!;
 
-    expect((content.match(/public enum ListPetsAsyncStatus\b/g) ?? []).length).toBe(1);
-    expect((content.match(/class ListPetsAsyncStatusJsonConverter\b/g) ?? []).length).toBe(1);
+    expect((content.match(/public enum ListPetsStatus\b/g) ?? []).length).toBe(1);
+    expect((content.match(/class ListPetsStatusJsonConverter\b/g) ?? []).length).toBe(1);
   });
 
   test('a multipart file field becomes a Stream parameter', () => {
@@ -376,8 +379,8 @@ describe('method: generateCsharpMethod', () => {
       },
     });
     const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-    expect(code).toContain('Task UploadFileAsync(Stream file,');
-    expect(code).toContain('new MultipartFormDataContent()');
+    expect(code).toContain('global::System.Threading.Tasks.Task UploadFileAsync(global::System.IO.Stream file,');
+    expect(code).toContain('new global::System.Net.Http.MultipartFormDataContent()');
   });
 
   describe('OAS 3.1 type-array-form ("type: [\'array\', \'null\']") parameters (bug fix regression coverage)', () => {
@@ -396,7 +399,7 @@ describe('method: generateCsharpMethod', () => {
         },
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x.ToString()));');
+      expect(code).toContain('AppendQueryParams(query, "ids", ids);');
       expect(code).not.toContain('ids?.ToString()');
       expect(code).not.toContain('ids.ToString()');
     });
@@ -422,7 +425,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'AppendQueryParam(query, "ids", (ids is null ? null : string.Join(",", ids.Select(x => x.ToString()))));',
+        'AppendQueryParam(query, "ids", (ids is null ? null : string.Join(",", ids)));',
       );
     });
 
@@ -440,7 +443,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'if (ids is not null) request.Headers.TryAddWithoutValidation("ids", string.Join(",", ids.Select(x => x.ToString())));',
+        'if (ids is not null) request.Headers.TryAddWithoutValidation("ids", string.Join(",", ids));',
       );
     });
 
@@ -458,7 +461,7 @@ describe('method: generateCsharpMethod', () => {
       });
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
       expect(code).toContain(
-        'if (ids is not null) cookieParts.Add("ids=" + Uri.EscapeDataString(string.Join(",", ids.Select(x => x.ToString()))));',
+        'if (ids is not null) cookieParts.Add("ids=" + global::System.Uri.EscapeDataString(string.Join(",", ids)));',
       );
     });
 
@@ -477,7 +480,7 @@ describe('method: generateCsharpMethod', () => {
         {IdsArray: {type: 'array', items: {type: 'string'}}},
       );
       const code = generateCsharpMethod(soleOperation(doc), ctxFor(doc));
-      expect(code).toContain('AppendQueryParams(query, "ids", ids?.Select(x => x.ToString()));');
+      expect(code).toContain('AppendQueryParams(query, "ids", ids);');
       expect(code).not.toContain('ids?.ToString()');
     });
   });
@@ -512,7 +515,7 @@ describe('walkOperations: $ref parameters (bug fix regression coverage)', () => 
     const doc = docWithRefParams();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('GetWidgetAsync(int widgetId');
-    expect(code).toContain('var path = "/widgets/" + Uri.EscapeDataString(widgetId.ToString(CultureInfo.InvariantCulture));');
+    expect(code).toContain('var path = "/widgets/" + global::System.Uri.EscapeDataString(widgetId.ToString(global::System.Globalization.CultureInfo.InvariantCulture));');
   });
 
   test('an operation-level $ref query parameter is serialized', () => {
@@ -594,7 +597,7 @@ describe('walkOperations: $ref request bodies (bug fix regression coverage)', ()
     const doc = docWithRefJsonBody();
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
     expect(code).toContain('CreateWidgetAsync(Widget body');
-    expect(code).toContain('request.Content = JsonContent.Create(body, options: JsonOptions);');
+    expect(code).toContain('request.Content = global::System.Net.Http.Json.JsonContent.Create(body, options: JsonOptions);');
   });
 
   test('a $ref multipart request body produces the flattened field parameters and is sent as MultipartFormDataContent', () => {
@@ -627,8 +630,8 @@ describe('walkOperations: $ref request bodies (bug fix regression coverage)', ()
     } as unknown as OpenAPIV3.Document;
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('UploadWidgetFileAsync(int id, Stream file,');
-    expect(code).toContain('new MultipartFormDataContent()');
+    expect(code).toContain('UploadWidgetFileAsync(int id, global::System.IO.Stream file,');
+    expect(code).toContain('new global::System.Net.Http.MultipartFormDataContent()');
     expect(code).toContain('request.Content = form;');
   });
 
@@ -655,10 +658,10 @@ describe('walkOperations: $ref request bodies (bug fix regression coverage)', ()
     } as unknown as OpenAPIV3.Document;
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('UploadWidgetAvatarAsync(int id, Stream body');
+    expect(code).toContain('UploadWidgetAvatarAsync(int id, global::System.IO.Stream body');
     expect(code).toContain(
-      'request.Content = new StreamContent(body) { Headers = { ContentType = ' +
-        'System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/octet-stream") } };',
+      'request.Content = new global::System.Net.Http.StreamContent(body) { Headers = { ContentType = ' +
+        'global::System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/octet-stream") } };',
     );
   });
 
@@ -671,13 +674,13 @@ describe('walkOperations: $ref request bodies (bug fix regression coverage)', ()
 
   test('a JSON body declared with another JSON type is sent with that type, plain JSON keeps the default', () => {
     expect(bodyMethod('application/json-patch+json', {type: 'array', items: {type: 'string'}})).toContain(
-      'JsonContent.Create(body, System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/json-patch+json"), JsonOptions)',
+      'global::System.Net.Http.Json.JsonContent.Create(body, global::System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/json-patch+json"), JsonOptions)',
     );
-    expect(bodyMethod('application/json; charset=utf-8', {type: 'string'})).toContain('JsonContent.Create(body, options: JsonOptions)');
+    expect(bodyMethod('application/json; charset=utf-8', {type: 'string'})).toContain('global::System.Net.Http.Json.JsonContent.Create(body, options: JsonOptions)');
   });
 
   test('a binary body declared with a wildcard type sets no content type', () => {
-    expect(bodyMethod('image/*', {type: 'string', format: 'binary'})).toContain('request.Content = new StreamContent(body);');
+    expect(bodyMethod('image/*', {type: 'string', format: 'binary'})).toContain('request.Content = new global::System.Net.Http.StreamContent(body);');
   });
 
   test('an unresolvable $ref request body throws', () => {
@@ -723,7 +726,7 @@ describe('walkOperations / method: $ref responses and $ref path items (bug fix r
     } as unknown as OpenAPIV3.Document;
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('Task<Widget> GetWidgetAsync');
+    expect(code).toContain('global::System.Threading.Tasks.Task<Widget> GetWidgetAsync');
     expect(code).toContain('return await ReadJsonAsync<Widget>(response, cancellationToken).ConfigureAwait(false);');
   });
 
@@ -752,7 +755,7 @@ describe('walkOperations / method: $ref responses and $ref path items (bug fix r
     } as unknown as OpenAPIV3.Document;
 
     const code = generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
-    expect(code).toContain('EnsureSuccessAsync<Err>(response, cancellationToken)');
+    expect(code).toContain('EnsureSuccessAsync<Err>(response, static x => x switch { 404 => "Error", 500 => "Error", _ => null }, cancellationToken)');
   });
 
   test('a $ref path item contributes its operations', () => {
@@ -798,7 +801,7 @@ describe('generateCsharpClients', () => {
     expect(files.get('PetsApi.cs')).toContain('public sealed partial class PetsApi : BaseClient');
   });
 
-  test('an inline (unnamed) request body object is synthesized as {MethodAsync}Body and emitted in the same client file', () => {
+  test('an inline (unnamed) request body object is synthesized as {Method}Body, without Async, and declared in Types.cs', () => {
     const doc = createDoc({
       '/things': {
         post: {
@@ -815,14 +818,16 @@ describe('generateCsharpClients', () => {
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
-    expect(content).toContain('CreateThingAsyncBody body');
-    expect(content).toContain('public sealed partial class CreateThingAsyncBody');
-    expect(content).toMatch(/required string Name \{ get; init; \}/);
+    const files = generateCsharpCode(doc, defaultConfig);
+    const client = files.get('DefaultClient.cs')!;
+    const types = files.get('Types.cs')!;
+    expect(client).toContain('CreateThingBody body');
+    expect(client).not.toContain('class CreateThingBody');
+    expect(types).toContain('public sealed partial class CreateThingBody');
+    expect(types).toMatch(/required string Name \{ get; init; \}/);
   });
 
-  test('an inline (unnamed) response body object is synthesized as {MethodAsync}Response', () => {
+  test('an inline (unnamed) response body object is synthesized as {Method}Response', () => {
     const doc = createDoc({
       '/things/{id}': {
         get: {
@@ -841,41 +846,28 @@ describe('generateCsharpClients', () => {
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
-    expect(content).toContain('Task<GetThingAsyncResponse> GetThingAsync');
-    expect(content).toContain('public sealed partial class GetThingAsyncResponse');
-    expect(content).toMatch(/required string Status \{ get; init; \}/);
+    const files = generateCsharpCode(doc, defaultConfig);
+    expect(files.get('DefaultClient.cs')!).toContain('global::System.Threading.Tasks.Task<GetThingResponse> GetThingAsync');
+    expect(files.get('Types.cs')!).toContain('public sealed partial class GetThingResponse');
+    expect(files.get('Types.cs')!).toMatch(/required string Status \{ get; init; \}/);
   });
 
-  test('a client file carrying a synthesized inline type imports System.Text.Json.Serialization', () => {
-    // String-level guard for a gap dotnet build (test:smoke:csharp) would otherwise catch, but that needs a local SDK.
+  test('a client file holds the client class alone, with no using directive', () => {
     const doc = createDoc({
       '/things': {
         post: {
           operationId: 'createThing',
           requestBody: {
             required: true,
-            content: {
-              'application/json': {
-                schema: {type: 'object', required: ['name'], properties: {name: {type: 'string'}}},
-              },
-            },
+            content: {'application/json': {schema: {type: 'object', properties: {name: {type: 'string'}}}}},
           },
           responses: {'200': {description: 'OK'}},
         },
       },
     });
-    const files = generateCsharpClients(doc, defaultConfig);
-    const content = files.get('DefaultClient.cs')!;
-    expect(content).toContain('public sealed partial class CreateThingAsyncBody');
-    expect(content).toContain('using System.Text.Json.Serialization;');
-  });
-
-  test('a client file with no synthesized inline type still imports System.Text.Json.Serialization (unconditional, per the design note)', () => {
-    const doc = createDoc({'/pets': {get: {tags: ['Pets'], operationId: 'listPets', responses: {'200': {description: 'OK'}}}}});
-    const files = generateCsharpClients(doc, defaultConfig);
-    expect(files.get('PetsClient.cs')).toContain('using System.Text.Json.Serialization;');
+    const content = generateCsharpCode(doc, defaultConfig).get('DefaultClient.cs')!;
+    expect(content.match(/^public .*(?:class|record|enum) \w+/gm)).toEqual(['public sealed partial class DefaultClient']);
+    expect(content).not.toMatch(/^using /m);
   });
 });
 
@@ -892,10 +884,10 @@ describe('generateCsharpCode (end-to-end against the fixture spec)', () => {
 
     const widgets = files.get('WidgetsClient.cs')!;
     expect(widgets).toContain('EnsureSuccessAsync<ApiError>'); // getWidget: uniform error schema
-    expect(widgets).toContain('Task<FileResponse> DownloadWidgetPhotoAsync');
-    expect(widgets).toContain('Task<string> GetWidgetReadmeAsync');
+    expect(widgets).toContain('global::System.Threading.Tasks.Task<FileResponse> DownloadWidgetPhotoAsync');
+    expect(widgets).toContain('global::System.Threading.Tasks.Task<string> GetWidgetReadmeAsync');
     expect(widgets).toContain('Task UploadWidgetAvatarAsync'); // 204 -> bodyless
-    expect(widgets).toContain('Task<PagedResult<Widget>> ListWidgetsAsync'); // generic instantiation
+    expect(widgets).toContain('global::System.Threading.Tasks.Task<PagedResult<Widget>> ListWidgetsAsync'); // generic instantiation
 
     const meters = files.get('MetersClient.cs')!;
     expect(meters).toContain('GetMetersAsync'); // missing operationId fallback
@@ -967,33 +959,40 @@ describe('wire serialization is culture-invariant', () => {
   // DateTimeOffset as "22-08-2026 12:00:00 +02:00", which the server rejects or misparses.
 
   test('numbers use InvariantCulture', () => {
-    expect(clientFor({type: 'number', format: 'double'})).toContain('value.ToString(CultureInfo.InvariantCulture)');
+    expect(clientFor({type: 'number', format: 'double'})).toContain('value.ToString(global::System.Globalization.CultureInfo.InvariantCulture)');
   });
 
   test('date-time uses the ISO-8601 round-trip format', () => {
-    expect(clientFor({type: 'string', format: 'date-time'})).toContain('value.ToString("O", CultureInfo.InvariantCulture)');
+    expect(clientFor({type: 'string', format: 'date-time'})).toContain('value.ToString("O", global::System.Globalization.CultureInfo.InvariantCulture)');
   });
 
   test('date uses yyyy-MM-dd', () => {
-    expect(clientFor({type: 'string', format: 'date'})).toContain('value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)');
+    expect(clientFor({type: 'string', format: 'date'})).toContain('value.ToString("yyyy-MM-dd", global::System.Globalization.CultureInfo.InvariantCulture)');
   });
 
   test('uuid renders as the "D" format, and a nullable one is unwrapped before it is formatted', () => {
     const required = clientFor({type: 'string', format: 'uuid'});
     const nullable = clientFor({type: 'string', format: 'uuid', nullable: true});
 
-    expect(required).toContain('Guid value');
+    expect(required).toContain('global::System.Guid value');
     expect(required).toContain('value.ToString("D")');
-    expect(nullable).toContain('Guid? value');
+    expect(nullable).toContain('global::System.Guid? value');
     expect(nullable).toContain('value?.ToString("D")');
+  });
+
+  test('format: guid, as NSwag writes it, is a Guid on the wire too', () => {
+    const client = clientFor({type: 'string', format: 'guid'});
+
+    expect(client).toContain('global::System.Guid value');
+    expect(client).toContain('value.ToString("D")');
   });
 
   test('booleans lower-case to JSON true/false rather than .NET True/False', () => {
     expect(clientFor({type: 'boolean'})).toContain('(value ? "true" : "false")');
   });
 
-  test('a client that serializes any value imports System.Globalization', () => {
-    expect(clientFor({type: 'number', format: 'double'})).toContain('using System.Globalization;');
+  test('a string value is sent as it is, with no .ToString()', () => {
+    expect(clientFor({type: 'string'})).not.toContain('.ToString()');
   });
 });
 
@@ -1023,7 +1022,7 @@ describe('binary responses and BaseAddress prefixes', () => {
 
   test('requests resolve through BuildUri so a BaseAddress path prefix survives', () => {
     const content = generateCsharpClients(binaryDoc, {namespace: 'Test.Api'}).get('TClient.cs')!;
-    expect(content).toContain('new HttpRequestMessage(HttpMethod.Get, BuildUri(path))');
+    expect(content).toContain('new global::System.Net.Http.HttpRequestMessage(global::System.Net.Http.HttpMethod.Get, BuildUri(path))');
   });
 });
 
@@ -1053,7 +1052,7 @@ describe('content-type classification', () => {
       {namespace: 'Test.Api'},
     ).get('TClient.cs')!;
 
-    expect(content).toContain('Task<Widget>');
+    expect(content).toContain('global::System.Threading.Tasks.Task<Widget>');
     expect(content).not.toContain('FileResponse');
   });
 
@@ -1101,7 +1100,9 @@ describe('reserved output file names', () => {
       components: {schemas: {}},
     } as unknown as OpenAPIV3.Document;
 
-    expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(/BaseClient\.cs/);
+    expect(() => generateCsharpCode(doc, {namespace: 'Test.Api'})).toThrow(
+      "Tag 'Base' becomes the type name 'BaseClient', which the generated code declares or relies on.",
+    );
   });
 });
 
@@ -1128,49 +1129,49 @@ describe('wire formatting of parameters', () => {
 
   test('an integer enum parameter sends its integer value, not the member name or the obsolete Enum.ToString(IFormatProvider)', () => {
     const code = methodFor([{name: 'level', in: 'query', required: true, schema: {$ref: '#/components/schemas/Level'}}], {Level: levelEnum});
-    expect(code).toContain('AppendQueryParam(query, "level", ((int)level).ToString(CultureInfo.InvariantCulture));');
+    expect(code).toContain('AppendQueryParam(query, "level", ((int)level).ToString(global::System.Globalization.CultureInfo.InvariantCulture));');
     expect(code).not.toContain('level.ToString(');
   });
 
   test('an optional enum parameter unwraps the Nullable<T> instead of calling members on it', () => {
     const code = methodFor([{name: 'level', in: 'query', required: false, schema: {$ref: '#/components/schemas/Level'}}], {Level: levelEnum});
-    expect(code).toContain('(level is null ? null : ((int)level.Value).ToString(CultureInfo.InvariantCulture))');
+    expect(code).toContain('(level is null ? null : ((int)level.Value).ToString(global::System.Globalization.CultureInfo.InvariantCulture))');
   });
 
   test('an inline enum parameter uses the converter of the enum synthesized for it', () => {
     const code = methodFor([{name: 'kind', in: 'query', required: true, schema: {type: 'string', enum: ['a-b', 'c']}}]);
-    expect(code).toContain('OpAsyncKindJsonConverter.ToWire(kind)');
+    expect(code).toContain('OpKindJsonConverter.ToWire(kind)');
   });
 
   test('enum array items render per element through the same converter', () => {
     const code = methodFor([{name: 'statuses', in: 'query', required: true, schema: {type: 'array', items: {$ref: '#/components/schemas/Status'}}}], {Status: statusEnum});
-    expect(code).toContain('AppendQueryParams(query, "statuses", statuses.Select(x => StatusJsonConverter.ToWire(x)));');
+    expect(code).toContain('AppendQueryParams(query, "statuses", global::System.Linq.Enumerable.Select(statuses, x => StatusJsonConverter.ToWire(x)));');
   });
 
   test('a value-type array item is stringified without ?. (CS0023), a nullable one with it', () => {
     const plain = methodFor([{name: 'ids', in: 'query', required: true, schema: {type: 'array', items: {type: 'integer'}}}]);
-    expect(plain).toContain('ids.Select(x => x.ToString(CultureInfo.InvariantCulture))');
+    expect(plain).toContain('global::System.Linq.Enumerable.Select(ids, x => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture))');
     expect(plain).not.toContain('x?.');
 
     const nullable = methodFor([{name: 'ids', in: 'query', required: true, schema: {type: 'array', items: {type: ['integer', 'null']}}}]);
-    expect(nullable).toContain('ids.Select(x => x?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)');
+    expect(nullable).toContain('global::System.Linq.Enumerable.Select(ids, x => x?.ToString(global::System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)');
   });
 
   test('an omitted optional any-JSON query parameter is null, so it is left out rather than sent as name=', () => {
     const code = methodFor([{name: 'filter', in: 'query', required: false, schema: {}}]);
     expect(code).toContain(
-      'AppendQueryParam(query, "filter", (filter is null ? null : Convert.ToString(filter, CultureInfo.InvariantCulture)));',
+      'AppendQueryParam(query, "filter", (filter is null ? null : global::System.Convert.ToString(filter, global::System.Globalization.CultureInfo.InvariantCulture)));',
     );
   });
 
   test('a nullable value-type header is unwrapped with .Value after its null guard', () => {
     const code = methodFor([{name: 'X-Count', in: 'header', required: false, schema: {type: 'integer'}}]);
-    expect(code).toContain('if (xCount is not null) request.Headers.TryAddWithoutValidation("X-Count", xCount.Value.ToString(CultureInfo.InvariantCulture));');
+    expect(code).toContain('if (xCount is not null) request.Headers.TryAddWithoutValidation("X-Count", xCount.Value.ToString(global::System.Globalization.CultureInfo.InvariantCulture));');
   });
 
   test('a cookie value is percent-encoded and its name is a string literal, not interpolated', () => {
     const code = methodFor([{name: 'a"{b}', in: 'cookie', required: true, schema: {type: 'string'}}]);
-    expect(code).toContain('cookieParts.Add("a\\"{b}=" + Uri.EscapeDataString(');
+    expect(code).toContain('cookieParts.Add("a\\"{b}=" + global::System.Uri.EscapeDataString(');
     expect(code).not.toContain('cookieParts.Add($');
   });
 
@@ -1182,7 +1183,8 @@ describe('wire formatting of parameters', () => {
     const declared = new Set<string>();
     for (const op of walkOperations(doc)) {
       const code = generateCsharpMethod(op, ctx);
-      for (const m of code.matchAll(/(?:\bvar|\busing var) (\w+) =|foreach \(var (\w+) in|\b(\w+) =>/g)) {
+      // A lambda parameter starts with a letter; the arms of a status switch (`404 =>`, `_ =>`) declare nothing.
+      for (const m of code.matchAll(/(?:\bvar|\busing var) (\w+) =|foreach \(var (\w+) in|\b([A-Za-z]\w*) =>/g)) {
         declared.add((m[1] ?? m[2] ?? m[3])!);
       }
     }
@@ -1202,7 +1204,7 @@ describe('wire formatting of parameters', () => {
       {},
       '/things/{id}',
     );
-    expect(code).toContain('(int id, int idParam, string? queryParam = null, string? cancellationTokenParam = null, int? limit = null, CancellationToken cancellationToken = default)');
+    expect(code).toContain('(int id, int idParam, string? queryParam = null, string? cancellationTokenParam = null, int? limit = null, global::System.Threading.CancellationToken cancellationToken = default)');
   });
 });
 
@@ -1214,22 +1216,22 @@ describe('path templates', () => {
 
   test('a path value is percent-encoded as one unit, so it cannot change the URL structure', () => {
     const code = methodFor('/files/{name}', [{name: 'name', in: 'path', required: true, schema: {type: 'string'}}]);
-    expect(code).toContain('var path = "/files/" + Uri.EscapeDataString(name.ToString());');
+    expect(code).toContain('var path = "/files/" + global::System.Uri.EscapeDataString(name);');
   });
 
   test('an array path value is encoded item by item and joined with a literal comma', () => {
     const code = methodFor('/t/{ids}', [{name: 'ids', in: 'path', required: true, schema: {type: 'array', items: {type: 'string'}}}]);
-    expect(code).toContain('var path = "/t/" + string.Join(",", ids.Select(x => Uri.EscapeDataString(x.ToString())));');
+    expect(code).toContain('var path = "/t/" + string.Join(",", global::System.Linq.Enumerable.Select(ids, x => global::System.Uri.EscapeDataString(x)));');
   });
 
   test('every occurrence of a repeated path parameter is replaced', () => {
     const code = methodFor('/a/{id}/b/{id}', [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}]);
-    expect(code).toContain('var path = "/a/" + Uri.EscapeDataString(id.ToString()) + "/b/" + Uri.EscapeDataString(id.ToString());');
+    expect(code).toContain('var path = "/a/" + global::System.Uri.EscapeDataString(id) + "/b/" + global::System.Uri.EscapeDataString(id);');
   });
 
   test('a non-string path value is formatted culture-invariantly before it is encoded', () => {
     const code = methodFor('/m/{v}', [{name: 'v', in: 'path', required: true, schema: {type: 'number', format: 'double'}}]);
-    expect(code).toContain('Uri.EscapeDataString(v.ToString(CultureInfo.InvariantCulture))');
+    expect(code).toContain('global::System.Uri.EscapeDataString(v.ToString(global::System.Globalization.CultureInfo.InvariantCulture))');
   });
 
   test('literal path text is escaped as C# string content', () => {
@@ -1310,36 +1312,35 @@ describe('operationId naming: the {Tag}_ prefix stripped', () => {
   });
 
   test('two clients sharing an action name each keep their own inline body type', () => {
-    const files = generateCsharpClients(
+    const files = generateCsharpCode(
       createDoc({
         '/orders': inlineBodyPost('Orders_Create', ['Orders'], 'orderNo'),
         '/invoices': inlineBodyPost('Invoices_Create', ['Invoices'], 'invoiceNo'),
       }),
       defaultConfig,
     );
-    const orders = files.get('OrdersClient.cs')!;
-    const invoices = files.get('InvoicesClient.cs')!;
-    expect(orders).toContain(' CreateAsync(OrdersCreateAsyncBody body');
-    expect(orders).toContain('public string? OrderNo');
-    expect(invoices).toContain(' CreateAsync(InvoicesCreateAsyncBody body');
-    expect(invoices).toContain('public string? InvoiceNo');
+    const types = files.get('Types.cs')!;
+    expect(files.get('OrdersClient.cs')!).toContain(' CreateAsync(OrdersCreateBody body');
+    expect(files.get('InvoicesClient.cs')!).toContain(' CreateAsync(InvoicesCreateBody body');
+    expect(types).toMatch(/class OrdersCreateBody\s*\{[^}]*public string\? OrderNo/);
+    expect(types).toMatch(/class InvoicesCreateBody\s*\{[^}]*public string\? InvoiceNo/);
   });
 
   test('an operation with two tags and an inline body declares the type once', () => {
-    const files = generateCsharpClients(createDoc({'/orders': inlineBodyPost('Orders_Create', ['Orders', 'Admin'], 'orderNo')}), defaultConfig);
-    const declarations = [...files.values()].join('\n').match(/class OrdersCreateAsyncBody\b/g);
+    const files = generateCsharpCode(createDoc({'/orders': inlineBodyPost('Orders_Create', ['Orders', 'Admin'], 'orderNo')}), defaultConfig);
+    const declarations = [...files.values()].join('\n').match(/class OrdersCreateBody\b/g);
     expect(declarations).toHaveLength(1);
-    expect(files.get('AdminClient.cs')!).toContain(' OrdersCreateAsync(OrdersCreateAsyncBody body');
+    expect(files.get('AdminClient.cs')!).toContain(' OrdersCreateAsync(OrdersCreateBody body');
   });
 
-  test('two clients whose fallback names match throw on an inline type instead of sharing it', () => {
+  test('two clients whose fallback names match each get their own inline type, suffixed in path order', () => {
     const doc = createDoc({
       '/orders/create': inlineBodyPost(undefined, ['Orders'], 'orderNo'),
       '/invoices/create': inlineBodyPost(undefined, ['Invoices'], 'invoiceNo'),
     });
-    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(
-      /POST \/invoices\/create.*'CreateAsyncBody'.*POST \/orders\/create.*own operationId/,
-    );
+    const files = generateCsharpClients(doc, defaultConfig);
+    expect(files.get('InvoicesClient.cs')!).toContain(' CreateAsync(CreateBody body');
+    expect(files.get('OrdersClient.cs')!).toContain(' CreateAsync(CreateBody2 body');
   });
 });
 
@@ -1370,7 +1371,32 @@ describe('generated BaseClient runtime behaviour (text assertions on the emitted
     const orDefault = base.slice(base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'), base.indexOf('ReadTextAsync'));
     expect(orDefault).toContain('bytes.Length == 0 ? default');
     const strict = base.slice(base.indexOf('Task<T> ReadJsonAsync<T>'), base.indexOf('Task<T?> ReadJsonOrDefaultAsync<T>'));
-    expect(strict).toContain('bytes.Length == 0 || result is null');
+    expect(strict).toContain('the response body was empty, but the response is declared non-nullable');
+    expect(strict).toContain('the response body was JSON null, but the response is declared non-nullable');
+    expect(strict).not.toContain('throw new global::System.Text.Json.JsonException');
+  });
+
+  test('ReadBodyAs reads an empty, blank, non-JSON or discriminator-less body as default instead of throwing', () => {
+    const readBodyAs = base.slice(base.indexOf('public T? ReadBodyAs<T>'), base.indexOf('public class ApiException<TError>'));
+    expect(readBodyAs).toContain('if (string.IsNullOrWhiteSpace(ResponseBody)) return default;');
+    expect(readBodyAs).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
+  });
+
+  test('a typed error body that cannot be read still throws the ApiException for the HTTP error', () => {
+    const typed = base.slice(base.indexOf('Task EnsureSuccessAsync<TError>'));
+    expect(typed).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
+    expect(typed).toContain('throw new ApiException<TError>(');
+  });
+
+  test('a body System.Text.Json cannot place, a NotSupportedException included, becomes an ApiException', () => {
+    const deserialize = base.slice(base.indexOf('private T? DeserializeResponse<T>'), base.indexOf('ReadTextAsync'));
+    expect(deserialize).toContain(
+      'when (exception is global::System.Text.Json.JsonException or global::System.NotSupportedException)',
+    );
   });
 
   test('the file response is read asynchronously and disposes the response when that fails', () => {
@@ -1392,6 +1418,18 @@ describe('client file names', () => {
     });
 
     expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(`'${first}' and '${second}'`);
+  });
+
+  test('two tags whose files differ only in case throw, since they are one file on a case-insensitive file system', () => {
+    const doc = createDoc({
+      '/a': {get: {tags: ['PetStore'], operationId: 'a', responses: {'204': {description: 'OK'}}}},
+      '/b': {get: {tags: ['Petstore'], operationId: 'b', responses: {'204': {description: 'OK'}}}},
+    });
+
+    expect(() => generateCsharpClients(doc, defaultConfig)).toThrow(
+      "The client of the tag 'PetStore' and the client of the tag 'Petstore' are written to the files " +
+        "'PetStoreClient.cs' and 'PetstoreClient.cs', one file on a case-insensitive file system",
+    );
   });
 
   test('an explicit empty tags list is untagged, like an absent one', () => {
@@ -1437,9 +1475,78 @@ describe('error content types and 3.1 nullable multipart fields', () => {
       });
 
     const ok = multipart({tags: {type: ['array', 'null'], items: {type: 'string'}}});
-    expect(generateCsharpMethod(soleOperation(ok), createCsharpContext(ok))).toContain('List<string>? tags = null');
+    expect(generateCsharpMethod(soleOperation(ok), createCsharpContext(ok))).toContain('global::System.Collections.Generic.List<string>? tags = null');
 
     const nested = multipart({rows: {type: ['array', 'null'], items: {type: 'object', properties: {a: {type: 'string'}}}}});
     expect(() => generateCsharpMethod(soleOperation(nested), createCsharpContext(nested))).toThrow('array of nested objects');
+  });
+});
+
+describe('the request a method sends', () => {
+  const methodOf = (operation: Partial<OpenAPIV3.OperationObject>, path = '/files/{id}'): string => {
+    const doc = createDoc({[path]: {post: {operationId: 'send', responses: {'204': {description: 'OK'}}, ...operation}}});
+    return generateCsharpMethod(soleOperation(doc), createCsharpContext(doc));
+  };
+  const idParam = {name: 'id', in: 'path', required: true, schema: {type: 'string'}} satisfies OpenAPIV3.ParameterObject;
+  const binaryBody = {required: true, content: {'application/octet-stream': {schema: {type: 'string', format: 'binary'}}}} satisfies OpenAPIV3.RequestBodyObject;
+
+  test('Accept lists the JSON types when JSON is declared beside XML (S5), and is not sent with no response content', () => {
+    const json = methodOf({
+      parameters: [idParam],
+      responses: {'200': {description: 'OK', content: {'application/xml': {schema: {type: 'string'}}, 'application/json': {schema: {type: 'string'}}}}},
+    });
+    expect(json).toContain('request.Headers.TryAddWithoutValidation("Accept", "application/json");');
+    expect(methodOf({parameters: [idParam]})).not.toContain('"Accept"');
+  });
+
+  test('a Content-* header goes to the body once it is set, and an object header that declares nothing is a string (C4, S6)', () => {
+    const code = methodOf({
+      parameters: [
+        idParam,
+        {name: 'Content-Disposition', in: 'header', required: true, schema: {type: 'object'}},
+        {name: 'content-range', in: 'header', schema: {type: 'object'}},
+      ],
+      requestBody: binaryBody,
+    });
+    expect(code).toContain('string contentDisposition, global::System.IO.Stream body, string? contentRange = null');
+    expect(code).toContain('AddContentHeader(request, "Content-Disposition", contentDisposition);');
+    expect(code).toContain('if (contentRange is not null) AddContentHeader(request, "content-range", contentRange);');
+    expect(code.indexOf('request.Content = ')).toBeLessThan(code.indexOf('AddContentHeader('));
+    expect(code).not.toContain('request.Headers.TryAddWithoutValidation("Content-');
+  });
+
+  test('a Content-* header on an operation without a body stops generation, naming the operation and the header', () => {
+    expect(() => methodOf({parameters: [idParam, {name: 'Content-Range', in: 'header', schema: {type: 'string'}}]})).toThrow(
+      "Operation 'SendAsync' declares the header 'Content-Range'",
+    );
+  });
+
+  test('an object parameter with properties stops generation, naming the operation and the parameter (S6)', () => {
+    const objectQuery = {name: 'filter', in: 'query', schema: {type: 'object', properties: {a: {type: 'string'}}}};
+    expect(() => methodOf({parameters: [idParam, objectQuery]})).toThrow("Operation 'SendAsync': the query parameter 'filter' is an object");
+  });
+
+  test('a string path value must be neither null nor empty, any other nullable one not null (C18)', () => {
+    expect(methodOf({parameters: [idParam]})).toContain('global::System.ArgumentException.ThrowIfNullOrEmpty(id);');
+    const nullableInt = methodOf({parameters: [{name: 'id', in: 'path', required: true, schema: {type: ['integer', 'null']}}]});
+    expect(nullableInt).toContain('global::System.ArgumentNullException.ThrowIfNull(id);');
+    const plainInt = methodOf({parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'integer'}}]});
+    expect(plainInt).not.toContain('ThrowIf');
+  });
+
+  test('the error descriptions map explicit codes, then their range, then default (C14)', () => {
+    const code = methodOf({
+      parameters: [idParam],
+      responses: {
+        '204': {description: 'OK'},
+        default: {description: 'Anything else'},
+        '4XX': {description: 'Client "error"'},
+        '404': {description: 'Not found'},
+        '500': {description: ''},
+      },
+    });
+    expect(code).toContain(
+      'EnsureSuccessAsync(response, static x => x switch { 404 => "Not found", >= 400 and <= 499 => "Client \\"error\\"", _ => "Anything else" }, cancellationToken)',
+    );
   });
 });

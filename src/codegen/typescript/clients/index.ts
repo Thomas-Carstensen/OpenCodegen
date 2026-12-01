@@ -1,29 +1,25 @@
-import type {OpenAPIV3} from 'openapi-types';
-import type {CodegenConfig} from '../../../config/schema.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
-import type {GenericsClassification} from '../../generics.js';
-import {toKebabCase, toPascalCase} from '../types.js';
-import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode, resolveClientFileNames} from '../../operations.js';
+import {assertUniqueMethodNames, groupOperationsByTag, isErrorCode} from '../../operations.js';
+import {clientNames} from '../../naming.js';
+import type {GenerationContext} from '../types.js';
 import {nameOperationsForTag, parseOperations, type ParsedOperation} from './operations.js';
-import {getTypeFromSchema, extractImportedTypes, getErrorResponseType, mentionsDayjs} from './type-resolution.js';
+import {extractImportedTypes, getErrorResponseType, mentionsDayjs} from './type-resolution.js';
 import {generateMethod} from './method.js';
 import {createLayoutPool, type LayoutPool} from './layouts.js';
 import {TS_BASE_CLIENT_MEMBERS} from '../base.js';
 import type {DateAnalysis} from '../dates.js';
+import {TS_HEADER_LINE} from '../../file-headers.js';
+import {tagClientFile, type GeneratedFileSet} from '../../generated-files.js';
 
 /** Collects all unique error response types from an OpenAPI document, from the operations `analysis` already walked. */
-export const collectErrorTypes = (
-  doc: OpenAPIV3.Document,
-  config: CodegenConfig,
-  analysis: DocumentAnalysis,
-): Set<string> => {
+export const collectErrorTypes = (ctx: GenerationContext, analysis: DocumentAnalysis): Set<string> => {
   const errorTypes = new Set<string>();
 
   for (const raw of analysis.operations) {
     for (const [code, response] of Object.entries(raw.responses ?? {})) {
       if (!isErrorCode(code)) continue;
 
-      const errorType = getErrorResponseType(response, config, analysis.generics, doc);
+      const errorType = getErrorResponseType(response, ctx);
       if (errorType && errorType !== 'unknown') {
         errorTypes.add(errorType);
       }
@@ -46,8 +42,8 @@ interface ClientClass {
 const generateClientClass = (
   tag: string,
   operations: ParsedOperation[],
-  config: Required<CodegenConfig>,
-  generics: GenericsClassification,
+  ctx: GenerationContext,
+  analysis: DocumentAnalysis,
   layouts: LayoutPool,
 ): ClientClass => {
   const typesUsed = new Set<string>();
@@ -57,8 +53,8 @@ const generateClientClass = (
     usesDayjs ||= mentionsDayjs(typeStr);
   };
 
-  const {clientSuffix: suffix} = config;
-  const className = `${toPascalCase(tag)}${suffix}`;
+  const {clientSuffix: suffix} = ctx.config;
+  const {className} = clientNames(analysis.names, tag);
 
   assertUniqueMethodNames(
     className,
@@ -66,7 +62,7 @@ const generateClientClass = (
     TS_BASE_CLIENT_MEMBERS,
     `Base${suffix}`,
   );
-  const methods = operations.map((op) => generateMethod(op, config, generics, layouts));
+  const methods = operations.map((op) => generateMethod(op, ctx.config, layouts));
 
   for (const op of operations) {
     if (op.responseType !== 'void' && op.responseType !== 'unknown') useType(op.responseType);
@@ -76,9 +72,7 @@ const generateClientClass = (
     for (const fieldType of op.multipartFieldTypes ?? []) useType(fieldType);
 
     // Params (query/path/header/cookie) may also reference named schemas.
-    for (const param of op.parameters) {
-      if (!param.schema) continue;
-      const paramType = getTypeFromSchema(param.schema, config, generics);
+    for (const paramType of op.paramTypes.values()) {
       if (paramType !== 'unknown') useType(paramType);
     }
   }
@@ -93,26 +87,25 @@ const generateClientClass = (
 };
 
 /**
- * Generates all client files (map of filename to content) from an OpenAPI document. `analysis` is the one
- * `generateCode` already ran, and `dateAnalysis` is undefined when dates stay strings.
+ * Generates every client file, one per tag, adding each to `files`, which refuse a name an earlier file holds.
+ * `analysis` is the one `generateCode` already ran, and `dateAnalysis` is undefined when dates stay strings. The inline
+ * operation schemas the clients name are declared in `ctx`, for `types.ts` to be rendered from afterwards.
  */
 export const generateClients = (
-  doc: OpenAPIV3.Document,
-  config: Required<CodegenConfig>,
+  ctx: GenerationContext,
   analysis: DocumentAnalysis,
   dateAnalysis: DateAnalysis | undefined,
-): Map<string, string> => {
-  const files = new Map<string, string>();
-  const {clientSuffix: suffix} = config;
+  files: GeneratedFileSet,
+): void => {
+  const {clientSuffix: suffix} = ctx.config;
 
-  const operations = parseOperations(doc, config, analysis, dateAnalysis);
+  const operations = parseOperations(ctx, analysis, dateAnalysis);
   const grouped = groupOperationsByTag(operations);
 
-  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${toKebabCase(tag)}-client.ts`);
   for (const [tag, tagOps] of grouped) {
-    const ops = nameOperationsForTag(tagOps, tag);
+    const ops = nameOperationsForTag(tagOps, tag, analysis.names);
     const layouts = createLayoutPool();
-    const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, config, analysis.generics, layouts);
+    const {code: clientCode, typesUsed, usesDayjs} = generateClientClass(tag, ops, ctx, analysis, layouts);
     const layoutDeclarations = layouts.declarations();
     const formatsDateParams = ops.some((op) => (op.dates?.params.size ?? 0) > 0);
 
@@ -120,9 +113,10 @@ export const generateClients = (
       `Base${suffix}`,
       ...(formatsDateParams ? ['formatDateParam'] : []),
       ...(layoutDeclarations.length > 0 ? ['type DateLayout'] : []),
+      'type RequestOptions',
     ];
     const imports: string[] = [
-      '// Generated by OpenCodegen - do not edit manually',
+      TS_HEADER_LINE,
       '',
       `import { ${baseImports.join(', ')} } from './base.js';`,
     ];
@@ -140,11 +134,9 @@ export const generateClients = (
 
     imports.push('');
 
-    const fileName = fileNames.get(tag)!;
+    const fileName = `${clientNames(analysis.names, tag).fileStem}-client.ts`;
     const layoutBlock = layoutDeclarations.length > 0 ? [...layoutDeclarations, ''] : [];
     const content = [...imports, ...layoutBlock, clientCode, ''].join('\n');
-    files.set(fileName, content);
+    files.add(tagClientFile(tag, fileName, content));
   }
-
-  return files;
 };

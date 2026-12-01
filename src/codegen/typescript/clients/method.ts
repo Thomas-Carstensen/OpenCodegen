@@ -1,30 +1,15 @@
 import type {CodegenConfig} from '../../../config/schema.js';
 import {isArraySchema} from '../../../parser/resolver.js';
+import {firstFreeName, toCamelIdentifier} from '../../naming.js';
 import type {RawParameter} from '../../operations.js';
-import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier} from '../types.js';
-import type {GenericsClassification} from '../../generics.js';
-import {getTypeFromSchema} from './type-resolution.js';
+import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocLines, jsDocText, JS_RESERVED_WORDS} from '../types.js';
 import {generateParamsType, getQueryArrayJoin} from './params.js';
-import {toSafeVarName, type ParsedOperation} from './operations.js';
+import type {ParsedOperation} from './operations.js';
 import type {ParamDateFormat} from './operation-dates.js';
 import type {LayoutPool} from './layouts.js';
 
-/** Request options that can be passed to each method. */
-const REQUEST_OPTIONS_TYPE = '{ headers?: Record<string, string>; signal?: AbortSignal }';
-
 /** Argument names every generated method declares itself, after the spec's positional params. */
 const RESERVED_ARG_NAMES = new Set(['body', 'params', 'headerParams', 'cookieParams', 'requestOptions', 'cookieHeader']);
-
-/**
- * Words JavaScript forbids as a parameter name in strict code, which class bodies and modules always are. A path
- * parameter named `new` or `class` would otherwise be emitted as an argument and fail to parse.
- */
-const JS_RESERVED_WORDS = [
-  'arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
-  'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
-  'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
-  'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
-];
 
 /**
  * Hands out positional argument names in signature order. A name that matches one of the
@@ -34,12 +19,14 @@ const JS_RESERVED_WORDS = [
 const createArgNamer = (): ((preferred: string) => string) => {
   const taken = new Set([...RESERVED_ARG_NAMES, ...JS_RESERVED_WORDS]);
   return (preferred) => {
-    let name = taken.has(preferred) ? `${preferred}Param` : preferred;
-    for (let n = 2; taken.has(name); n++) name = `${preferred}Param${n}`;
+    const name = taken.has(preferred) ? firstFreeName(`${preferred}Param`, taken) : preferred;
     taken.add(name);
     return name;
   };
 };
+
+/** A parameter's wire name as an argument name: `X-Tenant-Id` -> `xTenantId`. */
+const argumentName = (param: RawParameter): string => toCamelIdentifier(param.name, `the ${param.in} parameter name`);
 
 /** The wire string of one parameter value: a date through the base's `formatDateParam`, anything else through `String`. */
 const wireValue = (expr: string, date: ParamDateFormat | undefined): string =>
@@ -83,13 +70,9 @@ const buildPathExpression = (
 };
 
 /** Generates a single client method for an operation; its date layouts are declared once through `layouts`, not inlined. */
-export const generateMethod = (
-  op: ParsedOperation,
-  config: CodegenConfig,
-  generics: GenericsClassification,
-  layouts: LayoutPool,
-): string => {
+export const generateMethod = (op: ParsedOperation, config: CodegenConfig, layouts: LayoutPool): string => {
   const methodName = op.operationId;
+  const typeOf = (param: RawParameter): string => op.paramTypes.get(param)!;
 
   const pathParams = op.parameters.filter((p) => p.in === 'path');
   const queryParams = op.parameters.filter((p) => p.in === 'query');
@@ -111,51 +94,46 @@ export const generateMethod = (
   const positionalNames = new Map<RawParameter, string>();
 
   for (const param of pathParams) {
-    const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
     const preferred = config.propertyNameStyle === 'camelCase' ? toCamelCase(param.name) : param.name;
-    const name = argName(isValidIdentifier(preferred) ? preferred : toSafeVarName(param.name));
+    const name = argName(isValidIdentifier(preferred) ? preferred : argumentName(param));
     positionalNames.set(param, name);
-    args.push(`${name}: ${type}`);
+    args.push(`${name}: ${typeOf(param)}`);
   }
 
   for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
-    const type = param.schema ? getTypeFromSchema(param.schema, config, generics) : 'unknown';
-    const name = argName(toSafeVarName(param.name));
+    const name = argName(argumentName(param));
     positionalNames.set(param, name);
-    args.push(`${name}: ${type}`);
-  }
-
-  const bodyType = op.resolvedBodyType ?? null;
-  if (bodyType) {
-    args.push(`body: ${bodyType}`);
+    args.push(`${name}: ${typeOf(param)}`);
   }
 
   // The grouped query object is only optional when every query parameter is: a required one the caller can leave out
   // compiles and is rejected by the server instead.
-  const paramsType = generateParamsType(op.parameters, config, generics);
+  const paramsType = generateParamsType(op.parameters, op.paramTypes);
+  const paramsRequired = queryParams.some((p) => p.required);
+
+  // A body the spec does not require may be left out: `body?`, or `body: T | undefined` when the required `params`
+  // after it rules out an optional argument.
+  const bodyType = op.resolvedBodyType ?? null;
+  if (bodyType) {
+    if (op.requestBody?.required === true) args.push(`body: ${bodyType}`);
+    else args.push(paramsType && paramsRequired ? `body: ${bodyType} | undefined` : `body?: ${bodyType}`);
+  }
+
   if (paramsType) {
-    args.push(`params${queryParams.some((p) => p.required) ? '' : '?'}: ${paramsType}`);
+    args.push(`params${paramsRequired ? '' : '?'}: ${paramsType}`);
   }
 
   if (optionalHeaderParams.length > 0) {
-    const props = optionalHeaderParams.map((p) => {
-      const type = p.schema ? getTypeFromSchema(p.schema, config, generics) : 'unknown';
-      const key = formatPropertyName(p.name);
-      return `${key}?: ${type}`;
-    });
+    const props = optionalHeaderParams.map((p) => `${formatPropertyName(p.name)}?: ${typeOf(p)}`);
     args.push(`headerParams?: { ${props.join('; ')} }`);
   }
 
   if (optionalCookieParams.length > 0) {
-    const props = optionalCookieParams.map((p) => {
-      const type = p.schema ? getTypeFromSchema(p.schema, config, generics) : 'unknown';
-      const key = formatPropertyName(p.name);
-      return `${key}?: ${type}`;
-    });
+    const props = optionalCookieParams.map((p) => `${formatPropertyName(p.name)}?: ${typeOf(p)}`);
     args.push(`cookieParams?: { ${props.join('; ')} }`);
   }
 
-  args.push(`requestOptions?: ${REQUEST_OPTIONS_TYPE}`);
+  args.push('requestOptions?: RequestOptions');
 
   const paramDates = op.dates?.params ?? new Map<RawParameter, ParamDateFormat>();
   const pathString = buildPathExpression(op.path, op.operationId, pathParams, positionalNames, paramDates);
@@ -185,17 +163,20 @@ export const generateMethod = (
 
   // An absent optional header adds no key, so the object stays a Record<string, string> under `strict`.
   const optionalHeaderEntry = (param: RawParameter): string =>
-    `...(headerParams?.[${quotedKey(param.name)}] !== undefined ? { '${param.name}': ${optionalParamValueExpr(param, 'headerParams')} } : {})`;
+    `...(headerParams?.[${quotedKey(param.name)}] !== undefined ? { ${quotedKey(param.name)}: ${optionalParamValueExpr(param, 'headerParams')} } : {})`;
 
   // Spec-declared headers come before per-request headers, so per-request overrides win.
   const specHeaderLines: string[] = [
-    ...requiredHeaderParams.map((p) => `'${p.name}': ${requiredParamValueExpr(p)}`),
+    ...requiredHeaderParams.map((p) => `${quotedKey(p.name)}: ${requiredParamValueExpr(p)}`),
     ...optionalHeaderParams.map(optionalHeaderEntry),
   ];
 
   // Cookie values are percent-encoded (an array's joined string as one value), matching the C# generator's `Uri.EscapeDataString`.
+  // The name is a string literal of its own, never spliced into a template literal, where `${` in it would run as code.
+  const cookiePair = (p: RawParameter, valueExpr: string): string =>
+    `${quotedKey(`${p.name}=`)} + encodeURIComponent(${valueExpr})`;
   const cookieLines: string[] = [
-    ...requiredCookieParams.map((p) => `\`${p.name}=\${encodeURIComponent(${requiredParamValueExpr(p)})}\``),
+    ...requiredCookieParams.map((p) => cookiePair(p, requiredParamValueExpr(p))),
     ...optionalCookieParams.map((p) => {
       const key = quotedKey(p.name);
       const date = paramDates.get(p);
@@ -204,7 +185,7 @@ export const generateMethod = (
           ? `(cookieParams?.[${key}] as unknown[] | undefined)?.map(String).join(',')`
           : `cookieParams?.[${key}]`;
       const valueExpr = date ? presentDateValueExpr('cookieParams', key, date) : `String(${rawValueExpr})`;
-      return `cookieParams?.[${key}] !== undefined ? \`${p.name}=\${encodeURIComponent(${valueExpr})}\` : ''`;
+      return `cookieParams?.[${key}] !== undefined ? ${cookiePair(p, valueExpr)} : ''`;
     }),
   ];
 
@@ -215,9 +196,9 @@ export const generateMethod = (
     const date = paramDates.get(param);
     if (join === null && !date) return null;
 
-    // Computed access throughout — a wire name like `page-size` is not a valid identifier.
-    const key = quotedKey(param.name);
-    const value = `params[${key}]`;
+    // A plain key and member access for an identifier-shaped name, a quoted one for a wire name like `page-size`.
+    // This runs inside `params ? {...} : undefined`, so `params` is known to be present.
+    const value = isValidIdentifier(param.name) ? `params.${param.name}` : `params[${quotedKey(param.name)}]`;
     const joined = join === null ? '' : `.join(${JSON.stringify(join)})`;
     let serialized: string;
     if (!date) serialized = `(${value} as unknown[]).map(String)${joined}`;
@@ -225,7 +206,7 @@ export const generateMethod = (
     else serialized = wireValue(value, date);
 
     // Only override when the (possibly optional) param is actually present.
-    return `...(params?.[${key}] !== undefined ? { [${key}]: ${serialized} } : {})`;
+    return `...(${value} !== undefined ? { ${formatPropertyName(param.name)}: ${serialized} } : {})`;
   };
 
   const requestOpts: string[] = [];
@@ -244,6 +225,12 @@ export const generateMethod = (
   }
   if (op.responseKind) {
     requestOpts.push(`responseKind: '${op.responseKind}'`);
+  }
+  if (op.emptyBody) {
+    requestOpts.push(`emptyBody: '${op.emptyBody}'`);
+  }
+  if (op.accept) {
+    requestOpts.push(`accept: ${JSON.stringify(op.accept)}`);
   }
   // Layouts are data the base's walker reads, declared once at module level by the pool.
   if (op.dates?.response) requestOpts.push(`responseLayout: ${layouts.reference(op.dates.response)}`);
@@ -271,63 +258,16 @@ export const generateMethod = (
 
   const optsArg = `, { ${requestOpts.join(', ')} }`;
 
-  const jsDocLines: string[] = ['  /**'];
-
-  const mainDescription = op.summary ?? op.description;
-  if (mainDescription) {
-    jsDocLines.push(`   * ${mainDescription}`);
-  }
-
-  if (op.deprecated) {
-    jsDocLines.push('   * @deprecated');
-  }
-
-  for (const param of pathParams) {
-    const name = positionalNames.get(param)!;
-    // A `@param` with no description says nothing the signature does not, so it is left out.
-    if (param.description) jsDocLines.push(`   * @param ${name} - ${param.description}`);
-    // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
-    const paramAny = param as unknown as {example?: unknown; examples?: unknown[]};
-    const paramExample =
-      Array.isArray(paramAny.examples) && paramAny.examples.length > 0
-        ? paramAny.examples[0]
-        : paramAny.example;
-    if (paramExample !== undefined) {
-      jsDocLines.push(`   * @example ${JSON.stringify(paramExample)}`);
-    }
-  }
-
-  if (bodyType && op.requestBody?.description) {
-    jsDocLines.push(`   * @param body - ${op.requestBody.description}`);
-  }
-
-  if (paramsType && queryParams.length > 0) {
-    jsDocLines.push('   * @param params - Query parameters');
-  }
-
-  for (const param of [...requiredHeaderParams, ...requiredCookieParams]) {
-    const varName = positionalNames.get(param)!;
-    if (param.description) jsDocLines.push(`   * @param ${varName} - ${param.description}`);
-  }
-
-  if (optionalHeaderParams.length > 0) {
-    jsDocLines.push('   * @param headerParams - Optional header parameters');
-  }
-
-  if (optionalCookieParams.length > 0) {
-    jsDocLines.push('   * @param cookieParams - Optional cookie parameters');
-  }
-
-  jsDocLines.push('   * @param requestOptions - Optional request configuration');
-
-  if (op.responseType !== 'void') {
-    jsDocLines.push(`   * @returns ${op.responseType}`);
-  }
-
-  jsDocLines.push('   */');
+  const docLines = methodDocLines(op, {
+    positional: [...pathParams, ...requiredHeaderParams, ...requiredCookieParams].map((param) => ({param, name: positionalNames.get(param)!})),
+    hasBody: bodyType !== null,
+    queryParams: paramsType ? queryParams : [],
+    optionalHeaderParams,
+    optionalCookieParams,
+  });
 
   const lines: string[] = [
-    ...jsDocLines,
+    ...docLines,
     `  async ${methodName}(${args.join(', ')}): Promise<${op.responseType}> {`,
     ...(cookieStatement ? [cookieStatement] : []),
     `    return this.request<${op.responseType}>('${op.method.toUpperCase()}', ${pathString}${optsArg});`,
@@ -335,4 +275,65 @@ export const generateMethod = (
   ];
 
   return lines.join('\n');
+};
+
+/** The arguments of a method a JSDoc block documents, in signature order. */
+interface DocumentedArguments {
+  /** Path, required header and required cookie parameters, with the argument names they took. */
+  positional: {param: RawParameter; name: string}[];
+  hasBody: boolean;
+  /** The query parameters of the grouped `params` argument; empty when the method has none. */
+  queryParams: RawParameter[];
+  optionalHeaderParams: RawParameter[];
+  optionalCookieParams: RawParameter[];
+}
+
+/** A JSDoc tag line whose text may run over several lines: the first after `head`, the rest on ` * ` lines of their own. */
+const tagLines = (head: string, text: string): string[] => {
+  const [first = '', ...rest] = jsDocLines(text);
+  // The head can hold a wire name (`params["a*/b"]`), so it is made safe too.
+  return [`   * ${jsDocText(head)}${first}`, ...rest.map((line) => `   * ${line}`)];
+};
+
+/** A grouped argument's member, as a nested `@param` (`params.status`), quoted when its wire name is no identifier. */
+const memberName = (group: string, param: RawParameter): string =>
+  isValidIdentifier(param.name) ? `${group}.${param.name}` : `${group}[${quotedKey(param.name)}]`;
+
+/**
+ * A method's JSDoc block: the summary, then the description, `@deprecated`, an `@param` for every argument (the
+ * spec's description, else what the argument is) with the described members of the grouped arguments nested under
+ * them, and `@returns` with the success response's description when it has one. Every piece of spec text goes
+ * through `jsDocLines`, so a `*\/` in it cannot end the comment and each of its lines keeps its ` * `.
+ */
+const methodDocLines = (op: ParsedOperation, args: DocumentedArguments): string[] => {
+  const lines: string[] = [];
+  const paragraphs = [op.summary, op.description].filter((text, i, all): text is string => !!text && all.indexOf(text) === i);
+  paragraphs.forEach((text, i) => {
+    if (i > 0) lines.push('   *');
+    lines.push(...jsDocLines(text).map((line) => `   * ${line}`));
+  });
+  if (op.deprecated) lines.push('   * @deprecated');
+
+  for (const {param, name} of args.positional) {
+    lines.push(...tagLines(`@param ${name} - `, param.description || `The ${param.in} parameter '${param.name}'.`));
+    if (param.exampleValue !== undefined) lines.push(...tagLines('@example ', JSON.stringify(param.exampleValue)));
+  }
+  if (args.hasBody) lines.push(...tagLines('@param body - ', op.requestBody?.description || 'The request body.'));
+
+  const grouped: [string, string, RawParameter[]][] = [
+    ['params', 'Query parameters', args.queryParams],
+    ['headerParams', 'Optional header parameters', args.optionalHeaderParams],
+    ['cookieParams', 'Optional cookie parameters', args.optionalCookieParams],
+  ];
+  for (const [group, text, params] of grouped) {
+    if (params.length === 0) continue;
+    lines.push(`   * @param ${group} - ${text}`);
+    for (const param of params) {
+      if (param.description) lines.push(...tagLines(`@param ${memberName(group, param)} - `, param.description));
+    }
+  }
+  lines.push('   * @param requestOptions - Optional request configuration');
+
+  if (op.returnsDescription) lines.push(...tagLines('@returns ', op.returnsDescription));
+  return ['  /**', ...lines, '   */'];
 };

@@ -1,7 +1,18 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, extractRefName, getNonNullTypes, isNullBranch, schemaRef, withType} from '../../parser/resolver.js';
+import {
+  isRef,
+  extractRefName,
+  getNonNullTypes,
+  hasFixedProperties,
+  isNullBranch,
+  mergeAllOf,
+  schemaRef,
+  withType,
+  type MergedPropertiesOf,
+} from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
+import {TS_HEADER_LINE} from '../file-headers.js';
 
 /** The two string formats the type emitter turns into a date object. */
 export type DateKind = 'date' | 'date-time';
@@ -144,8 +155,13 @@ const unresolvableUnion = (location: string, branch: string): Error =>
  * Records where every schema's `date` and `date-time` values sit, following the shapes the type
  * emitter turns into dates. Whether a schema reaches a date is a fixpoint over all schemas, so
  * mutually recursive schemas are judged together. Throws for a date the walk cannot place.
+ * `mergedProperties` is the run's merge of each component schema through its `allOf`.
  */
-export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsClassification): DateAnalysis => {
+export const analyzeDateLayouts = (
+  doc: OpenAPIV3.Document,
+  generics: GenericsClassification,
+  mergedProperties: MergedPropertiesOf,
+): DateAnalysis => {
   const schemas = doc.components?.schemas ?? {};
   // Concrete instantiations are never stored: each reference to one names its template instead.
   const names = Object.keys(schemas).filter((name) => !generics.concreteInstantiations.has(name));
@@ -176,7 +192,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     }
 
     if ((schema as Schema31).const !== undefined || schema.enum) return null;
-    if (schema.allOf) return analyseAllOf(schema.allOf, scope);
+    if (schema.allOf) return analyseAllOf(schema, schema.allOf, scope);
 
     const variants = schema.oneOf ?? schema.anyOf;
     if (variants) return analyseUnion(schema, variants, scope);
@@ -222,12 +238,44 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
     return analysed(layout, {...reach, params: new Set(args.flatMap((arg) => (arg ? [...arg.params] : [])))});
   };
 
-  const analyseAllOf = (members: Schema[], scope: Scope): Analysed | null => {
+  /**
+   * The members, and the schema's own properties beside the `allOf`, which the type emitter declares too. When an own
+   * property (or an inline member's) replaces a referenced member's, the type emitter omits the member's declaration,
+   * so the member's layout cannot be applied whole: the merged property list, own declarations last, is used instead.
+   */
+  const analyseAllOf = (schema: OpenAPIV3.SchemaObject, members: Schema[], scope: Scope): Analysed | null => {
+    if (replacesMemberProperty(schema, members)) {
+      const merged = mergeAllOf(doc, '', schema);
+      const properties = Object.fromEntries(merged.map((property) => [property.name, property.schema]));
+      return analyseObject({properties, additionalProperties: schema.additionalProperties}, scope);
+    }
+    const ownProperties = hasFixedProperties(schema) ? analyseObject({properties: schema.properties}, scope) : null;
     const reached = members
       .map((member, index) => analyse(member, {...scope, location: `${scope.location}.allOf[${index}]`}))
+      .concat(ownProperties)
       .filter((member) => member !== null);
     if (reached.length <= 1) return reached[0] ?? null;
     return {layout: {kind: 'all', members: reached.map((member) => member.layout)}, ...mergeReach(reached)};
+  };
+
+  /**
+   * Whether a property the schema or an inline member declares is also one a referenced member declares. It depends
+   * on the document alone, so it is worked out once per schema, not on every pass of the fixpoint.
+   */
+  const replacing = new WeakMap<OpenAPIV3.SchemaObject, boolean>();
+  const replacesMemberProperty = (schema: OpenAPIV3.SchemaObject, members: Schema[]): boolean => {
+    const known = replacing.get(schema);
+    if (known !== undefined) return known;
+    const own = new Set([
+      ...Object.keys(schema.properties ?? {}),
+      ...members.flatMap((member) => (isRef(member) ? [] : Object.keys(member.properties ?? {}))),
+    ]);
+    const replaces = members.some((member) => {
+      const name = isRef(member) ? extractRefName(member.$ref) : null;
+      return name !== null && mergedProperties(name).some((property) => own.has(property.name));
+    });
+    replacing.set(schema, replaces);
+    return replaces;
   };
 
   const analyseUnion = (schema: OpenAPIV3.SchemaObject, variants: Schema[], scope: Scope): Analysed | null => {
@@ -327,7 +375,7 @@ export const analyzeDateLayouts = (doc: OpenAPIV3.Document, generics: GenericsCl
 /** The generated `dates.ts`: the layout map the base client walks. Its `DateLayout` type lives in the generated base. */
 export const renderDateLayoutsFile = (layouts: Map<string, DateLayout>): string =>
   [
-    '// Generated by OpenCodegen - do not edit manually',
+    TS_HEADER_LINE,
     '',
     "import type { DateLayout } from './base.js';",
     '',

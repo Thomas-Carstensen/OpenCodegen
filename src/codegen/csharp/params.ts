@@ -2,6 +2,13 @@ import {formatCsharpStringLiteral} from './identifiers.js';
 import {isArraySchema} from '../../parser/resolver.js';
 import {getQueryArrayEncoding, type RawParameter} from '../operations.js';
 import {isValueTypeWire, type ParamWire, type WireValue} from './type-map.js';
+import {INVARIANT_CULTURE} from './bcl.js';
+
+/** `global::System.Uri.EscapeDataString(value)`. */
+const escapeData = (value: string): string => `global::System.Uri.EscapeDataString(${value})`;
+
+/** `items.Select(lambda)`, as the static call, since no generated file imports `System.Linq` for the extension. */
+const select = (items: string, lambda: string): string => `global::System.Linq.Enumerable.Select(${items}, ${lambda})`;
 
 /**
  * Query/header/cookie parameter serialization for the C# generator, matching the TS
@@ -42,21 +49,23 @@ export const getQueryArrayJoin = (param: RawParameter, operationId: string): str
  * bare `.ToString()`: that uses `CurrentCulture`, so on a da-DK machine a double serializes
  * as "1,5" and a DateTimeOffset as "22-08-2026 12:00:00 +02:00" — both rejected or misparsed
  * by the server. Dates get their ISO-8601 round-trip formats. A boolean is no call at all: it is rendered as JSON's
- * `true`/`false` by `booleanWire`, which neither allocates nor depends on the culture.
+ * `true`/`false` by `booleanWire`, which neither allocates nor depends on the culture. A string is no call either,
+ * since it already is its wire string.
  */
-const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format'], 'object' | 'boolean'>): string => {
+const scalarCall = (format: Exclude<Extract<WireValue, {kind: 'scalar'}>['format'], 'object' | 'boolean' | 'string'>): string => {
   switch (format) {
     case 'date-time':
-      return '.ToString("O", CultureInfo.InvariantCulture)';
+      return `.ToString("O", ${INVARIANT_CULTURE})`;
     case 'date':
-      return '.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)';
+      return `.ToString("yyyy-MM-dd", ${INVARIANT_CULTURE})`;
     case 'uuid':
       // "D" (hyphenated lowercase) is the wire format; it is culture-independent, and spelled out so a change of default cannot alter it.
       return '.ToString("D")';
-    case 'string':
-      return '.ToString()';
+    case 'timespan':
+      // "c" is the invariant constant format ([-][d.]hh:mm:ss[.fffffff]), the one ASP.NET reads and writes.
+      return '.ToString("c")';
     case 'number':
-      return '.ToString(CultureInfo.InvariantCulture)';
+      return `.ToString(${INVARIANT_CULTURE})`;
   }
 };
 
@@ -75,12 +84,13 @@ export const wireExprNonNull = (value: string, wire: WireValue, declaredNullable
   const unwrapped = declaredNullable && isValueTypeWire(wire) ? `${value}.Value` : value;
   switch (wire.kind) {
     case 'int-enum':
-      return `((int)${unwrapped}).ToString(CultureInfo.InvariantCulture)`;
+      return `((int)${unwrapped}).ToString(${INVARIANT_CULTURE})`;
     case 'string-enum':
       return `${wire.converter}.ToWire(${unwrapped})`;
     case 'scalar':
-      if (wire.format === 'object') return `(Convert.ToString(${value}, CultureInfo.InvariantCulture) ?? string.Empty)`;
+      if (wire.format === 'object') return `(global::System.Convert.ToString(${value}, ${INVARIANT_CULTURE}) ?? string.Empty)`;
       if (wire.format === 'boolean') return booleanWire(unwrapped);
+      if (wire.format === 'string') return value;
       return `${unwrapped}${scalarCall(wire.format)}`;
   }
 };
@@ -93,8 +103,9 @@ export const wireExprNullable = (value: string, wire: WireValue): string => {
       return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
     case 'scalar':
       // `Convert.ToString(null, ...)` is "", not null, which would send an omitted parameter as `name=`.
-      if (wire.format === 'object') return `(${value} is null ? null : Convert.ToString(${value}, CultureInfo.InvariantCulture))`;
+      if (wire.format === 'object') return `(${value} is null ? null : global::System.Convert.ToString(${value}, ${INVARIANT_CULTURE}))`;
       if (wire.format === 'boolean') return `(${value} is null ? null : ${wireExprNonNull(value, wire, true)})`;
+      if (wire.format === 'string') return value;
       return `${value}?${scalarCall(wire.format)}`;
   }
 };
@@ -103,16 +114,24 @@ export const wireExprNullable = (value: string, wire: WireValue): string => {
 const elementExpr = (wire: ParamWire): string =>
   wire.itemNullable ? `${wireExprNullable('x', wire.value)} ?? string.Empty` : wireExprNonNull('x', wire.value, false);
 
-/** Lambda rendering one array element to its wire string. */
-const elementLambda = (wire: ParamWire): string => `x => ${elementExpr(wire)}`;
+/** Whether an array's elements already are their wire strings: non-null `string`s, which need no `Select`. */
+const elementsAreWireStrings = (wire: ParamWire): boolean =>
+  !wire.itemNullable && wire.value.kind === 'scalar' && wire.value.format === 'string';
 
-/** `string.Join(sep, items.Select(...))` expression; `value` must be non-null here. */
+/** The array's elements as wire strings: the list itself when they already are, else `items.Select(...)`. */
+const wireStrings = (varName: string, wire: ParamWire): string =>
+  elementsAreWireStrings(wire) ? varName : select(varName, `x => ${elementExpr(wire)}`);
+
+/** `string.Join(sep, ...)` expression; `value` must be non-null here. */
 const arrayJoinExpr = (varName: string, sep: string, wire: ParamWire): string =>
-  `string.Join(${formatCsharpStringLiteral(sep)}, ${varName}.Select(${elementLambda(wire)}))`;
+  `string.Join(${formatCsharpStringLiteral(sep)}, ${wireStrings(varName, wire)})`;
 
-/** `items.Select(...)` expression (each item stringified) for the default explode-per-item case. */
-const arraySelectExpr = (varName: string, nullable: boolean, wire: ParamWire): string =>
-  `${varName}${nullable ? '?' : ''}.Select(${elementLambda(wire)})`;
+/** The elements as wire strings for the default explode-per-item case, null for a null list. */
+const arraySelectExpr = (varName: string, nullable: boolean, wire: ParamWire): string => {
+  if (elementsAreWireStrings(wire)) return varName;
+  const selected = wireStrings(varName, wire);
+  return nullable ? `(${varName} is null ? null : ${selected})` : selected;
+};
 
 /**
  * Wire-string expression for a header or cookie value that is already past its null guard:
@@ -138,8 +157,8 @@ export const pathSegmentExpr = (
   wire: ParamWire,
 ): string =>
   isArraySchema(param.resolvedSchema)
-    ? `string.Join(",", ${varName}.Select(x => Uri.EscapeDataString(${elementExpr(wire)})))`
-    : `Uri.EscapeDataString(${wireExprNonNull(varName, wire.value, declaredNullable)})`;
+    ? `string.Join(",", ${select(varName, `x => ${escapeData(elementExpr(wire))}`)})`
+    : escapeData(wireExprNonNull(varName, wire.value, declaredNullable));
 
 /**
  * Build the statement appending one query parameter to the `query` list-builder. Always
@@ -183,6 +202,21 @@ export const buildHeaderAppendLines = (
 };
 
 /**
+ * Build the statement(s) adding one `Content-*` header parameter to the request body's headers, the only place .NET
+ * accepts it. `BaseClient.AddContentHeader` skips it when an optional body was left null and throws, naming the
+ * header, when the value is rejected.
+ */
+export const buildContentHeaderLines = (
+  param: RawParameter,
+  varName: string,
+  nullable: boolean,
+  wire: ParamWire,
+): string[] => {
+  const line = `AddContentHeader(request, ${formatCsharpStringLiteral(param.name)}, ${paramWireExpr(param, varName, nullable, wire)});`;
+  return nullable ? [`if (${varName} is not null) ${line}`] : [line];
+};
+
+/**
  * Build the statement(s) pushing one cookie parameter's `name=value` fragment onto a
  * `cookieParts` list, later joined with `; ` into a single `Cookie` header — same wire
  * shape as the TS generator, value percent-encoded. Array cookie values only ever join
@@ -195,6 +229,6 @@ export const buildCookiePartLines = (
   wire: ParamWire,
 ): string[] => {
   const namePrefix = formatCsharpStringLiteral(`${param.name}=`);
-  const line = `cookieParts.Add(${namePrefix} + Uri.EscapeDataString(${paramWireExpr(param, varName, nullable, wire)}));`;
+  const line = `cookieParts.Add(${namePrefix} + ${escapeData(paramWireExpr(param, varName, nullable, wire))});`;
   return nullable ? [`if (${varName} is not null) ${line}`] : [line];
 };

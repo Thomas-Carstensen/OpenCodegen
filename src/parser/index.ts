@@ -2,13 +2,13 @@ import {readFileSync} from 'node:fs';
 import {extname} from 'node:path';
 import {parse as parseYaml} from 'yaml';
 import type {OpenAPIV3} from 'openapi-types';
+import {convertSwagger2, loadSwagger2Converter, type Swagger2ConverterLoader} from './swagger2.js';
 
 export type {OpenAPIV3} from 'openapi-types';
 export {resolveRef, resolveIfRef, isRef} from './resolver.js';
 
-const isUrl = (source: string): boolean => {
-  return source.startsWith('http://') || source.startsWith('https://');
-};
+/** Whether a spec source is an `http(s)://` URL rather than a file path. */
+export const isUrl = (source: string): boolean => source.startsWith('http://') || source.startsWith('https://');
 
 /** Determine format from content-type header or URL/path extension; throws if it can't. */
 const getFormat = (source: string, contentType?: string): 'json' | 'yaml' => {
@@ -48,8 +48,14 @@ const parseContent = (content: string, format: 'json' | 'yaml'): unknown => {
   return parseYaml(content);
 };
 
-/** Parse an OpenAPI spec from a file path or URL (JSON or YAML). */
-export const parseOpenApiSpec = async (source: string): Promise<OpenAPIV3.Document> => {
+/**
+ * Parse an OpenAPI spec from a file path or URL (JSON or YAML). A Swagger 2.0 document is converted to OpenAPI 3.0 in
+ * memory through `swagger2openapi` when that is installed; `loadConverter` exists so a test can pretend it is not.
+ */
+export const parseOpenApiSpec = async (
+  source: string,
+  loadConverter: Swagger2ConverterLoader = loadSwagger2Converter,
+): Promise<OpenAPIV3.Document> => {
   let content: string;
   let contentType: string | undefined;
 
@@ -62,12 +68,17 @@ export const parseOpenApiSpec = async (source: string): Promise<OpenAPIV3.Docume
   }
 
   const format = getFormat(source, contentType);
-  const doc = parseContent(content, format);
+  const parsed = parseContent(content, format);
+  const doc = isSwagger2(parsed) ? await convertSwagger2(parsed, loadConverter) : parsed;
 
   validateOpenApiDoc(doc);
 
   return doc as OpenAPIV3.Document;
 };
+
+/** A document that declares `swagger: "2.0"`, the one Swagger version `swagger2openapi` converts. */
+const isSwagger2 = (doc: unknown): doc is object =>
+  typeof doc === 'object' && doc !== null && (doc as {swagger?: unknown}).swagger === '2.0';
 
 /**
  * Validate that the document looks like an OpenAPI 3.0+ spec.
@@ -80,7 +91,7 @@ const validateOpenApiDoc = (doc: unknown): void => {
 
   const obj = doc as Record<string, unknown>;
 
-  // Swagger 2.0 is a common mistake - give a specific conversion hint
+  // A Swagger version other than 2.0 (2.0 itself was converted above) gets a specific conversion hint.
   if (typeof obj['swagger'] === 'string') {
     throw new Error(
       `Invalid OpenAPI document: this is a Swagger ${obj['swagger']} (OpenAPI 2.x) spec, ` +

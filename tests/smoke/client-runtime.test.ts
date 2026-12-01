@@ -38,6 +38,59 @@ const spec: OpenAPIV3.Document = {
       },
     },
     '/ping': {get: {tags: ['things'], operationId: 'ping', responses: {'200': {description: 'OK'}}}},
+    '/image': {
+      post: {
+        tags: ['things'],
+        operationId: 'uploadImage',
+        requestBody: {required: true, content: {'image/*': {schema: {type: 'string', format: 'binary'}}}},
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+    '/report': {
+      get: {
+        tags: ['things'],
+        operationId: 'getReport',
+        responses: {
+          '200': {
+            description: 'OK',
+            content: {
+              'application/xml': {schema: {$ref: '#/components/schemas/Owner'}},
+              'application/json': {schema: {$ref: '#/components/schemas/Owner'}},
+              'application/problem+json': {schema: {$ref: '#/components/schemas/Owner'}},
+            },
+          },
+        },
+      },
+    },
+    '/maybe': {
+      get: {
+        tags: ['things'],
+        operationId: 'getMaybe',
+        responses: {'200': {description: 'OK', content: {'application/json': {schema: {oneOf: [{type: 'null'}, {$ref: '#/components/schemas/Owner'}]} as OpenAPIV3.SchemaObject}}}},
+      },
+    },
+    '/partial': {get: {tags: ['things'], operationId: 'getPartial', responses: {'206': {description: 'Partial', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
+    '/ranged': {get: {tags: ['things'], operationId: 'getRanged', responses: {'2XX': {description: 'OK', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
+    '/fallback': {get: {tags: ['things'], operationId: 'getFallback', responses: {default: {description: 'Any', content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}}}}},
+    '/notes': {
+      patch: {
+        tags: ['things'],
+        operationId: 'patchNote',
+        requestBody: {content: {'application/json': {schema: {$ref: '#/components/schemas/Owner'}}}},
+        responses: {'204': {description: 'OK'}},
+      },
+    },
+    '/forms': {
+      post: {
+        tags: ['things'],
+        operationId: 'postForm',
+        requestBody: {
+          required: true,
+          content: {'multipart/form-data': {schema: {type: 'object', properties: {day: {type: 'string', format: 'date'}, at: {type: 'string', format: 'date-time'}}}}},
+        },
+        responses: {'204': {description: 'OK'}},
+      },
+    },
     '/pets/{new}': {
       patch: {
         tags: ['things'],
@@ -86,11 +139,21 @@ interface ThingsClient {
   upload(body: Blob): Promise<undefined>;
   patchPet(newParam: string, body: Array<{op?: string}>, requestOptions?: {headers?: Record<string, string>}): Promise<undefined>;
   getPet(): Promise<Record<string, unknown>>;
+  uploadImage(body: Blob): Promise<undefined>;
+  getReport(requestOptions?: {headers?: Record<string, string>; signal?: AbortSignal}): Promise<Record<string, unknown>>;
+  getMaybe(): Promise<Record<string, unknown> | null | undefined>;
+  getPartial(): Promise<Record<string, unknown>>;
+  getRanged(): Promise<Record<string, unknown>>;
+  getFallback(): Promise<Record<string, unknown>>;
+  patchNote(body?: Record<string, unknown>): Promise<undefined>;
+  postForm(body: {day?: unknown; at?: unknown}): Promise<undefined>;
 }
 type ThingsClientClass = new (config: {
   baseUrl: string;
   headers?: Record<string, string>;
   reviver?: (key: string, value: unknown) => unknown;
+  fetch?: typeof fetch;
+  requestInit?: RequestInit;
 }) => ThingsClient;
 
 interface CaughtError extends Error {
@@ -137,9 +200,10 @@ afterAll(() => {
 describe('reading a success response by its content type', () => {
   let client: ThingsClient;
 
+  // Generating, formatting and importing a client outlasts bun's 5s hook default on a loaded machine.
   beforeAll(async () => {
     client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-  });
+  }, 60_000);
 
   test('a declared binary type such as .xlsx is returned as a Blob, not parsed as JSON', async () => {
     stubFetch(new Uint8Array([80, 75, 3, 4]), {headers: {'content-type': XLSX}});
@@ -256,6 +320,25 @@ describe('reading a success response by its content type', () => {
     expect([noContent, emptyJson, bare]).toEqual([undefined, undefined, undefined]);
   });
 
+  test('an empty body for a JSON response declared non-nullable is an ApiError carrying the status, as in C#', async () => {
+    stubFetch(null, {status: 204});
+    const noContent = await caught(client.getPet());
+
+    stubFetch('', {status: 200, headers: {'content-type': 'application/json'}});
+    const emptyJson = await caught(client.getPet());
+
+    expect(noContent.name).toBe('ApiError');
+    expect(noContent.status).toBe(204);
+    expect(noContent.message).toBe('HTTP 204: the response body was empty, but the response is declared non-nullable.');
+    expect(emptyJson.status).toBe(200);
+  });
+
+  test("an empty body for a nullable JSON response is null under nullableType 'null'", async () => {
+    stubFetch(null, {status: 204});
+
+    expect(await client.getMaybe()).toBeNull();
+  });
+
   test('a JSON content type with parameters, or a +json suffix, is parsed', async () => {
     stubJson({name: 'rex'}, 200, 'application/json; charset=utf-8');
     const plain = await client.getPet();
@@ -282,6 +365,14 @@ describe('nullableType', () => {
     expect(pet.tags).toEqual(['a', undefined]);
     expect((pet.owner as Record<string, unknown>).name).toBeUndefined();
     expect(error.body!.title).toBeUndefined();
+  });
+
+  test("'undefined' reads an empty body for a nullable JSON response as undefined", async () => {
+    const client = new (await generateClient({nullableType: 'undefined'}))({baseUrl: 'https://api.test'});
+
+    stubFetch(null, {status: 204});
+
+    expect(await client.getMaybe()).toBeUndefined();
   });
 
   test("'null' leaves a parsed null as it is", async () => {
@@ -354,33 +445,78 @@ describe('the request URL', () => {
   });
 });
 
-describe('a binary request body', () => {
-  test('is sent as the Blob itself, with its own type as the Content-Type', async () => {
-    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-    let sent: RequestInit | undefined;
-    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-      sent = init;
-      return new Response(null, {status: 204});
-    }) as unknown as typeof fetch;
+/** Answers every request with `response` (a 204 by default) and records what was sent. */
+const recordRequests = (response: () => Response = () => new Response(null, {status: 204})): {url: string; init: RequestInit}[] => {
+  const sent: {url: string; init: RequestInit}[] = [];
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    sent.push({url: String(url), init: init ?? {}});
+    return response();
+  }) as unknown as typeof fetch;
+  return sent;
+};
 
-    const file = new Blob([new Uint8Array([1, 2, 3])], {type: 'image/png'});
-    await client.upload(file);
+const sentHeaders = (request: {init: RequestInit}): Record<string, string> => request.init.headers as Record<string, string>;
 
-    expect(sent!.body).toBe(file);
-    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('image/png');
+describe('fetch and requestInit in the config', () => {
+  test('requests go through the configured fetch, with the requestInit defaults such as credentials', async () => {
+    const globalCalls = recordRequests();
+    const sent: RequestInit[] = [];
+    const client = new (await generateClient({}))({
+      baseUrl: 'https://api.test',
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        sent.push(init ?? {});
+        return new Response('{}', {headers: {'content-type': 'application/json'}});
+      }) as typeof fetch,
+      requestInit: {credentials: 'include', cache: 'no-store', method: 'POST', headers: {'X-Ignored': '1'}},
+    });
+
+    await client.getReport();
+
+    expect(globalCalls).toEqual([]);
+    expect(sent[0]!.credentials).toBe('include');
+    expect(sent[0]!.cache).toBe('no-store');
+    expect(sent[0]!.method).toBe('GET');
+    expect(sent[0]!.headers).not.toHaveProperty('X-Ignored');
   });
 
-  test('without a type of its own, is sent with the declared content type', async () => {
-    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-    let sent: RequestInit | undefined;
-    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-      sent = init;
-      return new Response(null, {status: 204});
-    }) as unknown as typeof fetch;
+  test("a request's own signal wins over the requestInit one, which applies when the request passes none", async () => {
+    const sent = recordRequests(() => new Response('{}', {headers: {'content-type': 'application/json'}}));
+    const configured = new AbortController().signal;
+    const own = new AbortController().signal;
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test', requestInit: {signal: configured}});
 
-    await client.upload(new Blob([new Uint8Array([1])]));
+    await client.getReport({signal: own});
+    await client.getReport();
 
-    expect((sent!.headers as Record<string, string>)['Content-Type']).toBe('application/octet-stream');
+    expect(sent.map((request) => request.init.signal)).toEqual([own, configured]);
+  });
+});
+
+describe('a binary request body', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  }, 60_000);
+
+  test('is sent as the Blob itself, with the declared content type rather than its own', async () => {
+    const sent = recordRequests();
+    const file = new Blob([new Uint8Array([1, 2, 3])], {type: 'application/pdf'});
+
+    await client.upload(file);
+
+    expect(sent[0]!.init.body).toBe(file);
+    expect(sentHeaders(sent[0]!)['Content-Type']).toBe('application/octet-stream');
+  });
+
+  test('declared as a wildcard, is sent with its own type, and with none when it has none', async () => {
+    const sent = recordRequests();
+
+    await client.uploadImage(new Blob([new Uint8Array([1])], {type: 'image/png'}));
+    await client.uploadImage(new Blob([new Uint8Array([1])]));
+
+    expect(sentHeaders(sent[0]!)['Content-Type']).toBe('image/png');
+    expect(Object.keys(sentHeaders(sent[1]!)).some((name) => name.toLowerCase() === 'content-type')).toBe(false);
   });
 });
 
@@ -412,7 +548,7 @@ describe('a JSON request body with a declared content type', () => {
 });
 
 describe('a Content-Type set in the config', () => {
-  const sentHeaders = async (call: (client: ThingsClient) => Promise<unknown>): Promise<Record<string, string>> => {
+  const headersSentBy = async (call: (client: ThingsClient) => Promise<unknown>): Promise<Record<string, string>> => {
     const client = new (await generateClient({}))({baseUrl: 'https://api.test', headers: {'content-type': 'application/json'}});
     let sent: RequestInit | undefined;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -424,14 +560,100 @@ describe('a Content-Type set in the config', () => {
   };
 
   test('gives way to a declared JSON type, leaving one Content-Type header', async () => {
-    const headers = await sentHeaders((client) => client.patchPet('a', [{op: 'replace'}]));
+    const headers = await headersSentBy((client) => client.patchPet('a', [{op: 'replace'}]));
     expect(Object.keys(headers).filter((name) => name.toLowerCase() === 'content-type')).toEqual(['Content-Type']);
     expect(headers['Content-Type']).toBe('application/json-patch+json');
   });
 
-  test("gives way to a Blob's own type", async () => {
-    const headers = await sentHeaders((client) => client.upload(new Blob([new Uint8Array([1])], {type: 'image/png'})));
-    expect(headers['Content-Type']).toBe('image/png');
+  test("gives way to a declared binary type, and to a Blob's own type under a wildcard", async () => {
+    const declared = await headersSentBy((client) => client.upload(new Blob([new Uint8Array([1])], {type: 'image/png'})));
+    const wildcard = await headersSentBy((client) => client.uploadImage(new Blob([new Uint8Array([1])], {type: 'image/png'})));
+    expect([declared['Content-Type'], wildcard['Content-Type']]).toEqual(['application/octet-stream', 'image/png']);
+  });
+});
+
+describe('the Accept header', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  }, 60_000);
+
+  const acceptOf = (request: {init: RequestInit}): string | undefined => sentHeaders(request)['Accept'];
+
+  test('lists only the JSON types of a response that also offers XML, in declared order', async () => {
+    const sent = recordRequests(() => new Response('{}', {headers: {'content-type': 'application/json'}}));
+
+    await client.getReport();
+
+    expect(acceptOf(sent[0]!)).toBe('application/json, application/problem+json');
+  });
+
+  test('is the declared type of a binary or text response, and absent when nothing is declared', async () => {
+    const sent = recordRequests();
+
+    await client.getSheet();
+    await client.getNote();
+    await client.ping();
+
+    expect(sent.map(acceptOf)).toEqual([XLSX, 'text/plain', undefined]);
+  });
+
+  test('a per-request Accept, and one from the config, override the declared one', async () => {
+    const sent = recordRequests(() => new Response('{}', {headers: {'content-type': 'application/json'}}));
+    const configured = new (await generateClient({}))({baseUrl: 'https://api.test', headers: {accept: 'application/xml'}});
+
+    await client.getReport({headers: {Accept: 'text/csv'}});
+    await configured.getReport();
+
+    expect(acceptOf(sent[0]!)).toBe('text/csv');
+    expect(sentHeaders(sent[1]!)).toEqual({accept: 'application/xml'});
+  });
+});
+
+describe('success codes', () => {
+  let client: ThingsClient;
+
+  beforeAll(async () => {
+    client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+  }, 60_000);
+
+  test('a body declared under 206, under 2XX, or under a default declared alone is returned', async () => {
+    recordRequests(() => new Response('{"name":"rex"}', {status: 206, headers: {'content-type': 'application/json'}}));
+    const partial = await client.getPartial();
+    recordRequests(() => new Response('{"name":"tom"}', {status: 201, headers: {'content-type': 'application/json'}}));
+    const ranged = await client.getRanged();
+    recordRequests(() => new Response('{"name":"bo"}', {status: 200, headers: {'content-type': 'application/json'}}));
+    const fallback = await client.getFallback();
+
+    expect([partial.name, ranged.name, fallback.name]).toEqual(['rex', 'tom', 'bo']);
+  });
+});
+
+describe('an optional request body', () => {
+  test('may be left out, and then nothing is sent and no Content-Type is set', async () => {
+    const client = new (await generateClient({}))({baseUrl: 'https://api.test'});
+    const sent = recordRequests();
+
+    await client.patchNote();
+    await client.patchNote({name: 'rex'});
+
+    expect(sent[0]!.init.body).toBeUndefined();
+    expect(Object.keys(sentHeaders(sent[0]!))).toEqual([]);
+    expect(sent[1]!.init.body).toBe('{"name":"rex"}');
+  });
+});
+
+describe('a multipart body with dates', () => {
+  test("sends a format: date field as its local YYYY-MM-DD and a date-time field as ISO (dateType 'Date')", async () => {
+    const client = new (await generateClient({dateType: 'Date'}))({baseUrl: 'https://api.test'});
+    const sent = recordRequests();
+    const at = new Date(Date.UTC(2026, 10, 30, 23, 30));
+
+    await client.postForm({day: new Date(2026, 10, 30, 23, 30), at});
+
+    const form = sent[0]!.init.body as FormData;
+    expect([form.get('day'), form.get('at')]).toEqual(['2026-11-30', at.toISOString()]);
   });
 });
 
@@ -440,7 +662,7 @@ describe('an error carries the server text', () => {
 
   beforeAll(async () => {
     client = new (await generateClient({}))({baseUrl: 'https://api.test'});
-  });
+  }, 60_000);
 
   test('the message ends with the response text and the typed body is still parsed', async () => {
     stubJson({title: 'Name is required'}, 400, 'application/problem+json');

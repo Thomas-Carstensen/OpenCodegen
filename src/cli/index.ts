@@ -13,6 +13,9 @@ const main = async (): Promise<void> => {
       help: {type: 'boolean', short: 'h'},
       version: {type: 'boolean', short: 'v'},
       config: {type: 'string', short: 'c'},
+      source: {type: 'string'},
+      target: {type: 'string'},
+      'no-clean': {type: 'boolean'},
       verbose: {type: 'boolean'},
     },
     allowPositionals: true,
@@ -28,7 +31,13 @@ const main = async (): Promise<void> => {
     process.exit(0);
   }
 
-  await generate({config: values.config, verbose: values.verbose});
+  await generate({
+    config: values.config,
+    verbose: values.verbose,
+    source: values.source,
+    target: values.target,
+    clean: !values['no-clean'],
+  });
 };
 
 main();

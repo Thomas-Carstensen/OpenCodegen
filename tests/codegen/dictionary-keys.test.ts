@@ -29,10 +29,15 @@ const BILLING_REF = '#/components/schemas/MeterBillingType';
 const propertyDoc = (dictionary: unknown, schemas: Record<string, unknown> = {}): OpenAPIV3.Document =>
   createDoc({...schemas, Summary: {type: 'object', properties: {counts: dictionary}}});
 
+const keyEnumsOf = (doc: OpenAPIV3.Document) => resolveDictionaryKeys(doc).keyEnums;
+
+/** A dictionary keyed by NSwag's `x-dictionaryKey` object. */
+const nswagKeyedBy = (ref: string) => ({type: 'object', 'x-dictionaryKey': {$ref: ref}, additionalProperties: {type: 'integer'}});
+
 describe('resolveDictionaryKeys', () => {
   describe('valid extension', () => {
     test('resolves the key enum by name with its member names', () => {
-      const keys = resolveDictionaryKeys(propertyDoc(keyedBy(BILLING_REF)));
+      const keys = keyEnumsOf(propertyDoc(keyedBy(BILLING_REF)));
 
       expect([...keys.values()]).toEqual([{name: 'MeterBillingType', memberNames: ['Billing', 'Bi']}]);
     });
@@ -42,19 +47,19 @@ describe('resolveDictionaryKeys', () => {
         Level: {type: ['integer', 'null'], enum: [0, null, 1], 'x-enum-varnames': ['Low', 'None', 'High']},
       });
 
-      expect(resolveDictionaryKeys(doc).get('Level')?.memberNames).toEqual(['Low', 'High']);
+      expect(keyEnumsOf(doc).get('Level')?.memberNames).toEqual(['Low', 'High']);
     });
 
     test('additionalProperties: true counts as a dictionary', () => {
       const doc = propertyDoc(keyedBy(BILLING_REF, {additionalProperties: true}));
 
-      expect(resolveDictionaryKeys(doc).has('MeterBillingType')).toBe(true);
+      expect(keyEnumsOf(doc).has('MeterBillingType')).toBe(true);
     });
 
     test('the 3.1 nullable form type: [object, null] keeps the extension', () => {
       const doc = propertyDoc(keyedBy(BILLING_REF, {type: ['object', 'null']}));
 
-      expect(resolveDictionaryKeys(doc).has('MeterBillingType')).toBe(true);
+      expect(keyEnumsOf(doc).has('MeterBillingType')).toBe(true);
     });
 
     test('finds dictionaries in every position: named schema, array items, dictionary values, parameters, bodies and responses', () => {
@@ -83,13 +88,50 @@ describe('resolveDictionaryKeys', () => {
         },
       );
 
-      expect([...resolveDictionaryKeys(doc).keys()].sort()).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+      expect([...keyEnumsOf(doc).keys()].sort()).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    });
+
+    test("NSwag's x-dictionaryKey object resolves like ours, from a components or a Swagger 2.0 definitions reference", () => {
+      for (const ref of [BILLING_REF, '#/definitions/MeterBillingType']) {
+        expect([...keyEnumsOf(propertyDoc(nswagKeyedBy(ref))).keys()]).toEqual(['MeterBillingType']);
+      }
+    });
+
+    test('x-dictionary-key wins when a schema carries both', () => {
+      const doc = propertyDoc(
+        keyedBy('#/components/schemas/Level', {'x-dictionaryKey': {$ref: BILLING_REF}}),
+        {Level: {type: 'integer', enum: [0], 'x-enum-varnames': ['Low']}},
+      );
+
+      expect([...keyEnumsOf(doc).keys()]).toEqual(['Level']);
+    });
+
+    test("a key enum named by NSwag's x-enumNames gives its member names", () => {
+      const doc = propertyDoc(keyedBy('#/components/schemas/Status'), {
+        Status: {type: 'integer', enum: [0, 1], 'x-enumNames': ['Online', 'Offline']},
+      });
+
+      expect(keyEnumsOf(doc).get('Status')?.memberNames).toEqual(['Online', 'Offline']);
+    });
+
+    test("an NSwag x-dictionaryKey whose enum cannot key a dictionary is left unused, with its location and reason", () => {
+      const doc = propertyDoc(nswagKeyedBy('#/components/schemas/Status'), {Status: {type: 'string', enum: ['active']}});
+
+      const {keyEnums, ignored} = resolveDictionaryKeys(doc);
+
+      expect(keyEnums.size).toBe(0);
+      expect(ignored).toEqual([
+        {
+          location: 'Summary.properties.counts',
+          reason: "key enum 'Status' is a string enum. String-enum dictionary keys are not supported yet, only integer enums.",
+        },
+      ]);
     });
 
     test('a document without the extension resolves to no key enums', () => {
       const doc = propertyDoc({type: 'object', additionalProperties: {type: 'integer'}});
 
-      expect(resolveDictionaryKeys(doc).size).toBe(0);
+      expect(keyEnumsOf(doc).size).toBe(0);
     });
   });
 
@@ -125,6 +167,14 @@ describe('resolveDictionaryKeys', () => {
         /Summary\.properties\.counts.*#\/components\/schemas\/Name.*"MeterBillingType"/,
       );
       expect(() => resolveDictionaryKeys(propertyDoc(keyedBy({$ref: BILLING_REF})))).toThrow(/must be a reference string/);
+    });
+
+    test('a dereferenced x-dictionaryKey (the enum inlined, no $ref) stops, saying the key enum has no name', () => {
+      const dictionary = {type: 'object', 'x-dictionaryKey': BILLING_TYPE, additionalProperties: {type: 'integer'}};
+
+      expect(() => resolveDictionaryKeys(propertyDoc(dictionary))).toThrow(
+        /Dictionary at 'Summary\.properties\.counts': 'x-dictionaryKey' holds an inline schema.*no name/,
+      );
     });
 
     test('a missing target names the target', () => {

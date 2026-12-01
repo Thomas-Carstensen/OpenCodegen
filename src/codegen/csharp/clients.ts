@@ -1,153 +1,161 @@
-import type {OpenAPIV3} from 'openapi-types';
-import type {CSharpCodegenConfig} from '../../config/schema.js';
 import type {DocumentAnalysis} from '../document-analysis.js';
-import {assertUniqueMethodNames, groupOperationsByTag, methodNamesForTag, resolveClientFileNames, type RawOperation} from '../operations.js';
-import {sanitizeIdentifier} from './identifiers.js';
-import {generateCsharpEnum} from './enums.js';
+import {assertUniqueMethodNames, groupOperationsByTag, type RawOperation} from '../operations.js';
+import {clientNames, methodNamesForTag, type ClientInterfaceNames} from '../naming.js';
+import {CSHARP_FILE_HEADER} from '../file-headers.js';
+import {tagClientFile, type GeneratedFileSet} from '../generated-files.js';
 import {CSHARP_BASE_CLIENT_MEMBERS} from './base.js';
-import {generateCsharpMethod, resolveCsharpMethodName} from './method.js';
-import {generateInlineObjectType} from './types.js';
-import {createCsharpContext, type CsharpGenerationContext} from './type-map.js';
+import {HTTP_CLIENT, JSON_OPTIONS} from './bcl.js';
+import {formatXmlDoc} from './identifiers.js';
+import {buildCsharpMethod, renderCsharpMethod, renderInterfaceMember, resolveCsharpMethodName, type CsharpMethod} from './method.js';
+import type {CsharpGenerationContext} from './type-map.js';
 
-/**
- * Tracks how much of `ctx.inlineObjects`/`ctx.inlineEnums` has already been emitted, so
- * each `{Tag}Client.cs` only gets the inline types its own operations discovered. `ctx`
- * is shared across every tag in a `generateCsharpClients` call, so this cursor must be too.
- */
-interface InlineTypeCursor {
-  objects: number;
-  enums: number;
-}
+/** Every client file opens the same way: the generated header, nullable context and the namespace. */
+const fileStart = (ctx: CsharpGenerationContext): string[] => [...CSHARP_FILE_HEADER, '', '#nullable enable', '', `namespace ${ctx.config.namespace};`, ''];
 
-/**
- * Emit every inline object/enum registered on `ctx` since `cursor`, advancing it past
- * what was just emitted. Objects drain before enums because only objects can discover
- * further inline types; enums never do.
- */
-const drainNewInlineDeclarations = (
-  ctx: CsharpGenerationContext,
-  config: Required<CSharpCodegenConfig>,
-  cursor: InlineTypeCursor,
-): string[] => {
-  const declarations: string[] = [];
-  for (; cursor.objects < ctx.inlineObjects.length; cursor.objects++) {
-    const obj = ctx.inlineObjects[cursor.objects]!;
-    declarations.push(generateInlineObjectType(obj.name, obj.schema, ctx, config));
-  }
-  for (; cursor.enums < ctx.inlineEnums.length; cursor.enums++) {
-    declarations.push(generateCsharpEnum(ctx.inlineEnums[cursor.enums]!));
-  }
-  return declarations;
-};
-
-/**
- * Baseline `using` directives every generated `{Tag}Client.cs` needs, covering both
- * `method.ts`'s method bodies and any inline DTO/enum a file ends up carrying (see
- * `drainNewInlineDeclarations`). Included unconditionally rather than only when a file
- * actually carries a synthesized inline type — an unused `using` is not a compiler
- * warning under this project's fixture settings (verified via `test:smoke:csharp`), and
- * a conditional emit risks drifting out of sync with what's actually needed.
- */
-const USINGS = [
-  'using System;',
-  'using System.Collections.Generic;',
-  'using System.Globalization;',
-  'using System.IO;',
-  'using System.Linq;',
-  'using System.Net.Http;',
-  'using System.Net.Http.Json;',
-  'using System.Text.Json;',
-  'using System.Text.Json.Serialization;',
-  'using System.Threading;',
-  'using System.Threading.Tasks;',
-];
-
-/** Generate one `{Tag}Client.cs` file's content. */
-const generateClientFile = (
-  tag: string,
-  tagOperations: RawOperation[],
-  ctx: CsharpGenerationContext,
-  config: Required<CSharpCodegenConfig>,
-  cursor: InlineTypeCursor,
-): string => {
+/** The methods of one tag's client, named for that client. */
+const buildClientMethods = (tag: string, tagOperations: RawOperation[], className: string, ctx: CsharpGenerationContext): CsharpMethod[] => {
   // An operation with several tags is generated in each client, and its `{Tag}_` prefix is the one of this client.
-  const methodNames = methodNamesForTag(
-    tagOperations,
-    tag,
-    (op, operationId) => resolveCsharpMethodName({...op, operationId}),
-    CSHARP_BASE_CLIENT_MEMBERS,
-  );
+  const methodNames = methodNamesForTag(tagOperations, tag, ctx.names, resolveCsharpMethodName, CSHARP_BASE_CLIENT_MEMBERS);
   const operations = tagOperations.map((op, i) => ({op, methodName: methodNames[i]!}));
-  const className = `${sanitizeIdentifier(tag)}${config.clientSuffix}`;
   assertUniqueMethodNames(
     className,
     operations.map(({op, methodName}) => ({name: methodName, method: op.method, path: op.path})),
     CSHARP_BASE_CLIENT_MEMBERS,
     'BaseClient',
   );
-  const methods = operations.map(({op, methodName}) => generateCsharpMethod(op, ctx, methodName));
-  // Must run after the methods above — inline bodies are discovered while generating them.
-  const inlineDeclarations = drainNewInlineDeclarations(ctx, config, cursor);
+  return operations.map(({op, methodName}) => buildCsharpMethod(op, ctx, methodName));
+};
 
-  const lines: string[] = [
-    '// <auto-generated>',
-    '//     Generated by OpenCodegen - do not edit manually.',
-    '// </auto-generated>',
-    '',
-    '#nullable enable',
-    '',
-    ...USINGS,
-    '',
-    `namespace ${config.namespace};`,
-    '',
-    `public sealed partial class ${className} : BaseClient`,
+/** The tag's description from the spec's `tags` list, which documents its client. */
+const tagDescription = (tag: string, ctx: CsharpGenerationContext): string | undefined =>
+  ctx.doc.tags?.find((declared) => declared.name === tag)?.description;
+
+/**
+ * Generate one `{Tag}Client.cs` file's content: the client class, and with `clientInterfaces` first the interface of
+ * its public methods, which the class implements.
+ */
+const generateClientFile = (tag: string, tagOperations: RawOperation[], ctx: CsharpGenerationContext): string => {
+  const {className} = clientNames(ctx.names, tag);
+  const methods = buildClientMethods(tag, tagOperations, className, ctx);
+  const doc = formatXmlDoc(tagDescription(tag, ctx));
+  const interfaceName = ctx.names.clientInterfaces?.interfaces.get(tag);
+
+  const interfaceLines = interfaceName
+    ? [doc + `public partial interface ${interfaceName}`, '{', methods.map(renderInterfaceMember).join('\n\n'), '}', '']
+    : [];
+  return [
+    ...fileStart(ctx),
+    ...interfaceLines,
+    doc + `public sealed partial class ${className} : BaseClient${interfaceName ? `, ${interfaceName}` : ''}`,
     '{',
-    `    public ${className}(HttpClient httpClient, JsonSerializerOptions? options = null)`,
+    `    public ${className}(${HTTP_CLIENT} httpClient, ${JSON_OPTIONS}? options = null)`,
     '        : base(httpClient, options)',
     '    {',
     '    }',
     '',
-    methods.join('\n\n'),
+    methods.map(renderCsharpMethod).join('\n\n'),
     '}',
     '',
-  ];
+  ].join('\n');
+};
 
-  if (inlineDeclarations.length > 0) {
-    lines.push(
-      '// Inline types synthesized from this file\'s operations\' inline request/response ' +
-        'schemas (no home in Types.cs — those are discovered while walking components.schemas, ' +
-        'not operations).',
-      '',
+/** One client the aggregate exposes: the property, named by the tag's identifier, its field, and the client behind it. */
+interface AggregateMember {
+  property: string;
+  field: string;
+  className: string;
+  interfaceName: string;
+}
+
+/** The aggregate's fields holding its constructor arguments, which every tag client is built from. */
+const AGGREGATE_ARGUMENT_FIELDS = ['_httpClient', '_options'];
+
+/** The field a tag client is kept in once built: the property's name, camelCased, after `_` (`Pets` -> `_pets`). */
+const aggregateFieldName = (property: string): string => `_${property.charAt(0).toLowerCase()}${property.slice(1)}`;
+
+/**
+ * The aggregate client's file: its interface, and the class that exposes every tag client through its interface,
+ * each built from the one `HttpClient` the first time it is read, so a consumer pays only for the clients it uses.
+ * It registers nothing, so the output keeps needing no NuGet package; the consumer registers it with
+ * `services.AddHttpClient<IAggregate, Aggregate>(...)`.
+ */
+const generateAggregateFile = (names: ClientInterfaceNames, tags: string[], ctx: CsharpGenerationContext): string => {
+  const {aggregateClassName, aggregateInterfaceName} = names;
+  const members: AggregateMember[] = tags.map((tag) => {
+    const {identifier, className} = clientNames(ctx.names, tag);
+    return {property: identifier, field: aggregateFieldName(identifier), className, interfaceName: names.interfaces.get(tag)!};
+  });
+  // A member named like its type is CS0542. A tag's identifier can only be the aggregate's name when that ends in the
+  // tag's own suffix, so the remedy is renaming the aggregate.
+  const clash = members.find((member) => member.property === aggregateClassName);
+  if (clash) {
+    throw new Error(
+      `The aggregate client '${aggregateClassName}' would expose the client '${clash.className}' as a property named like ` +
+        'itself, which C# rejects. Set `aggregateClientName` in the config.',
     );
-    for (const decl of inlineDeclarations) {
-      lines.push(decl, '');
-    }
+  }
+  const fieldClash = members.find((member) => AGGREGATE_ARGUMENT_FIELDS.includes(member.field));
+  if (fieldClash) {
+    throw new Error(
+      `The aggregate client '${aggregateClassName}' would keep the client '${fieldClash.className}' in the field ` +
+        `'${fieldClash.field}', which holds a constructor argument. Rename the tag with the \`tagName\` hook in the config.`,
+    );
   }
 
-  return lines.join('\n');
+  const property = (member: AggregateMember) => `    /// <summary>The ${member.className}.</summary>\n    ${member.interfaceName} ${member.property} { get; }`;
+  return [
+    ...fileStart(ctx),
+    `/// <summary>Every client of the API, each through its interface.</summary>`,
+    `public partial interface ${aggregateInterfaceName}`,
+    '{',
+    members.map(property).join('\n\n'),
+    '}',
+    '',
+    `/// <summary>Every client of the API, built from one <see cref="global::System.Net.Http.HttpClient"/>.</summary>`,
+    `public sealed partial class ${aggregateClassName} : ${aggregateInterfaceName}`,
+    '{',
+    `    private readonly ${HTTP_CLIENT} _httpClient;`,
+    `    private readonly ${JSON_OPTIONS}? _options;`,
+    ...members.map((member) => `    private ${member.className}? ${member.field};`),
+    '',
+    `    public ${aggregateClassName}(${HTTP_CLIENT} httpClient, ${JSON_OPTIONS}? options = null)`,
+    '    {',
+    '        _httpClient = httpClient;',
+    '        _options = options;',
+    '    }',
+    '',
+    members
+      .map(
+        (member) =>
+          `    /// <inheritdoc/>\n    public ${member.interfaceName} ${member.property} => ${member.field} ??= new ${member.className}(_httpClient, _options);`,
+      )
+      .join('\n\n'),
+    '}',
+    '',
+  ].join('\n');
 };
 
 /**
- * Generate all `{Tag}Client.cs` files from an OpenAPI document, one entry per tag.
+ * Generate all `{Tag}Client.cs` files from an OpenAPI document, one per tag, and with `clientInterfaces` the
+ * aggregate client's file, adding each to `files`. Every inline type an operation reaches is queued on `ctx`, which
+ * `generateCsharpTypes` declares in `Types.cs` afterwards.
  *
- * @param analysis - The document analysis `generateCode` already ran: its generics classification and its walked
- *   operations, so neither `classifyGenerics`'s warnings nor the walk are repeated.
+ * @param analysis - The document analysis `generateCode` already ran, whose walked operations are generated.
+ * @param ctx - The run's one context, shared with `generateCsharpTypes`.
+ * @param files - The run's files, which refuse a name an earlier file holds.
  */
-export const generateCsharpClients = (
-  doc: OpenAPIV3.Document,
-  fullConfig: Required<CSharpCodegenConfig>,
-  analysis: DocumentAnalysis,
-): Map<string, string> => {
-  const ctx = createCsharpContext(doc, analysis.generics);
-  const grouped = groupOperationsByTag(analysis.operations);
-
-  const cursor: InlineTypeCursor = {objects: 0, enums: 0};
-  const files = new Map<string, string>();
-  const fileNames = resolveClientFileNames(grouped.keys(), (tag) => `${sanitizeIdentifier(tag)}${fullConfig.clientSuffix}.cs`);
-  for (const [tag, ops] of grouped) {
-    const fileName = fileNames.get(tag)!;
-    files.set(fileName, generateClientFile(tag, ops, ctx, fullConfig, cursor));
+export const generateCsharpClients = (analysis: DocumentAnalysis, ctx: CsharpGenerationContext, files: GeneratedFileSet): void => {
+  const byTag = groupOperationsByTag(analysis.operations);
+  for (const [tag, ops] of byTag) {
+    files.add(tagClientFile(tag, `${clientNames(ctx.names, tag).className}.cs`, generateClientFile(tag, ops, ctx)));
   }
-
-  return files;
+  const interfaces = ctx.names.clientInterfaces;
+  if (!interfaces) return;
+  const {aggregateClassName} = interfaces;
+  files.add({
+    name: `${aggregateClassName}.cs`,
+    content: generateAggregateFile(interfaces, [...byTag.keys()], ctx),
+    source: `the aggregate client '${aggregateClassName}'`,
+    renamedBy: '`aggregateClientName`',
+  });
 };

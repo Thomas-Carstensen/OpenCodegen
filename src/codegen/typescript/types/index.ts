@@ -1,24 +1,37 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {hasAdditionalProperties, hasFixedProperties, isPureDictionary, isRef, extractRefName, schemaRef} from '../../../parser/resolver.js';
-import type {CodegenConfig} from '../../../config/schema.js';
+import {
+  getNonNullTypes,
+  hasAdditionalProperties,
+  hasFixedProperties,
+  isPureDictionary,
+  isRef,
+  isUntypedAdditionalProperties,
+  extractRefName,
+  mergeAllOf,
+  schemaRef,
+  type MergedProperty,
+} from '../../../parser/resolver.js';
+import type {ResolvedCodegenConfig} from '../../../config/schema.js';
 import type {DictionaryKeyEnum} from '../../dictionary-keys.js';
 import type {DocumentAnalysis} from '../../document-analysis.js';
+import {enumCompanionName, schemaScope, schemaTypeName, type InlineScope} from '../../naming.js';
 import {readEnumVarNames} from '../../schema-extensions.js';
-import {dictionaryKeyTypeName, formatJsDoc, quotedKey} from './identifiers.js';
+import {formatJsDoc, quotedKey, verbatimIdentifier} from './identifiers.js';
 import {generateEnum} from './enums.js';
 import {collectDiscriminatorLiterals} from './discriminator.js';
 import {
   schemaToTypeString,
-  handleAllOf,
   handleUnionType,
   getAdditionalPropertiesType,
   dictionaryTypeString,
   generateProperty,
   generateProperties,
   generatePropertiesInline,
+  propertySignature,
   type GenerationContext,
   type PropertyOptions,
 } from './schema.js';
+import {TS_HEADER_LINE} from '../../file-headers.js';
 
 export type {GenerationContext, PropertyOptions};
 export {schemaToTypeString, generateProperty, generateProperties, generatePropertiesInline};
@@ -26,20 +39,23 @@ export {schemaToTypeString, generateProperty, generateProperties, generateProper
 /** Generates a generic interface with type parameters, for a schema classified as a generic template. */
 const generateGenericTemplate = (
   name: string,
+  typeName: string,
   schema: OpenAPIV3.SchemaObject,
   ctx: GenerationContext,
 ): string => {
   // The template's type parameters, in declaration order, as `classifyGenerics` found them.
-  const typeParams = (ctx.templateAnchors.get(name) ?? []).join(', ');
+  const typeParams = (ctx.templateAnchors.get(name) ?? [])
+    .map((anchor) => verbatimIdentifier(anchor, `Generic template '${name}' has the $dynamicAnchor`))
+    .join(', ');
   const description = schema.description;
   const jsDoc = formatJsDoc(description);
 
   if (!hasFixedProperties(schema)) {
-    return `${jsDoc}export interface ${name}<${typeParams}> {}`;
+    return `${jsDoc}export interface ${typeName}<${typeParams}> {}`;
   }
 
-  const props = generateProperties(schema, ctx, name);
-  const lines: string[] = [`${jsDoc}export interface ${name}<${typeParams}> {`];
+  const props = generateProperties(schema, ctx, schemaScope(ctx.names, name), name);
+  const lines: string[] = [`${jsDoc}export interface ${typeName}<${typeParams}> {`];
   for (const prop of props) {
     lines.push(`  ${prop};`);
   }
@@ -47,133 +63,257 @@ const generateGenericTemplate = (
   return lines.join('\n');
 };
 
-/** Generates an interface for an allOf schema — "extends" for a single $ref, intersection for multiple. */
-const generateAllOfInterface = (
-  name: string,
-  allOf: (OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject)[],
-  ctx: GenerationContext,
-): string => {
-  const refs: string[] = [];
-  const inlineSchemas: OpenAPIV3.SchemaObject[] = [];
+type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
 
-  for (const schema of allOf) {
-    if (isRef(schema)) {
-      const name = extractRefName(schema.$ref);
-      if (name) refs.push(name);
-    } else {
-      inlineSchemas.push(schema);
-    }
-  }
+/** Keywords that make an inline `allOf` member more than a list of properties. */
+const NON_FRAGMENT_KEYWORDS = ['allOf', 'oneOf', 'anyOf', 'enum', 'const', 'items', 'not', '$dynamicRef'];
 
-  // Single ref + inline properties: emit "interface extends" (a common .NET-backend inheritance shape).
-  if (refs.length === 1 && inlineSchemas.length <= 1) {
-    const baseType = refs[0];
-    const inlineSchema = inlineSchemas[0];
+/** An inline `allOf` member that only declares properties, so it merges into the schema's own body. */
+const isPropertyFragment = (member: SchemaOrRef): member is OpenAPIV3.SchemaObject =>
+  !isRef(member) &&
+  (member.type === undefined || member.type === 'object') &&
+  !hasAdditionalProperties(member) &&
+  NON_FRAGMENT_KEYWORDS.every((keyword) => !(keyword in member));
 
-    const properties = inlineSchema?.properties ?? {};
+/** The members of an `allOf` that are not property fragments, and which of them an interface cannot extend. */
+interface AllOfMembers {
+  fragments: OpenAPIV3.SchemaObject[];
+  members: SchemaOrRef[];
+  /** Inline members, and refs to schemas not emitted as an interface. */
+  notExtendable: SchemaOrRef[];
+}
 
-    if (Object.keys(properties).length === 0) {
-      return `export interface ${name} extends ${baseType} {}`;
-    }
-
-    const props = generateProperties(inlineSchema!, ctx, name);
-    const lines: string[] = [`export interface ${name} extends ${baseType} {`];
-    for (const prop of props) {
-      lines.push(`  ${prop};`);
-    }
-    lines.push('}');
-    return lines.join('\n');
-  }
-
-  if (refs.length > 1) {
-    console.warn(`Warning: ${name} uses multiple $refs in allOf, using intersection type`);
-  }
-
-  const intersectionType = handleAllOf(allOf, ctx);
-  return `export type ${name} = ${intersectionType};`;
+const splitAllOf = (allOf: SchemaOrRef[], ctx: GenerationContext, seen: Set<string>): AllOfMembers => {
+  const members = allOf.filter((member) => !isPropertyFragment(member));
+  return {
+    fragments: allOf.filter(isPropertyFragment),
+    members,
+    notExtendable: members.filter((member) => {
+      const refName = isRef(member) ? extractRefName(member.$ref) : null;
+      return refName === null || !emitsInterface(refName, ctx, seen);
+    }),
+  };
 };
 
-/** Generates a single interface from a schema. */
+/**
+ * How a schema is declared: an enum, an `allOf` (interface or intersection, by its members), a union, an alias of a
+ * primitive or array, a dictionary, an interface (`withExtraKeys` adds `[key: string]: unknown`), or an intersection
+ * of an interface body with a typed `Record` for typed extra keys beside fixed properties.
+ */
+export type DeclarationKind = 'enum' | 'allOf' | 'union' | 'alias' | 'dictionary' | 'interface' | 'typedExtraKeys';
+
+/** The one dispatch over a schema's shape that `generateDeclaration` emits by and `emitsInterface` reads. */
+const classifyDeclaration = (schema: OpenAPIV3.SchemaObject): DeclarationKind => {
+  if (schema.enum && Array.isArray(schema.enum)) return 'enum';
+  if (schema.allOf) return 'allOf';
+  if (schema.oneOf ?? schema.anyOf) return 'union';
+  if (schema.type !== 'object' && !schema.properties) return 'alias';
+  if (isPureDictionary(schema)) return 'dictionary';
+  if (hasFixedProperties(schema) && hasAdditionalProperties(schema) && !isUntypedAdditionalProperties(schema)) return 'typedExtraKeys';
+  return 'interface';
+};
+
+/** `classifyDeclaration` of a component schema, worked out once per name per run. */
+const declarationKindOf = (name: string, schema: OpenAPIV3.SchemaObject, ctx: GenerationContext): DeclarationKind => {
+  let kind = ctx.declarationKinds.get(name);
+  if (kind === undefined) {
+    kind = classifyDeclaration(schema);
+    ctx.declarationKinds.set(name, kind);
+  }
+  return kind;
+};
+
+/**
+ * Whether `generateInterface` emits the named schema as an `interface` (or, for a concrete generic instantiation,
+ * names an interface template), so another interface can extend it.
+ */
+const emitsInterface = (name: string, ctx: GenerationContext, seen: Set<string>): boolean => {
+  if (ctx.concreteInstantiations.has(name)) return true;
+  const schema = ctx.doc.components?.schemas?.[name];
+  // A generic template needs type arguments, which a plain `$ref` does not supply.
+  if (!schema || isRef(schema) || ctx.genericTemplates.has(name)) return false;
+  switch (declarationKindOf(name, schema, ctx)) {
+    case 'allOf':
+      return !seen.has(name) && splitAllOf(schema.allOf!, ctx, new Set([...seen, name])).notExtendable.length === 0;
+    case 'interface':
+      return true;
+    default:
+      return false;
+  }
+};
+
+/** The properties of the schema a `$ref` member names, merged through its `allOf`; none for a reference elsewhere. */
+const memberProperties = (member: OpenAPIV3.ReferenceObject, ctx: GenerationContext): readonly MergedProperty[] => {
+  const name = extractRefName(member.$ref);
+  return name === null ? [] : ctx.mergedProperties(name);
+};
+
+/**
+ * Throws when two extended members declare one property differently, which `interface X extends A, B` cannot compile
+ * (TS2320). A property the schema's own body replaces is left out, as its `Omit` takes it from every member, and so
+ * is any property of a generic instantiation, whose types depend on its arguments.
+ */
+const assertExtendedMembersAgree = (
+  label: string,
+  members: SchemaOrRef[],
+  replacing: ReadonlySet<string>,
+  ctx: GenerationContext,
+): void => {
+  const declared = new Map<string, {member: string; signature: string}>();
+  for (const member of members) {
+    const memberName = isRef(member) ? extractRefName(member.$ref) : null;
+    if (memberName === null || ctx.concreteInstantiations.has(memberName)) continue;
+    for (const property of ctx.mergedProperties(memberName)) {
+      if (replacing.has(property.name)) continue;
+      const {optional, type} = propertySignature({
+        propName: property.name,
+        propSchema: property.schema,
+        isRequired: property.required,
+        ctx,
+        scope: schemaScope(ctx.names, property.owner),
+      });
+      const signature = `${optional ? '?' : ''}: ${type}`;
+      const first = declared.get(property.name);
+      if (first && first.signature !== signature) {
+        throw new Error(
+          `${label} extends '${first.member}' and '${memberName}', which declare the property '${property.name}' ` +
+            `differently ('${property.name}${first.signature}' and '${property.name}${signature}'), so the interface ` +
+            `cannot extend both. Declare '${property.name}' in ${label}'s own properties to settle its type.`,
+        );
+      }
+      if (!first) declared.set(property.name, {member: memberName, signature});
+    }
+  }
+};
+
+/**
+ * Generates an `allOf` schema. Property-only inline members and the schema's own `properties` are its own body, and
+ * an own property replaces a member's of the same name (`Omit<Member, 'name'>`). The other members are extended
+ * (`interface X extends A, B`) when every one is a ref to an interface, else intersected with one warning. `label`
+ * names the schema in messages, and `schemaKey` is its `components.schemas` key, absent for an operation's schema.
+ */
+const generateAllOfInterface = (
+  typeName: string,
+  schema: OpenAPIV3.SchemaObject,
+  ctx: GenerationContext,
+  scope: InlineScope,
+  schemaKey: string | undefined,
+): string => {
+  const label = schemaKey ?? typeName;
+  const {fragments, members, notExtendable} = splitAllOf(schema.allOf!, ctx, new Set(schemaKey === undefined ? [] : [schemaKey]));
+  const own = mergeAllOf(ctx.doc, label, {allOf: fragments, properties: schema.properties, required: schema.required});
+
+  // The discriminator literal narrows the member's property rather than replacing it, so it needs no Omit.
+  const discriminator = schemaKey === undefined ? undefined : ctx.discriminatorLiterals.get(schemaKey)?.property;
+  const replacing = new Set(own.map((property) => property.name).filter((property) => property !== discriminator));
+  const required = new Set(own.filter((property) => property.required).map((property) => property.name));
+
+  const memberTypes = members.map((member) => {
+    const type = schemaToTypeString(member, ctx);
+    if (!isRef(member)) return type;
+    const replaced = memberProperties(member, ctx).filter((property) => replacing.has(property.name));
+    // A property the member requires stays required when the own declaration replaces it.
+    for (const property of replaced) if (property.required) required.add(property.name);
+    return replaced.length > 0 ? `Omit<${type}, ${replaced.map((property) => quotedKey(property.name)).join(' | ')}>` : type;
+  });
+
+  const ownSchema: OpenAPIV3.SchemaObject = {
+    properties: Object.fromEntries(own.map((property) => [property.name, property.schema])),
+    required: [...required],
+  };
+  const props = generateProperties(ownSchema, ctx, scope, schemaKey);
+
+  if (notExtendable.length > 0) {
+    const described = notExtendable.map((member) => (isRef(member) ? `'${extractRefName(member.$ref) ?? member.$ref}'` : 'an inline schema'));
+    console.warn(
+      `Warning: ${label} uses allOf with ${described.join(', ')}, which an interface cannot extend, using an intersection type`,
+    );
+    const parts = props.length > 0 ? [...memberTypes, `{ ${props.join('; ')} }`] : memberTypes;
+    return `export type ${typeName} = ${parts.join(' & ')};`;
+  }
+
+  assertExtendedMembersAgree(label, members, replacing, ctx);
+  const extendsClause = memberTypes.length > 0 ? ` extends ${memberTypes.join(', ')}` : '';
+  if (props.length === 0) return `export interface ${typeName}${extendsClause} {}`;
+  return [`export interface ${typeName}${extendsClause} {`, ...props.map((prop) => `  ${prop};`), '}'].join('\n');
+};
+
+/**
+ * Generates the declaration of one `components.schemas` entry. `name` is its key, which the spec's references,
+ * discriminators and generics use; the declaration carries the type name the name table settled for it.
+ */
 export const generateInterface = (
   name: string,
   schema: OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject,
   ctx: GenerationContext,
 ): string => {
+  const typeName = schemaTypeName(ctx.names, name);
   if (ctx.genericTemplates.has(name) && !isRef(schema)) {
-    return generateGenericTemplate(name, schema as OpenAPIV3.SchemaObject, ctx);
+    return generateGenericTemplate(name, typeName, schema, ctx);
   }
 
   if (isRef(schema)) {
     const refType = schemaToTypeString(schema, ctx);
-    return `export type ${name} = ${refType};`;
+    return `export type ${typeName} = ${refType};`;
   }
 
-  const schemaObj = schema as OpenAPIV3.SchemaObject;
-  const description = schemaObj.description;
+  return generateDeclaration(typeName, schema, ctx, schemaScope(ctx.names, name), name, declarationKindOf(name, schema, ctx));
+};
 
-  if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
-    const jsDoc = formatJsDoc(description);
-    const values: (string | number | null)[] = schemaObj.enum;
-    const varNames = readEnumVarNames(schemaObj, name, values.length);
-    return `${jsDoc}${generateEnum(name, values, ctx.config, varNames)}`;
-  }
+/** A `string` with `format: binary`, which TypeScript holds as a `Blob`, as the bodies and form fields using it do. */
+const isBinaryString = (schema: OpenAPIV3.SchemaObject): boolean => {
+  const types = getNonNullTypes(schema);
+  return types.length === 1 && types[0] === 'string' && schema.format === 'binary';
+};
 
-  if (schemaObj.allOf) {
-    const jsDoc = formatJsDoc(description);
-    return `${jsDoc}${generateAllOfInterface(name, schemaObj.allOf, ctx)}`;
-  }
+/**
+ * Generates a named declaration from a schema: a component (`schemaKey` is its key) or an inline operation schema
+ * (`schemaKey` is absent). `scope` names the inline enums of its properties, and `kind` is the schema's
+ * `classifyDeclaration`, which a component reads once per run.
+ */
+export const generateDeclaration = (
+  typeName: string,
+  schemaObj: OpenAPIV3.SchemaObject,
+  ctx: GenerationContext,
+  scope: InlineScope,
+  schemaKey: string | undefined,
+  kind: DeclarationKind = classifyDeclaration(schemaObj),
+): string => {
+  const label = schemaKey ?? typeName;
+  const jsDoc = formatJsDoc(schemaObj.description);
 
-  if (schemaObj.oneOf) {
-    const jsDoc = formatJsDoc(description);
-    const unionType = handleUnionType(schemaObj.oneOf, ctx);
-    return `${jsDoc}export type ${name} = ${unionType};`;
-  }
-  if (schemaObj.anyOf) {
-    const jsDoc = formatJsDoc(description);
-    const unionType = handleUnionType(schemaObj.anyOf, ctx);
-    return `${jsDoc}export type ${name} = ${unionType};`;
-  }
-
-  // Top-level primitive/array alias
-  if (schemaObj.type !== 'object' && !schemaObj.properties) {
-    const jsDoc = formatJsDoc(description);
-    const typeStr = schemaToTypeString(schemaObj, ctx, name);
-    return `${jsDoc}export type ${name} = ${typeStr};`;
-  }
-
-  // Pure dictionary — no fixed properties.
-  if (isPureDictionary(schemaObj)) {
-    const jsDoc = formatJsDoc(description);
-    return `${jsDoc}export type ${name} = ${dictionaryTypeString(schemaObj, ctx, name)};`;
-  }
-
-  if (!hasFixedProperties(schemaObj)) {
-    const jsDoc = formatJsDoc(description);
-    return `${jsDoc}export interface ${name} {}`;
-  }
-
-  const jsDoc = formatJsDoc(description);
-  const props = generateProperties(schemaObj, ctx, name);
-  const lines: string[] = [`${jsDoc}export interface ${name} {`];
-
-  for (const prop of props) {
-    lines.push(`  ${prop};`);
-  }
-
-  if (hasAdditionalProperties(schemaObj)) {
-    const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
-    if (valueType === 'unknown') {
-      lines.push(`  [key: string]: unknown;`);
-    } else {
+  switch (kind) {
+    case 'enum': {
+      const values: (string | number | null)[] = schemaObj.enum!;
+      const varNames = readEnumVarNames(schemaObj, label, values.length);
+      return `${jsDoc}${generateEnum(typeName, values, ctx.config, varNames)}`;
+    }
+    case 'allOf':
+      return `${jsDoc}${generateAllOfInterface(typeName, schemaObj, ctx, scope, schemaKey)}`;
+    case 'union':
+      return `${jsDoc}export type ${typeName} = ${handleUnionType((schemaObj.oneOf ?? schemaObj.anyOf)!, ctx)};`;
+    case 'alias': {
+      // A top-level primitive or array.
+      const typeStr = isBinaryString(schemaObj) ? 'Blob' : schemaToTypeString(schemaObj, ctx, scope);
+      return `${jsDoc}export type ${typeName} = ${typeStr};`;
+    }
+    case 'dictionary':
+      return `${jsDoc}export type ${typeName} = ${dictionaryTypeString(schemaObj, ctx, label)};`;
+    case 'typedExtraKeys': {
       // Typed additionalProperties can't be expressed as an interface — fall back to a type intersection.
-      console.warn(`Warning: ${name} has mixed properties with typed additionalProperties, using intersection type`);
+      const props = generateProperties(schemaObj, ctx, scope, schemaKey);
+      const valueType = getAdditionalPropertiesType(schemaObj.additionalProperties, ctx);
+      console.warn(`Warning: ${label} has mixed properties with typed additionalProperties, using intersection type`);
       const propsBlock = props.map((p) => `  ${p};`).join('\n');
-      return `${jsDoc}export type ${name} = {\n${propsBlock}\n} & Record<string, ${valueType}>;`;
+      return `${jsDoc}export type ${typeName} = {\n${propsBlock}\n} & Record<string, ${valueType}>;`;
+    }
+    case 'interface': {
+      if (!hasFixedProperties(schemaObj)) return `${jsDoc}export interface ${typeName} {}`;
+      const props = generateProperties(schemaObj, ctx, scope, schemaKey);
+      const extraKeys = hasAdditionalProperties(schemaObj) ? ['  [key: string]: unknown;'] : [];
+      return [`${jsDoc}export interface ${typeName} {`, ...props.map((prop) => `  ${prop};`), ...extraKeys, '}'].join('\n');
     }
   }
-
-  lines.push('}');
-  return lines.join('\n');
 };
 
 /**
@@ -183,13 +323,7 @@ export const generateInterface = (
  */
 const generateDictionaryKeyType = (keyEnum: DictionaryKeyEnum, ctx: GenerationContext): string => {
   const enumTypeName = schemaToTypeString({$ref: schemaRef(keyEnum.name)}, ctx);
-  const keyTypeName = dictionaryKeyTypeName(enumTypeName);
-  if (ctx.doc.components?.schemas?.[keyTypeName]) {
-    throw new Error(
-      `Enum '${keyEnum.name}' is used as a dictionary key, so OpenCodegen generates its key type '${keyTypeName}', ` +
-        `which collides with the schema '${keyTypeName}'. Rename one of them.`,
-    );
-  }
+  const keyTypeName = enumCompanionName(ctx.names, enumTypeName);
   const keys =
     ctx.config.enumType === 'union'
       ? keyEnum.memberNames.map(quotedKey).join(' | ')
@@ -197,67 +331,100 @@ const generateDictionaryKeyType = (keyEnum: DictionaryKeyEnum, ctx: GenerationCo
   return `export type ${keyTypeName} = ${keys};`;
 };
 
-/** Generates all TypeScript types from an OpenAPI document. `analysis` is the one `generateCode` already ran: `classifyGenerics` has console.warn side effects, so it is never run again here. */
-export const generateTypes = (
+/**
+ * The type emitter's context for one run, built from the analysis `generateCode` already ran. One context serves the
+ * component schemas and every operation, so an inline type named at an operation is declared once in `types.ts`.
+ */
+export const createGenerationContext = (
   doc: OpenAPIV3.Document,
-  config: Required<CodegenConfig>,
+  config: ResolvedCodegenConfig,
   analysis: DocumentAnalysis,
-): string => {
-  const schemas = doc.components?.schemas;
-  if (!schemas || Object.keys(schemas).length === 0) {
-    return '// No schemas found in OpenAPI spec\n';
-  }
-
-  const discriminatorLiterals = collectDiscriminatorLiterals(schemas);
-
+): GenerationContext => {
   const {genericTemplates, concreteInstantiations, templateAnchors} = analysis.generics;
-
-  const ctx: GenerationContext = {
+  return {
     doc,
     config,
     inlineEnums: [],
-    discriminatorLiterals,
+    discriminatorLiterals: collectDiscriminatorLiterals(doc.components?.schemas ?? {}),
     usesDayjs: false,
     genericTemplates,
     concreteInstantiations,
     templateAnchors,
+    names: analysis.names,
+    mergedProperties: analysis.mergedProperties,
+    dictionaryKeys: analysis.dictionaryKeys,
+    operationTypes: new Map(),
+    declarationKinds: new Map(),
   };
+};
 
-  // Generating interfaces here also collects inline enums as a side effect (consumed below).
-  const interfaces: string[] = [];
-  for (const [name, schema] of Object.entries(schemas)) {
+/**
+ * The declarations of every component schema, each enum used as a dictionary key followed by its key type. Inline
+ * enums found on the way are collected in `ctx`, for `renderTypesFile`.
+ */
+export const declareSchemas = (ctx: GenerationContext, analysis: DocumentAnalysis): string[] => {
+  const declarations: string[] = [];
+  for (const [name, schema] of Object.entries(ctx.doc.components?.schemas ?? {})) {
     // Concrete instantiations aren't emitted as top-level types — they're substituted inline (e.g. PagedResult<User>).
     if (ctx.concreteInstantiations.has(name)) continue;
-    interfaces.push(generateInterface(name, schema, ctx));
+    declarations.push(generateInterface(name, schema, ctx));
 
     const keyEnum = analysis.dictionaryKeys.get(name);
-    if (keyEnum) interfaces.push(generateDictionaryKeyType(keyEnum, ctx));
+    if (keyEnum) declarations.push(generateDictionaryKeyType(keyEnum, ctx));
+  }
+  return declarations;
+};
+
+/**
+ * `ApiErrorBody`, the union of the declared error response types, declared here beside them rather than in `base.ts`.
+ * `base.ts` writes globals such as `Error` and `Response` bare, so importing an error schema of that name there would
+ * shadow the global (`class ApiError extends Error` extending the imported type). `base.ts` imports and re-exports it.
+ */
+const apiErrorBodyLines = (errorTypes: readonly string[]): string[] => {
+  if (errorTypes.length === 0) return [];
+  const doc = errorTypes.length === 1 ? 'Type of the error response body.' : 'Union of all possible error response body types.';
+  return ['/**', ` * ${doc}`, ' */', `export type ApiErrorBody = ${errorTypes.join(' | ')};`, ''];
+};
+
+/**
+ * The generated `types.ts`: the inline enums, the component declarations, the inline operation schemas named so far,
+ * then `ApiErrorBody` over `errorTypes` (sorted by the caller). Rendered once every operation is resolved, so each
+ * type an operation named is in it.
+ */
+export const renderTypesFile = (ctx: GenerationContext, schemaDeclarations: string[], errorTypes: readonly string[]): string => {
+  if (
+    schemaDeclarations.length === 0 &&
+    ctx.inlineEnums.length === 0 &&
+    ctx.operationTypes.size === 0 &&
+    errorTypes.length === 0
+  ) {
+    return '// No schemas found in OpenAPI spec\n';
   }
 
-  // Build output: imports, inline enums, then interfaces
-  const parts: string[] = [];
-
-  parts.push('// Generated by OpenCodegen - do not edit manually');
-  parts.push('');
+  const parts: string[] = [TS_HEADER_LINE, ''];
 
   if (ctx.usesDayjs) {
-    parts.push("import type { Dayjs } from 'dayjs';");
-    parts.push('');
+    parts.push("import type { Dayjs } from 'dayjs';", '');
   }
 
   if (ctx.inlineEnums.length > 0) {
     parts.push('// Inline enums');
     for (const {name, values, varNames} of ctx.inlineEnums) {
-      parts.push(generateEnum(name, values, config, varNames));
-      parts.push('');
+      parts.push(generateEnum(name, values, ctx.config, varNames), '');
     }
   }
 
-  parts.push('// Schemas');
-  for (const iface of interfaces) {
-    parts.push(iface);
-    parts.push('');
+  if (schemaDeclarations.length > 0) {
+    parts.push('// Schemas');
+    for (const declaration of schemaDeclarations) parts.push(declaration, '');
   }
+
+  if (ctx.operationTypes.size > 0) {
+    parts.push('// Operation schemas');
+    for (const declaration of ctx.operationTypes.values()) parts.push(declaration, '');
+  }
+
+  parts.push(...apiErrorBodyLines(errorTypes));
 
   return parts.join('\n');
 };

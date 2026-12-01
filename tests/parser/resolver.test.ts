@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import type {OpenAPIV3} from 'openapi-types';
-import {isRef, resolveIfRef, resolveRef, extractRefName, isNullable, getNonNullTypes, hasFixedProperties, hasAdditionalProperties, isPureDictionary, isArraySchema, unwrapNullable} from '../../src/parser/resolver.js';
+import {isRef, resolveIfRef, resolveRef, extractRefName, schemaRef, isNullable, getNonNullTypes, hasFixedProperties, hasAdditionalProperties, isPureDictionary, isArraySchema, unwrapNullable, normalizeLiteralRefs} from '../../src/parser/resolver.js';
 
 const createDoc = (schemas: Record<string, OpenAPIV3.SchemaObject> = {}): OpenAPIV3.Document => ({
   openapi: '3.0.0',
@@ -24,6 +24,31 @@ describe('extractRefName', () => {
 
   test('returns null for an external ref', () => {
     expect(extractRefName('./other.yaml#/components/schemas/Pet')).toBeNull();
+  });
+
+  test.each([
+    ['#/components/schemas/Page%C2%ABList%C2%ABItem%C2%BB%C2%BB', 'Page«List«Item»»'],
+    ['#/components/schemas/Page«List«Item»»', 'Page«List«Item»»'],
+    ['#/components/schemas/a~1b~0c', 'a/b~c'],
+    ['#/components/schemas/a%7E1b', 'a/b'],
+    ['#/components/schemas/My%20Type', 'My Type'],
+  ])('decodes %p to the schema key %p', (ref, key) => {
+    expect(extractRefName(ref)).toBe(key);
+  });
+
+  test.each(['Page«List«Item»»', 'a/b~c', 'My Type', '100%', 'Pet'])('schemaRef(%p) round-trips through extractRefName and resolveRef', (key) => {
+    const doc = createDoc({[key]: {type: 'string', description: key}});
+    expect(extractRefName(schemaRef(key))).toBe(key);
+    expect(resolveRef<OpenAPIV3.SchemaObject>(doc, schemaRef(key)).description).toBe(key);
+  });
+
+  test('an encoded $ref resolves to the key of the decoded name', () => {
+    const doc = createDoc({'Page«Item»': {type: 'string', description: 'found'}});
+    expect(resolveRef<OpenAPIV3.SchemaObject>(doc, '#/components/schemas/Page%C2%ABItem%C2%BB').description).toBe('found');
+  });
+
+  test('malformed percent-encoding throws naming the $ref', () => {
+    expect(() => extractRefName('#/components/schemas/Bad%ZZ')).toThrow('#/components/schemas/Bad%ZZ');
   });
 });
 
@@ -265,5 +290,46 @@ describe('unwrapNullable', () => {
     expect(unwrapNullable(named, doc)).toEqual({nullable: true, effective: named});
 
     expect(unwrapNullable({type: 'string'}, doc).nullable).toBe(false);
+  });
+});
+
+describe('normalizeLiteralRefs', () => {
+  const withRef = (ref: string, schemas: Record<string, OpenAPIV3.SchemaObject>): OpenAPIV3.Document => ({
+    ...createDoc(schemas),
+    paths: {'/a': {get: {responses: {'200': {description: 'ok', content: {'application/json': {schema: {$ref: ref}}}}}}}},
+  });
+  const refOf = (doc: OpenAPIV3.Document): string => {
+    const response = doc.paths['/a']!.get!.responses['200'] as OpenAPIV3.ResponseObject;
+    return (response.content!['application/json']!.schema as OpenAPIV3.ReferenceObject).$ref;
+  };
+
+  test('a key holding a percent sign written unencoded is rewritten to the standard encoding', () => {
+    const doc = withRef('#/components/schemas/Discount%', {'Discount%': {type: 'string'}});
+
+    const normalized = normalizeLiteralRefs(doc);
+
+    expect(refOf(normalized)).toBe('#/components/schemas/Discount%25');
+    expect(resolveRef<OpenAPIV3.SchemaObject>(normalized, refOf(normalized))).toEqual({type: 'string'});
+    expect(refOf(doc)).toBe('#/components/schemas/Discount%');
+  });
+
+  test('a key that looks percent-encoded but is meant literally resolves to that key', () => {
+    const doc = withRef('#/components/schemas/Rate%25x', {'Rate%25x': {type: 'number'}});
+
+    const normalized = normalizeLiteralRefs(doc);
+
+    expect(extractRefName(refOf(normalized))).toBe('Rate%25x');
+  });
+
+  test('a ref that resolves under the standard decoding is left alone, and the document is returned as is', () => {
+    const doc = withRef(schemaRef('Page«Item»'), {'Page«Item»': {type: 'object'}});
+
+    expect(normalizeLiteralRefs(doc)).toBe(doc);
+  });
+
+  test('a ref that resolves neither way is left for resolveRef to report', () => {
+    const doc = withRef('#/components/schemas/Missing%', {});
+
+    expect(refOf(normalizeLiteralRefs(doc))).toBe('#/components/schemas/Missing%');
   });
 });

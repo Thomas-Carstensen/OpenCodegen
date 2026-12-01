@@ -7,30 +7,48 @@ import {
   resolveIfRef,
   getNonNullTypes,
   extractRefName,
+  isNumericSchema,
   schemaRef,
   unwrapNullable,
   withType,
+  type MergedPropertiesOf,
   type NullableUnwrap,
 } from '../../parser/resolver.js';
 import {bindingToSchema, tryParseInstantiation, type GenericsClassification, type TypeParamBinding} from '../generics.js';
-import {escapeReservedKeyword, sanitizeIdentifier, toPascalCase} from './identifiers.js';
-import {numericStringPairType, readDictionaryKeyEnum, readEnumVarNames} from '../schema-extensions.js';
-import {enumConverterName, type InlineEnum} from './enums.js';
+import {escapeReservedKeyword, verbatimIdentifier} from './identifiers.js';
+import {
+  enumCompanionName,
+  inlineObjectScope,
+  inlineTypeName as settledInlineName,
+  schemaTypeName,
+  type InlineScope,
+  type NameTable,
+} from '../naming.js';
+import type {DocumentAnalysis} from '../document-analysis.js';
+import type {ResolvedCSharpCodegenConfig} from '../../config/schema.js';
+import {dictionaryKeyEnumOf} from '../dictionary-keys.js';
+import {numericStringPairType, readEnumVarNames} from '../schema-extensions.js';
+import {DICTIONARY, JSON_ELEMENT, LIST} from './bcl.js';
+import type {InlineEnum} from './enums.js';
 
 export type SchemaOrRef = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
+
+/** The C# list type of `itemType`. */
+export const csharpList = (itemType: string): string => `${LIST}<${itemType}>`;
+
+/** The C# dictionary type from `keyType` to `valueType`. */
+export const csharpDictionary = (keyType: string, valueType: string): string => `${DICTIONARY}<${keyType}, ${valueType}>`;
 
 /**
  * An inline object schema (fixed `properties`, no `$ref`/name in `components.schemas`)
  * synthesized into a named type. See `registerInlineObjectType` for the naming rule.
  */
 export interface InlineObjectType {
-  /** Raw synthesized name (PascalCase already) — `sanitizeIdentifier` is applied at
-   *  reference/emission points, same pattern as `InlineEnum.name`. */
+  /** The synthesized C# type name, as emitted (`AssetData`). */
   name: string;
   schema: OpenAPIV3.SchemaObject;
-  /** Where this was derived from (`Asset.data`, `GetPetAsync.Body`, ...) — collision
-   *  error messages only. */
-  location: string;
+  /** The scope its own properties are named in, so a nested inline type is `AssetDataMeta`. */
+  scope: InlineScope;
 }
 
 /**
@@ -39,54 +57,58 @@ export interface InlineObjectType {
  */
 export interface CsharpGenerationContext {
   doc: OpenAPIV3.Document;
+  /** The run's options, defaults applied; the type mapping reads `numberType` and `dateTimeType`. */
+  config: ResolvedCSharpCodegenConfig;
   /** Inline enums synthesized during type resolution, collected for emission in Types.cs. */
   inlineEnums: InlineEnum[];
   /** Inline object schemas synthesized into named types — see `registerInlineObjectType`. */
   inlineObjects: InlineObjectType[];
-  /** Sanitized synthesized name -> what claimed it (an inline enum or object, and where from), for collision checks. */
-  synthesizedNames: Map<string, SynthesizedName>;
-  /** Sanitized `components.schemas` name -> its original spec name, for collision checks. */
-  sanitizedSchemaNames: Map<string, string>;
+  /** Every synthesized name already queued for emission, so a site resolved twice, or a shared enum, is emitted once. */
+  synthesizedNames: Set<string>;
+  /** The run's settled names: every schema's type name, and the name of every inline type. */
+  names: NameTable;
+  /** Every component schema's properties through its `allOf`, merged once per run. */
+  mergedProperties: MergedPropertiesOf;
+  /** The validated key enums by component name, the only ones a dictionary is keyed by. */
+  dictionaryKeys: DocumentAnalysis['dictionaryKeys'];
   genericTemplates: Set<string>;
   concreteInstantiations: GenericsClassification['concreteInstantiations'];
   templateAnchors: Map<string, string[]>;
-  /**
-   * `METHOD /path` of the operation whose method is being generated, set by `generateCsharpMethod`. A synthesized
-   * name's origin includes it, so two operations whose names fall back to the same method name (`/orders/create` and
-   * `/invoices/create` both give `CreateAsync`) collide instead of silently sharing the first one's inline type.
-   */
-  operationScope?: string;
 }
 
-/** Build a fresh context (classification pre-computed once per generation run). */
+/** Build a fresh context from the run's analysis (generics classified and names settled once per run). */
 export const createCsharpContext = (
   doc: OpenAPIV3.Document,
-  classification: GenericsClassification,
+  analysis: DocumentAnalysis,
+  config: ResolvedCSharpCodegenConfig,
 ): CsharpGenerationContext => {
-  const {genericTemplates, concreteInstantiations, templateAnchors} = classification;
-  const sanitizedSchemaNames = new Map<string, string>();
-  for (const name of Object.keys(doc.components?.schemas ?? {})) {
-    sanitizedSchemaNames.set(sanitizeIdentifier(name), name);
-  }
+  const {genericTemplates, concreteInstantiations, templateAnchors} = analysis.generics;
   return {
     doc,
+    config,
     inlineEnums: [],
     inlineObjects: [],
-    synthesizedNames: new Map(),
-    sanitizedSchemaNames,
+    synthesizedNames: new Set(),
+    names: analysis.names,
+    mergedProperties: analysis.mergedProperties,
+    dictionaryKeys: analysis.dictionaryKeys,
     genericTemplates,
     concreteInstantiations,
     templateAnchors,
   };
 };
 
-/** Raw (unsanitized) name synthesized for an inline enum or object at `parentName.propertyName` (`Asset.data` -> `AssetData`). */
-const synthesizedTypeName = (parentName: string, propertyName: string): string =>
-  `${parentName}${toPascalCase(propertyName)}`;
+/** The C# type name of a `components.schemas` key: the settled name, `@`-escaped when it is a keyword. */
+export const csharpSchemaName = (ctx: CsharpGenerationContext, key: string): string =>
+  escapeReservedKeyword(schemaTypeName(ctx.names, key));
+
+/** The C# type name settled for an inline enum or object at `scope.property` (`Asset.data` -> `AssetData`). */
+const inlineTypeName = (ctx: CsharpGenerationContext, scope: InlineScope, property: string): string =>
+  escapeReservedKeyword(settledInlineName(ctx.names, scope, property));
 
 /** Human-readable location for error messages, e.g. "Pet.owner" or just "Pet". */
-const describeLocation = (parentName?: string, propertyName?: string): string =>
-  parentName && propertyName ? `${parentName}.${propertyName}` : parentName ?? propertyName ?? '<unnamed schema>';
+const describeLocation = (scope?: InlineScope, propertyName?: string): string =>
+  scope && propertyName ? `${scope.name}.${propertyName}` : scope?.name ?? propertyName ?? '<unnamed schema>';
 
 /**
  * Resolve nullability for a schema through the shared `unwrapNullable`: the ASP.NET nullable-wrapper shape
@@ -106,9 +128,9 @@ export const resolveCsharpNullability = (schema: SchemaOrRef, ctx: CsharpGenerat
 export const resolveNullableType = (
   schema: SchemaOrRef,
   ctx: CsharpGenerationContext,
-  parentName?: string,
+  scope?: InlineScope,
   propertyName?: string,
-): string => resolveRequiredNullableType(schema, ctx, true, parentName, propertyName).type;
+): string => resolveRequiredNullableType(schema, ctx, true, scope, propertyName).type;
 
 /**
  * Emitted C# type plus its nullability, applying the required/nullable cross-product: C# can't
@@ -119,11 +141,11 @@ export const resolveRequiredNullableType = (
   schema: SchemaOrRef,
   ctx: CsharpGenerationContext,
   required: boolean,
-  parentName?: string,
+  scope?: InlineScope,
   propertyName?: string,
 ): {type: string; nullable: boolean} => {
   const {nullable, effective} = resolveCsharpNullability(schema, ctx);
-  const typeStr = schemaToCsharpType(effective, ctx, parentName, propertyName);
+  const typeStr = schemaToCsharpType(effective, ctx, scope, propertyName);
   const isNullable = nullable || !required;
   return {type: isNullable ? `${typeStr}?` : typeStr, nullable: isNullable};
 };
@@ -135,66 +157,21 @@ const resolveInstantiation = (
   template: string,
   typeParams: TypeParamBinding[],
   ctx: CsharpGenerationContext,
-  parentName?: string,
+  scope?: InlineScope,
 ): string => {
-  const parts = typeParams.map((binding) => resolveNullableType(bindingToSchema(binding), ctx, parentName));
-  return `${sanitizeIdentifier(template)}<${parts.join(', ')}>`;
+  const parts = typeParams.map((binding) => resolveNullableType(bindingToSchema(binding), ctx, scope));
+  return `${csharpSchemaName(ctx, template)}<${parts.join(', ')}>`;
 };
 
-/** Whether an enum's values are numbers: `integer`/`number`, including OAS 3.1's `['integer', 'null']`. */
-export const isNumericSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
-  getNonNullTypes(schema).some((t) => t === 'integer' || t === 'number');
-
-/** What kind of anonymous schema a synthesized name was derived from. */
-type SynthesizedKind = 'enum' | 'object';
-
-/** What claimed a synthesized name: the kind of type, and where in the spec it came from. */
-export interface SynthesizedName {
-  kind: SynthesizedKind;
-  location: string;
-}
-
 /**
- * Claim a synthesized name against every other name in the same namespace —
- * `components.schemas`, synthesized objects, synthesized enums (an enum colliding with a
- * class is a CS0101 duplicate too). Returns `true` when this exact location already
- * claimed the name as the same kind (a re-resolution to skip); any other clash throws,
- * naming both sources. Otherwise the name is recorded and `false` returned.
+ * Claims a synthesized name for emission. The name table already settled it unique (suffixed on a clash, shared by
+ * identical enums), so a name claimed before is the same type: a site resolved again, or an enum several locations
+ * share. Returns `true` then, so the caller does not queue it twice (CS0101), and `false` the first time.
  */
-const claimSynthesizedName = (
-  sanitized: string,
-  location: string,
-  kind: SynthesizedKind,
-  ctx: CsharpGenerationContext,
-): boolean => {
-  const origin = ctx.operationScope ? `${ctx.operationScope} (${location})` : location;
-  const schemaCollision = ctx.sanitizedSchemaNames.get(sanitized);
-  if (schemaCollision) {
-    throw new Error(
-      `Inline ${kind} schema at '${origin}' would synthesize the C# type name '${sanitized}', which collides ` +
-        `with the existing components.schemas entry '${schemaCollision}'. Rename the conflicting property, or ` +
-        `rename '${schemaCollision}', to avoid the collision — OpenCodegen will not silently disambiguate it.`,
-    );
-  }
-
-  const claimed = ctx.synthesizedNames.get(sanitized);
-  if (claimed === undefined) {
-    ctx.synthesizedNames.set(sanitized, {kind, location: origin});
-    return false;
-  }
-
-  // Same kind AND same origin -> this is a re-resolution of one schema, not a clash.
-  if (claimed.kind === kind && claimed.location === origin) return true;
-
-  // Inside an operation the name comes from the method name, which only an operationId can change.
-  const remedy = ctx.operationScope
-    ? 'Give each operation its own operationId in the OpenAPI spec'
-    : 'Rename one of the conflicting properties';
-  throw new Error(
-    `Inline ${kind} schema at '${origin}' would synthesize the C# type name '${sanitized}', which collides ` +
-      `with the type already synthesized from '${claimed.location}'. ${remedy} — OpenCodegen will not silently ` +
-      `disambiguate it.`,
-  );
+const claimSynthesizedName = (name: string, ctx: CsharpGenerationContext): boolean => {
+  if (ctx.synthesizedNames.has(name)) return true;
+  ctx.synthesizedNames.add(name);
+  return false;
 };
 
 /** Build the "true undiscriminated union" guard-clause error, naming the schema/property. */
@@ -261,27 +238,27 @@ export const isAnyJsonSchema = (schema: OpenAPIV3.SchemaObject): boolean =>
 /**
  * Convert an OpenAPI schema to a C# type string (never includes a trailing `?` —
  * callers combine that via `resolveCsharpNullability`/`resolveNullableType`).
- * `parentName`/`propertyName` name the enclosing context, used to synthesize inline enum
- * names (e.g. `PetStatus` for `Pet.status`) and in error messages needing a name.
+ * `scope`/`propertyName` locate the schema, so an inline enum or object takes the name the
+ * name table settled there (e.g. `PetStatus` for `Pet.status`), and name it in error messages.
  */
 export const schemaToCsharpType = (
   schema: SchemaOrRef,
   ctx: CsharpGenerationContext,
-  parentName?: string,
+  scope?: InlineScope,
   propertyName?: string,
 ): string => {
   // $dynamicRef — inside a generic template body, this is the type parameter itself.
   const dynSchema = schema as unknown as {$dynamicRef?: string};
   if (dynSchema.$dynamicRef && typeof dynSchema.$dynamicRef === 'string') {
     // Must match the template's own <T> declaration exactly (see generateGenericTemplateType).
-    return escapeReservedKeyword(dynSchema.$dynamicRef.slice(1));
+    return verbatimIdentifier(dynSchema.$dynamicRef.slice(1), '$dynamicRef target');
   }
 
   // Inline generic binding at a use site: { allOf: [{$ref: Template}], $defs: {...} }
   if (!isRef(schema)) {
     const inlineInst = tryParseInstantiation(schema, ctx.genericTemplates, ctx.templateAnchors);
     if (inlineInst) {
-      return resolveInstantiation(inlineInst.template, inlineInst.typeParams, ctx, parentName);
+      return resolveInstantiation(inlineInst.template, inlineInst.typeParams, ctx, scope);
     }
   }
 
@@ -291,21 +268,21 @@ export const schemaToCsharpType = (
     if (!name) throw new Error(`Unsupported $ref format: ${schema.$ref}`);
     const inst = ctx.concreteInstantiations.get(name);
     if (inst) {
-      return resolveInstantiation(inst.template, inst.typeParams, ctx, parentName);
+      return resolveInstantiation(inst.template, inst.typeParams, ctx, scope);
     }
 
     // A $ref to a bare-primitive-alias or any-JSON schema (see `isResolvedThroughRef`)
     // resolves straight through to its C# type — `types.ts` never emits a class for it.
     const targetSchema = ctx.doc.components?.schemas?.[name];
     if (targetSchema && !isRef(targetSchema) && !ctx.genericTemplates.has(name) && isResolvedThroughRef(targetSchema)) {
-      return schemaToCsharpType(targetSchema, ctx, parentName, propertyName);
+      return schemaToCsharpType(targetSchema, ctx, scope, propertyName);
     }
 
-    return sanitizeIdentifier(name);
+    return csharpSchemaName(ctx, name);
   }
 
   const schemaObj = schema;
-  const location = describeLocation(parentName, propertyName);
+  const location = describeLocation(scope, propertyName);
 
   // OAS 3.1 type array: derive the base type(s) from the non-null members.
   if (Array.isArray((schemaObj as unknown as {type?: unknown}).type)) {
@@ -314,14 +291,14 @@ export const schemaToCsharpType = (
       throw new Error(`Schema '${location}' has type [null] with no other type — nothing to generate.`);
     }
     if (nonNullTypes.length === 1) {
-      return schemaToCsharpType(withType(schemaObj, nonNullTypes[0]!), ctx, parentName, propertyName);
+      return schemaToCsharpType(withType(schemaObj, nonNullTypes[0]!), ctx, scope, propertyName);
     }
 
     // Safe to collapse: the generated BaseClient uses JsonSerializerDefaults.Web, whose
     // AllowReadingFromString is the same setting that made ASP.NET emit the pair.
     const numericType = numericStringPairType(schemaObj);
     if (numericType) {
-      return schemaToCsharpType(withType(schemaObj, numericType), ctx, parentName, propertyName);
+      return schemaToCsharpType(withType(schemaObj, numericType), ctx, scope, propertyName);
     }
 
     throw new Error(
@@ -338,44 +315,44 @@ export const schemaToCsharpType = (
   if (schemaObj.type === undefined) {
     const constValue = (schemaObj as unknown as {const?: unknown}).const;
     if (typeof constValue === 'string') return 'string';
-    if (typeof constValue === 'number') return Number.isInteger(constValue) ? 'int' : 'double';
+    if (typeof constValue === 'number') return Number.isInteger(constValue) ? 'int' : ctx.config.numberType;
     if (typeof constValue === 'boolean') return 'bool';
   }
 
   // Enum — always synthesized with a name; top-level named enums never reach this path
   // (types.ts intercepts them before calling schemaToCsharpType).
   if (schemaObj.enum && Array.isArray(schemaObj.enum)) {
-    if (!parentName || !propertyName) {
+    if (!scope || !propertyName) {
       throw new Error(
         `Inline enum at '${location}' has no naming context. Give this schema a name in components.schemas.`,
       );
     }
     const values: (string | number | null)[] = schemaObj.enum;
-    const enumName = synthesizedTypeName(parentName, propertyName);
-    const sanitizedEnumName = sanitizeIdentifier(enumName);
+    const settledName = settledInlineName(ctx.names, scope, propertyName);
+    const enumName = escapeReservedKeyword(settledName);
 
-    // A repeat resolution of this same location dedups rather than pushing a second
-    // entry — emission drains `ctx.inlineEnums` with no dedup of its own, so a repeat
-    // push would re-emit the enum and its JsonConverter (CS0101).
-    if (claimSynthesizedName(sanitizedEnumName, location, 'enum', ctx)) {
-      return sanitizedEnumName;
+    // Queued once: a site resolved again, or another location sharing this enum, would re-emit it and its converter.
+    if (claimSynthesizedName(enumName, ctx)) {
+      return enumName;
     }
 
     const varNames = readEnumVarNames(schemaObj, enumName, values.length);
     const isNumeric = isNumericSchema(schemaObj);
-    ctx.inlineEnums.push({name: enumName, values, isNumeric, varNames, description: schemaObj.description});
-    return sanitizedEnumName;
+    const converter = isNumeric ? undefined : enumCompanionName(ctx.names, settledName);
+    ctx.inlineEnums.push({name: enumName, values, isNumeric, converter, varNames, description: schemaObj.description});
+    return enumName;
   }
 
   switch (schemaObj.type) {
     case 'string':
-      if (schemaObj.format === 'date-time') return 'DateTimeOffset';
-      if (schemaObj.format === 'date') return 'DateOnly';
-      if (schemaObj.format === 'uuid') return 'Guid';
+      if (schemaObj.format === 'date-time') return `global::System.${ctx.config.dateTimeType}`;
+      if (schemaObj.format === 'date') return 'global::System.DateOnly';
+      if (isGuidSchema(schemaObj)) return 'global::System.Guid';
+      if (isTimeSpanSchema(schemaObj)) return 'global::System.TimeSpan';
       return 'string';
 
     case 'number':
-      return 'double';
+      return numberTypeOf(schemaObj, ctx);
 
     case 'integer':
       return schemaObj.format === 'int64' ? 'long' : 'int';
@@ -393,17 +370,17 @@ export const schemaToCsharpType = (
       if (!schemaObj.items) {
         throw new Error(`Schema '${location}' is an array with no 'items' schema. Cannot infer an element type.`);
       }
-      const itemType = resolveNullableType(schemaObj.items, ctx, parentName, propertyName);
-      return `List<${itemType}>`;
+      const itemType = resolveNullableType(schemaObj.items, ctx, scope, propertyName);
+      return csharpList(itemType);
     }
 
     case 'object':
-      return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
+      return handleObjectType(schemaObj, ctx, location, scope, propertyName);
 
     default: {
       // No `type`, but has properties — treat as an object shape.
       if (schemaObj.properties !== undefined) {
-        return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
+        return handleObjectType(schemaObj, ctx, location, scope, propertyName);
       }
 
       if (schemaObj.allOf) {
@@ -421,10 +398,10 @@ export const schemaToCsharpType = (
 
       // additionalProperties without an explicit `type: 'object'` wrapper.
       if (hasAdditionalProperties(schemaObj)) {
-        return handleObjectType(schemaObj, ctx, location, parentName, propertyName);
+        return handleObjectType(schemaObj, ctx, location, scope, propertyName);
       }
 
-      if (isAnyJsonSchema(schemaObj)) return 'JsonElement';
+      if (isAnyJsonSchema(schemaObj)) return JSON_ELEMENT;
 
       throw new Error(
         `Schema '${location}' has no recognized shape (no type, properties, enum, allOf, or oneOf/anyOf). Cannot generate a C# type.`,
@@ -433,6 +410,21 @@ export const schemaToCsharpType = (
   }
 };
 
+/** The C# type of a `number`: its `format`'s type when it names one, else the `numberType` option's. */
+const numberTypeOf = (schema: OpenAPIV3.SchemaObject, ctx: CsharpGenerationContext): string => {
+  if (schema.format === 'float' || schema.format === 'double' || schema.format === 'decimal') return schema.format;
+  return ctx.config.numberType;
+};
+
+/** Whether a string schema is a `Guid`: `format: uuid`, or `guid` as NSwag and Swashbuckle write it. */
+const isGuidSchema = (schema: OpenAPIV3.SchemaObject): boolean => schema.format === 'uuid' || schema.format === 'guid';
+
+/** The `pattern` ASP.NET emits for a `TimeSpan`, matched exactly: a similar pattern is not recognised. */
+const ASPNET_TIMESPAN_PATTERN = String.raw`^-?(\d+\.)?\d{2}:\d{2}:\d{2}(\.\d{1,7})?$`;
+
+/** Whether a string schema is ASP.NET's `TimeSpan`, recognised by its exact pattern. TypeScript keeps it a string. */
+const isTimeSpanSchema = (schema: OpenAPIV3.SchemaObject): boolean => schema.pattern === ASPNET_TIMESPAN_PATTERN;
+
 /**
  * Get the C# type for an `additionalProperties` value schema. `true` (or an empty
  * schema) maps to `object?` — the nearest C# equivalent of "unknown".
@@ -440,11 +432,11 @@ export const schemaToCsharpType = (
 const getAdditionalPropertiesType = (
   additionalProps: OpenAPIV3.SchemaObject['additionalProperties'],
   ctx: CsharpGenerationContext,
-  parentName?: string,
+  scope?: InlineScope,
 ): string => {
   if (additionalProps === true) return 'object?';
   if (typeof additionalProps === 'object') {
-    return resolveNullableType(additionalProps, ctx, parentName);
+    return resolveNullableType(additionalProps, ctx, scope);
   }
   return 'object?';
 };
@@ -459,45 +451,33 @@ export const dictionaryType = (
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
   location: string,
+  scope?: InlineScope,
 ): string => {
-  const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, location);
-  const keyEnum = readDictionaryKeyEnum(schema, location);
+  const valueType = getAdditionalPropertiesType(schema.additionalProperties, ctx, scope);
+  const keyEnum = dictionaryKeyEnumOf(schema, location, ctx.dictionaryKeys);
   const keyType = keyEnum ? schemaToCsharpType({$ref: schemaRef(keyEnum)}, ctx) : 'string';
-  return `Dictionary<${keyType}, ${valueType}>`;
+  return csharpDictionary(keyType, valueType);
 };
 
 /**
- * Derive the synthesized type name for an inline object at `parentName.propertyName`
- * (`Asset.data` -> `AssetData`), register it on `ctx.inlineObjects` for later emission,
- * and return the sanitized name to use at the reference site.
+ * The type name the name table settled for an inline object at `scope.propertyName` (`Asset.data` -> `AssetData`,
+ * `AssetData2` when that is taken), registered on `ctx.inlineObjects` for emission the first time it is reached.
  *
  * An array-of-inline-objects property (`Asset.items[]`) gets the same derived name the
  * property would get if it weren't an array (`AssetItems`), wrapped in `List<...>` by the
  * caller — there's no separate singularization rule.
- *
- * Collisions are never silently resolved (no numeric suffix): a synthesized name
- * matching an existing `components.schemas` entry, or one already derived from a
- * *different* location, throws naming both. The same location registering twice is deduped.
  */
 const registerInlineObjectType = (
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
-  location: string,
-  parentName: string,
+  scope: InlineScope,
   propertyName: string,
 ): string => {
-  const rawName = synthesizedTypeName(parentName, propertyName);
-  const sanitized = sanitizeIdentifier(rawName);
-
-  // Same guard the inline-enum path uses — checked against components.schemas,
-  // synthesized enums, and synthesized objects alike.
-  if (claimSynthesizedName(sanitized, location, 'object', ctx)) {
-    return sanitized;
+  const name = inlineTypeName(ctx, scope, propertyName);
+  if (!claimSynthesizedName(name, ctx)) {
+    ctx.inlineObjects.push({name, schema, scope: inlineObjectScope(ctx.names, scope, propertyName)});
   }
-
-  ctx.inlineObjects.push({name: rawName, schema, location});
-
-  return sanitized;
+  return name;
 };
 
 /**
@@ -511,30 +491,30 @@ const handleObjectType = (
   schema: OpenAPIV3.SchemaObject,
   ctx: CsharpGenerationContext,
   location: string,
-  parentName?: string,
+  scope?: InlineScope,
   propertyName?: string,
 ): string => {
   if (hasFixedProperties(schema)) {
-    if (!parentName || !propertyName) {
+    if (!scope || !propertyName) {
       throw new Error(
         `Inline object schema with properties at '${location}' has no naming context (no enclosing schema/operation ` +
           `and property name) for OpenCodegen to synthesize a C# type name from. Give this schema a name in ` +
           `components.schemas instead.`,
       );
     }
-    return registerInlineObjectType(schema, ctx, location, parentName, propertyName);
+    return registerInlineObjectType(schema, ctx, scope, propertyName);
   }
 
   if (isPureDictionary(schema)) {
-    return dictionaryType(schema, ctx, location);
+    return dictionaryType(schema, ctx, location, scope);
   }
 
   // Empty object, no properties, no additionalProperties.
-  return 'Dictionary<string, object?>';
+  return csharpDictionary('string', 'object?');
 };
 
 /** How a non-enum value is rendered to its wire string. `object` is a value with no usable schema type. */
-export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'uuid' | 'boolean' | 'number' | 'object';
+export type ScalarWireFormat = 'string' | 'date-time' | 'date' | 'uuid' | 'timespan' | 'boolean' | 'number' | 'object';
 
 /**
  * How one value (a parameter, or an array parameter's element) is rendered to its wire string.
@@ -565,7 +545,8 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   if (type === 'string') {
     if (schema.format === 'date-time') return 'date-time';
     if (schema.format === 'date') return 'date';
-    if (schema.format === 'uuid') return 'uuid';
+    if (isGuidSchema(schema)) return 'uuid';
+    if (isTimeSpanSchema(schema)) return 'timespan';
     return 'string';
   }
   if (type === 'integer' || type === 'number') return 'number';
@@ -573,21 +554,27 @@ const scalarWireFormat = (schema: OpenAPIV3.SchemaObject): ScalarWireFormat => {
   return 'object';
 };
 
-const enumWire = (schema: OpenAPIV3.SchemaObject, sanitizedEnumName: string): WireValue =>
-  isNumericSchema(schema)
-    ? {kind: 'int-enum'}
-    : {kind: 'string-enum', converter: enumConverterName(sanitizedEnumName)};
+/**
+ * The settled name of the enum a parameter's value is, which its converter is named from: the referenced schema's,
+ * or the one settled for the inline enum.
+ */
+const wireEnumName = (schema: SchemaOrRef, ctx: CsharpGenerationContext, scope: InlineScope, propertyName: string): string => {
+  if (!isRef(schema)) return settledInlineName(ctx.names, scope, propertyName);
+  const refName = extractRefName(schema.$ref);
+  if (!refName) throw new Error(`Unsupported $ref format: ${schema.$ref}`);
+  return schemaTypeName(ctx.names, refName);
+};
 
 /**
  * Resolve how a value of `schema` is rendered to its wire string. Nothing is registered —
  * type resolution (`schemaToCsharpType`) already synthesized any inline enum, and this derives
- * the same name from the same `parentName`/`propertyName` rather than re-running it.
+ * the same name from the same `scope`/`propertyName` rather than re-running it.
  * An array schema yields its element's wire value (the element is what gets rendered).
  */
 export const resolveParamWire = (
   schema: SchemaOrRef | undefined,
   ctx: CsharpGenerationContext,
-  parentName: string,
+  scope: InlineScope,
   propertyName: string,
 ): ParamWire => {
   if (!schema) return {value: {kind: 'scalar', format: 'object'}, itemNullable: false};
@@ -598,19 +585,16 @@ export const resolveParamWire = (
   // `'items' in` narrows to the array schema; the type check covers OAS 3.1's `type: ['array', 'null']`.
   if (getNonNullTypes(resolved).includes('array') && 'items' in resolved) {
     return {
-      value: resolveParamWire(resolved.items, ctx, parentName, propertyName).value,
+      value: resolveParamWire(resolved.items, ctx, scope, propertyName).value,
       itemNullable: resolveCsharpNullability(resolved.items, ctx).nullable,
     };
   }
 
   if (resolved.enum && Array.isArray(resolved.enum)) {
-    let enumName = synthesizedTypeName(parentName, propertyName);
-    if (isRef(effective)) {
-      const refName = extractRefName(effective.$ref);
-      if (!refName) throw new Error(`Unsupported $ref format: ${effective.$ref}`);
-      enumName = refName;
-    }
-    return {value: enumWire(resolved, sanitizeIdentifier(enumName)), itemNullable: false};
+    const value: WireValue = isNumericSchema(resolved)
+      ? {kind: 'int-enum'}
+      : {kind: 'string-enum', converter: enumCompanionName(ctx.names, wireEnumName(effective, ctx, scope, propertyName))};
+    return {value, itemNullable: false};
   }
 
   return {value: {kind: 'scalar', format: scalarWireFormat(resolved)}, itemNullable: false};

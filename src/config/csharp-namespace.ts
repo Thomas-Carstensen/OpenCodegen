@@ -18,10 +18,17 @@ export const RESERVED_CSHARP_KEYWORDS = new Set([
 // A C# identifier: a letter or underscore, then letters, digits, connectors, combining marks and formatting characters.
 const CSHARP_IDENTIFIER = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}]*$/u;
 
+/** Whether a name is a legal C# identifier that needs no `@` escape: identifier-shaped and not a reserved keyword. */
+export const isPlainCsharpIdentifier = (name: string): boolean =>
+  CSHARP_IDENTIFIER.test(name) && !RESERVED_CSHARP_KEYWORDS.has(name);
+
+/** Whether a name is identifier-shaped in C#, keywords included (they are legal once `@`-escaped). */
+export const isCsharpIdentifierShape = (name: string): boolean => CSHARP_IDENTIFIER.test(name);
+
 /**
  * The first segment of a dotted namespace that is not a legal, unescaped C# identifier, or undefined when the
  * namespace is legal. Lives with the config, which validates it, so `config/` never imports from `codegen/`;
- * the C# generator takes its keyword set from here.
+ * the C# generator takes its keyword set and identifier rule from here.
  */
 export const findIllegalNamespaceSegment = (namespace: string): string | undefined =>
-  namespace.split('.').find((segment) => !CSHARP_IDENTIFIER.test(segment) || RESERVED_CSHARP_KEYWORDS.has(segment));
+  namespace.split('.').find((segment) => !isPlainCsharpIdentifier(segment));

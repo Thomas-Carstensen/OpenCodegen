@@ -10,7 +10,29 @@ public partial class WidgetsClient
     public string Describe() => nameof(WidgetsClient);
 }
 
+// The partial hooks (C13), implemented as an NSwag consumer would. A signature that drifts from the declaration fails
+// the build (CS0759), and Program.cs checks that each one ran.
 public abstract partial class BaseClient
 {
     protected static string Marker => nameof(BaseClient);
+
+    public static int PreparedRequests { get; private set; }
+    public static int ProcessedResponses { get; private set; }
+    public static int SettingsUpdates { get; private set; }
+
+    partial void PrepareRequest(global::System.Net.Http.HttpClient client, global::System.Net.Http.HttpRequestMessage request, string url)
+    {
+        PreparedRequests++;
+        request.Headers.TryAddWithoutValidation("X-Prepared", url);
+    }
+
+    partial void ProcessResponse(global::System.Net.Http.HttpClient client, global::System.Net.Http.HttpResponseMessage response)
+    {
+        ProcessedResponses++;
+    }
+
+    static partial void UpdateJsonSerializerSettings(global::System.Text.Json.JsonSerializerOptions settings)
+    {
+        SettingsUpdates++;
+    }
 }

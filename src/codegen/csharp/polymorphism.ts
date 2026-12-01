@@ -1,7 +1,7 @@
 import type {OpenAPIV3} from 'openapi-types';
 import {isRef} from '../../parser/resolver.js';
 import {readDiscriminatedUnion} from '../discriminated-unions.js';
-import {formatCsharpStringLiteral, sanitizeIdentifier} from './identifiers.js';
+import {formatCsharpStringLiteral} from './identifiers.js';
 
 /** One branch of a discriminated oneOf/anyOf: a $ref variant plus its wire discriminator value. */
 export interface PolymorphicVariant {
@@ -77,11 +77,13 @@ export const classifyPolymorphism = (
  * base class declaration — the exact attributes `Microsoft.AspNetCore.OpenApi` consumed
  * on the server, so internal specs round-trip.
  */
-export const generatePolymorphicAttributes = (base: PolymorphicBase): string[] => {
-  const lines = [`[JsonPolymorphic(TypeDiscriminatorPropertyName = ${formatCsharpStringLiteral(base.discriminatorProperty)})]`];
+export const generatePolymorphicAttributes = (base: PolymorphicBase, typeNameOf: (schemaName: string) => string): string[] => {
+  const lines = [
+    `[global::System.Text.Json.Serialization.JsonPolymorphic(TypeDiscriminatorPropertyName = ${formatCsharpStringLiteral(base.discriminatorProperty)})]`,
+  ];
   for (const variant of base.variants) {
     lines.push(
-      `[JsonDerivedType(typeof(${sanitizeIdentifier(variant.schemaName)}), ${formatCsharpStringLiteral(variant.discriminatorValue)})]`,
+      `[global::System.Text.Json.Serialization.JsonDerivedType(typeof(${typeNameOf(variant.schemaName)}), ${formatCsharpStringLiteral(variant.discriminatorValue)})]`,
     );
   }
   return lines;

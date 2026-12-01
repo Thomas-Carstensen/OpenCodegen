@@ -1,13 +1,79 @@
 import type {OpenAPIV3} from 'openapi-types';
-import {isArraySchema, resolveIfRef} from '../parser/resolver.js';
+import {
+  getNullableWrapperBranch,
+  hasAdditionalProperties,
+  hasFixedProperties,
+  isArraySchema,
+  isObjectShaped,
+  resolveIfRef,
+} from '../parser/resolver.js';
 
 export const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
-/** 2xx response codes an operation is checked for, in precedence order. Shared by both generators since this is a property of OpenAPI, not of a target language. */
-export const SUCCESS_CODES = ['200', '201', '202', '203', '204'] as const;
+/**
+ * The success response codes an operation declares, in the order a method looks for its body: explicit 2xx codes
+ * ascending, then the `2XX` range. `default` counts only when it is the one response declared, since it then
+ * describes every outcome; beside any other code it stays an error response. Shared by both generators and the
+ * bodyless warning, since this is a property of OpenAPI, not of a target language.
+ */
+export const successResponseCodes = (responses: OpenAPIV3.ResponsesObject | undefined): string[] => {
+  const codes = Object.keys(responses ?? {});
+  const explicit = codes.filter((code) => /^2\d\d$/.test(code)).sort((a, b) => Number(a) - Number(b));
+  const range = codes.filter((code) => code.toUpperCase() === '2XX');
+  const onlyDefault = codes.length === 1 && codes[0] === 'default' ? ['default'] : [];
+  return [...explicit, ...range, ...onlyDefault];
+};
 
-/** True for 4xx, 5xx, or `default` — same "shared, language-neutral" reasoning as `SUCCESS_CODES`. */
+/** The content map a declared response carries; undefined when it has none. A `$ref`'d response is resolved. */
+const responseContent = (
+  doc: OpenAPIV3.Document,
+  responses: OpenAPIV3.ResponsesObject | undefined,
+  code: string,
+): Record<string, OpenAPIV3.MediaTypeObject> | undefined => {
+  const rawResponse = responses?.[code];
+  if (!rawResponse) return undefined;
+  const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
+  return content && Object.keys(content).length > 0 ? content : undefined;
+};
+
+/** The success response an operation's method returns. */
+export interface SuccessResponse {
+  code: string;
+  content: Record<string, OpenAPIV3.MediaTypeObject>;
+  /** What the response is, which documents the return value in both languages; absent when empty. */
+  description?: string;
+  /**
+   * Another success code is declared without content (`200: Pet` beside `204: No pet`), so the server may answer with
+   * no body, and the method's result is nullable in both languages whatever the schema says.
+   */
+  mayBeEmpty: boolean;
+}
+
+/**
+ * The success response an operation's method returns: the first of `successResponseCodes` that declares content.
+ * Undefined when the method returns nothing. Shared, so the document analysis names the inline response type of the
+ * same response a generator types.
+ */
+export const findSuccessResponse = (
+  doc: OpenAPIV3.Document,
+  responses: OpenAPIV3.ResponsesObject | undefined,
+): SuccessResponse | undefined => {
+  const codes = successResponseCodes(responses);
+  for (const code of codes) {
+    const content = responseContent(doc, responses, code);
+    if (!content) continue;
+    const description = resolveIfRef<OpenAPIV3.ResponseObject>(doc, responses![code]!).description;
+    const mayBeEmpty = codes.some((other) => !responseContent(doc, responses, other));
+    return {code, content, description: description === '' ? undefined : description, mayBeEmpty};
+  }
+  return undefined;
+};
+
+/**
+ * True for 4xx, 5xx, or `default`, same "shared, language-neutral" reasoning as `successResponseCodes`. A `default`
+ * declared alone is both: it types the result and the error body.
+ */
 export const isErrorCode = (code: string): boolean =>
   code.startsWith('4') || code.startsWith('5') || code === 'default';
 
@@ -18,7 +84,19 @@ export const isErrorCode = (code: string): boolean =>
  */
 export interface RawParameter extends OpenAPIV3.ParameterObject {
   resolvedSchema?: OpenAPIV3.SchemaObject;
+  /** The value to show as the parameter's example: its first `examples` entry's (a `$ref` resolved), else `example`. */
+  exampleValue?: unknown;
 }
+
+/**
+ * A parameter's example for documentation. A parameter's `examples` is a map of name to Example Object (or a `$ref` to
+ * one under `components.examples`), not the array a 3.1 schema declares, so the first entry with a `value` is taken.
+ * An entry with only an `externalValue` has nothing to show, so `example` is the fallback, as when `examples` is absent.
+ */
+const parameterExample = (doc: OpenAPIV3.Document, param: OpenAPIV3.ParameterObject): unknown => {
+  const values = Object.values(param.examples ?? {}).map((entry) => resolveIfRef<OpenAPIV3.ExampleObject>(doc, entry).value);
+  return values.find((value) => value !== undefined) ?? param.example;
+};
 
 /**
  * Raw, language-neutral per-operation data for a language generator to derive its own method signature, naming, and body from.
@@ -41,64 +119,6 @@ export interface RawOperation {
   deprecated?: boolean;
 }
 
-/**
- * Strips a leading `<tag>_` (compared case-insensitively) from an operationId. NSwag and ASP.NET controllers name
- * operations `{Controller}_{Action}` so the ids stay unique document-wide, but inside the `{Controller}Client` the
- * prefix only repeats the class name. Nothing is stripped when nothing non-empty would remain.
- */
-export const stripTagPrefix = (operationId: string, tag: string): string => {
-  const prefixLength = tag.length + 1;
-  if (operationId.length <= prefixLength) return operationId;
-  const remainder = operationId.slice(prefixLength);
-  // A remainder starting with a digit (`Reports_2024Summary`) or holding no letter or digit at all (`Pets__`) is no
-  // method name; the full id is (`reports2024Summary`, `pets`).
-  if (/^[0-9]/.test(remainder) || !/[a-zA-Z0-9]/.test(remainder)) return operationId;
-  return operationId.slice(0, prefixLength).toLowerCase() === `${tag}_`.toLowerCase() ? remainder : operationId;
-};
-
-/**
- * The method names of one client's operations, in order: the name `resolveName` gives each stripped operationId,
- * except where stripping is what causes a clash. A stripped name that is a member of the generated base class
- * (`Messages_Send` would hide C#'s `SendAsync`), or that two operations of the client share (`Pets_Get` and `Get`),
- * falls back to the full id's name. Stripping is a convenience and never turns a working spec into a failing one;
- * a clash the full ids have too is left for `assertUniqueMethodNames` to report.
- */
-export const methodNamesForTag = <T extends Pick<RawOperation, 'operationId' | 'untagged'>>(
-  ops: T[],
-  tag: string,
-  resolveName: (op: T, operationId: string | undefined) => string,
-  baseMembers: ReadonlySet<string>,
-): string[] => {
-  const full = ops.map((op) => resolveName(op, op.operationId));
-  const names = ops.map((op, i) => {
-    const name = resolveName(op, operationIdForTag(op, tag));
-    return baseMembers.has(name) ? full[i]! : name;
-  });
-  // A fallback can clash with another operation's stripped name (`Pets_List` -> `petsList` next to `Pets_PetsList`),
-  // so repeat until stable. Each operation falls back at most once, so this ends.
-  for (let changed = true; changed; ) {
-    changed = false;
-    const uses = new Map<string, number>();
-    for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
-    names.forEach((name, i) => {
-      if (uses.get(name)! > 1 && name !== full[i]) {
-        names[i] = full[i]!;
-        changed = true;
-      }
-    });
-  }
-  return names;
-};
-
-/**
- * The operationId an operation is named from inside the client of `tag`, language-neutral and not yet cased.
- * An untagged operation lives in the default client, which is not named after a tag, so nothing is stripped.
- */
-export const operationIdForTag = (
-  op: Pick<RawOperation, 'operationId' | 'untagged'>,
-  tag: string,
-): string | undefined => (op.operationId === undefined || op.untagged ? op.operationId : stripTagPrefix(op.operationId, tag));
-
 /** Last non-template path segment (skips `{param}` segments), uncased. Null for "/" or a template-only/empty path; each language applies its own casing. */
 export const lastPathSegment = (path: string): string | null => {
   const segments = path.split('/').filter((s) => s && !s.startsWith('{'));
@@ -109,6 +129,24 @@ export const lastPathSegment = (path: string): string | null => {
 /** Last-resort operationId fallback when `lastPathSegment` returns null. Uncased — callers use it as-is (TS) or sanitize it (C#). */
 export const templateFallbackName = (method: HttpMethod, path: string): string =>
   `${method}${path.replace(/[^a-zA-Z0-9]/g, '_')}`;
+
+/**
+ * The name an operation is named from, uncased: its base name (the `operationName` hook's, else its operationId),
+ * else its last path segment (cased by `caseSegment`, for a language whose fallback keeps it close to the path), else
+ * its method and path.
+ */
+export const operationNameSource = (
+  op: Pick<RawOperation, 'method' | 'path'>,
+  baseName: string | undefined,
+  caseSegment: (segment: string) => string = (segment) => segment,
+): string => {
+  if (baseName !== undefined) return baseName;
+  const segment = lastPathSegment(op.path);
+  return segment === null ? templateFallbackName(op.method, op.path) : caseSegment(segment);
+};
+
+/** An operation's key: `GET /pets`, unique in a document, and how messages name an operation. */
+export const operationKey = (op: Pick<RawOperation, 'method' | 'path'>): string => `${op.method.toUpperCase()} ${op.path}`;
 
 /** How a query parameter's array is put on the wire, read from its `style`/`explode`. */
 export type QueryArrayEncoding =
@@ -133,8 +171,50 @@ export const getQueryArrayEncoding = (param: RawParameter): QueryArrayEncoding =
   return {kind: 'unsupported', style};
 };
 
+/** An object schema, with or without `type: object`, read through a nullable wrapper and a `$ref`. */
+const objectSchemaOf = (schema: OpenAPIV3.SchemaObject, doc: OpenAPIV3.Document): OpenAPIV3.SchemaObject | null => {
+  const branch = getNullableWrapperBranch(schema);
+  const effective = branch ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, branch) : schema;
+  return isObjectShaped(effective) ? effective : null;
+};
+
+/**
+ * Whether a path, query or header parameter is an object schema that declares nothing, which both languages type as
+ * a string: such a value goes on the wire as a string, and Dalux declares `Content-Disposition` as `type: object`. An
+ * object with properties or extra keys stops generation, naming the operation and the parameter, since no wire form
+ * exists for it. Cookie parameters keep their declared type, so they are never one.
+ */
+export const isOpaqueObjectParameter = (param: RawParameter, doc: OpenAPIV3.Document, operationName: string): boolean => {
+  const objectSchema = param.in === 'cookie' || !param.resolvedSchema ? null : objectSchemaOf(param.resolvedSchema, doc);
+  if (!objectSchema) return false;
+  if (!hasFixedProperties(objectSchema) && !hasAdditionalProperties(objectSchema)) return true;
+  throw new Error(
+    `Operation '${operationName}': the ${param.in} parameter '${param.name}' is an object with properties, which ` +
+      `cannot be sent as a ${param.in} value. Declare it as a string, a primitive or an array in the OpenAPI spec.`,
+  );
+};
+
 /** Keys a resolved parameter by (name, in), per OpenAPI's own uniqueness rule. */
 const paramKey = (param: OpenAPIV3.ParameterObject): string => `${param.in}:${param.name}`;
+
+/** Header parameters OpenAPI says are ignored: the client sets these itself, from the content types and the auth setup. */
+const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set(['accept', 'content-type', 'authorization']);
+
+/** A header parameter named `Accept`, `Content-Type` or `Authorization` (any case), which generates no argument. */
+const isReservedHeader = (param: OpenAPIV3.ParameterObject): boolean =>
+  param.in === 'header' && RESERVED_HEADER_NAMES.has(param.name.toLowerCase());
+
+/**
+ * A HEAD operation's responses with their `content` dropped: a HEAD response never has a body (RFC 9110), whatever
+ * the spec declares for it (ASP.NET lists a GET action's JSON for its HEAD twin), so neither language reads one.
+ */
+const withoutContent = (doc: OpenAPIV3.Document, responses: OpenAPIV3.ResponsesObject): OpenAPIV3.ResponsesObject =>
+  Object.fromEntries(
+    Object.entries(responses).map(([code, response]) => {
+      const {content: _dropped, ...rest} = resolveIfRef<OpenAPIV3.ResponseObject>(doc, response);
+      return [code, rest];
+    }),
+  );
 
 /**
  * Walks every operation, merging path-level and operation-level parameters (operation-level wins on a `name`+`in` match, per OpenAPI's merge semantics).
@@ -169,10 +249,11 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
           mergedParams.set(paramKey(resolved), resolved);
         }
       }
-      const opParams = [...mergedParams.values()].map(
+      const opParams = [...mergedParams.values()].filter((param) => !isReservedHeader(param)).map(
         (param): RawParameter => ({
           ...param,
           resolvedSchema: param.schema ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, param.schema) : undefined,
+          exampleValue: parameterExample(doc, param),
         }),
       );
 
@@ -189,7 +270,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
         untagged: !operation.tags?.length,
         parameters: opParams,
         requestBody,
-        responses: operation.responses,
+        responses: method === 'head' ? withoutContent(doc, operation.responses) : operation.responses,
         summary: operation.summary,
         description: operation.description,
         deprecated: operation.deprecated,
@@ -201,23 +282,18 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
 };
 
 /**
- * The operations whose generated method returns nothing although a 200-203 response is declared without `content`.
- * A 204 is bodyless by definition and never counts. Any success response that does declare content makes the method
- * return it, so the operation is not listed. A server that sends a body here (a PDF, say) has it dropped unseen,
- * which only the spec can fix, so generation reports these rather than guessing. A HEAD response never has a body.
+ * The operations whose generated method returns nothing although a success response (by `successResponseCodes`)
+ * other than 204 is declared without `content`. A 204 is bodyless by definition and never counts. Any success
+ * response that does declare content makes the method return it, so the operation is not listed. A server that sends
+ * a body here (a PDF, say) has it dropped unseen, which only the spec can fix, so generation reports these rather than
+ * guessing. A HEAD response never has a body, so `walkOperations` drops its content and it is never listed.
  */
 export const findBodylessSuccessOperations = (doc: OpenAPIV3.Document, operations: RawOperation[]): RawOperation[] =>
   operations.filter((op) => {
     if (op.method === 'head') return false;
-    let declaresEmptySuccess = false;
-    for (const code of SUCCESS_CODES) {
-      const rawResponse = op.responses?.[code];
-      if (!rawResponse) continue;
-      const content = resolveIfRef<OpenAPIV3.ResponseObject>(doc, rawResponse).content;
-      if (Object.keys(content ?? {}).length > 0) return false;
-      if (code !== '204') declaresEmptySuccess = true;
-    }
-    return declaresEmptySuccess;
+    const codes = successResponseCodes(op.responses);
+    if (codes.some((code) => responseContent(doc, op.responses, code))) return false;
+    return codes.some((code) => code !== '204');
   });
 
 /** Groups operations by tag; generic over the operation shape so both languages' representations can share it. */
@@ -233,29 +309,6 @@ export const groupOperationsByTag = <T extends {tags: string[]}>(operations: T[]
   }
 
   return groups;
-};
-
-/**
- * Throws when two tags map to the same generated client file, which would otherwise make the later
- * one silently overwrite the earlier (`pets` and `Pets`, `user-profile` and `user_profile`).
- * Returns each tag's file name so the caller does not derive it a second time.
- */
-export const resolveClientFileNames = (tags: Iterable<string>, fileNameOf: (tag: string) => string): Map<string, string> => {
-  const tagByFile = new Map<string, string>();
-  const fileByTag = new Map<string, string>();
-  for (const tag of tags) {
-    const fileName = fileNameOf(tag);
-    const first = tagByFile.get(fileName);
-    if (first !== undefined) {
-      throw new Error(
-        `Tags '${first}' and '${tag}' both map to the generated client file '${fileName}', so one would overwrite the other. ` +
-          `Rename one of the tags in the OpenAPI spec.`,
-      );
-    }
-    tagByFile.set(fileName, tag);
-    fileByTag.set(tag, fileName);
-  }
-  return fileByTag;
 };
 
 /** One operation's resolved method name, with what identifies it in an error message. */

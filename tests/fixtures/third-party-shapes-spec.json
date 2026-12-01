@@ -1,0 +1,926 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "Third-Party Shapes Fixture",
+    "version": "1.0.0",
+    "description": "Minimal rebuilds of shapes from third-party specs (Dalux FM, EnergyKey) that broke 0.4.0. Built by tests/smoke/csharp.test.ts and compiled by tests/smoke/third-party-shapes.test.ts. Also springfox-style names (Page«List«EnergyReport»», referenced raw and percent-encoded) and tags that are not identifiers (spaced, dotted, slashed, leading digit). Operation shapes: an inline body with properties but no type, JSON beside XML responses, inline enum query parameters, a PATCH with an optional body and a Content-Type header parameter, and 2XX and 206 successes."
+  },
+  "paths": {
+    "/buildings/{buildingId}": {
+      "get": {
+        "operationId": "getBuilding",
+        "tags": [
+          "Buildings"
+        ],
+        "parameters": [
+          {
+            "name": "buildingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchBuilding",
+        "summary": "Dalux PATCH: the body is optional, and the spec declares a Content-Type header, which OpenAPI ignores.",
+        "tags": [
+          "Buildings"
+        ],
+        "parameters": [
+          {
+            "name": "buildingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Type",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Building"
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildingResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/estates/{estateId}": {
+      "get": {
+        "operationId": "getEstate",
+        "tags": [
+          "Buildings"
+        ],
+        "parameters": [
+          {
+            "name": "estateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EstateResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/assets": {
+      "get": {
+        "operationId": "getAssets",
+        "tags": [
+          "Assets"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetResponseList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/assets/{assetId}": {
+      "get": {
+        "operationId": "getAsset",
+        "tags": [
+          "Assets"
+        ],
+        "parameters": [
+          {
+            "name": "assetId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/energy/reports": {
+      "get": {
+        "operationId": "getEnergyReportListUsingGET_1",
+        "tags": [
+          "Energy reports"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page%C2%ABList%C2%ABEnergyReport%C2%BB%C2%BB"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page%C2%ABList%C2%ABEnergyReport%C2%BB%C2%BB"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "measureType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "EnergyKey repeats this inline enum on every operation and property that takes a measure type.",
+              "enum": [
+                "ELECTRICITY",
+                "HEAT",
+                "WATER"
+              ]
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "DAY",
+                "MONTH",
+                "YEAR"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "tags": [
+          "v1.0"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/first": {
+      "get": {
+        "operationId": "getFirst",
+        "tags": [
+          "1st"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page«List«EnergyReport»»"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/foo/bar": {
+      "get": {
+        "operationId": "getFooBar",
+        "tags": [
+          "Foo/Bar"
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          }
+        }
+      }
+    },
+    "/files/{fileId}": {
+      "put": {
+        "operationId": "replaceFile",
+        "summary": "Binary in and out with a uuid path value, so the method names Stream, Guid and Task beside schemas of those names.",
+        "tags": [
+          "Files"
+        ],
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tasks/{taskId}": {
+      "get": {
+        "operationId": "getTask",
+        "tags": [
+          "Files"
+        ],
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "timeout",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?(\\d+\\.)?\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/energy/budgets": {
+      "get": {
+        "operationId": "getEnergyBudgetListUsingGET",
+        "tags": [
+          "Energy reports"
+        ],
+        "parameters": [
+          {
+            "name": "measureType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "EnergyKey repeats this inline enum on every operation and property that takes a measure type.",
+              "enum": [
+                "ELECTRICITY",
+                "HEAT",
+                "WATER"
+              ]
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "QUARTER",
+                "YEAR"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EnergyReport"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contactPersons": {
+      "post": {
+        "operationId": "postContactPersons",
+        "summary": "Dalux: an inline body with properties but no type, which 0.4.0 typed unknown.",
+        "tags": [
+          "Contacts"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "Owner",
+                      "Tenant"
+                    ]
+                  },
+                  "phones": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "contactPersonId": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/energy/reports/{reportId}/range": {
+      "get": {
+        "operationId": "getEnergyReportRange",
+        "tags": [
+          "Energy reports"
+        ],
+        "parameters": [
+          {
+            "name": "reportId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "206": {
+            "description": "Partial content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyReport"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyReport"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          }
+        }
+      }
+    },
+    "/2.0/fileUpload/{uploadSessionId}": {
+      "post": {
+        "operationId": "uploadFilePart",
+        "summary": "Dalux: Content-Disposition and Content-Range declared as type object headers, sent with an optional body.",
+        "tags": [
+          "Files"
+        ],
+        "parameters": [
+          {
+            "name": "uploadSessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Disposition",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          },
+          {
+            "name": "Content-Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Metadata"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Upload session not found"
+          }
+        }
+      }
+    },
+    "/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "An error schema named like the global Error, which the TypeScript base class extends.",
+        "tags": [
+          "Status"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "properties": {
+          "rel": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkList": {
+        "type": "object",
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            }
+          }
+        }
+      },
+      "Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LinkList"
+          }
+        ]
+      },
+      "Metadata": {
+        "type": "object",
+        "properties": {
+          "totalItems": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "nextBookmark": {
+            "type": "string"
+          }
+        }
+      },
+      "ListResponse": {
+        "description": "Own properties beside allOf: the trial's snippet, which 0.4.0 emitted empty.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Response"
+          }
+        ],
+        "properties": {
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        }
+      },
+      "Building": {
+        "type": "object",
+        "properties": {
+          "buildingId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "constructedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "OuterPolygon": {
+            "type": "string",
+            "description": "A PascalCase wire name, as Dalux sends it: written as OuterPolygon, never outerPolygon."
+          },
+          "openingDuration": {
+            "type": "string",
+            "pattern": "^-?(\\d+\\.)?\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?$",
+            "description": "ASP.NET's TimeSpan pattern."
+          },
+          "area": {
+            "type": "number",
+            "format": "decimal"
+          },
+          "ratio": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "description": "Named like a BCL type the generated code uses, as are Stream, Uri, Guid, JsonElement and Exception: every BCL reference is global::-qualified, so none of them shadows it.",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dueOn": {
+            "type": "string",
+            "format": "date"
+          },
+          "payload": {},
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Stream"
+            }
+          },
+          "uri": {
+            "$ref": "#/components/schemas/Uri"
+          },
+          "guid": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "element": {
+            "$ref": "#/components/schemas/JsonElement"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Exception"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "Stream": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Uri": {
+        "type": "object",
+        "properties": {
+          "href": {
+            "type": "string"
+          }
+        }
+      },
+      "Guid": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "JsonElement": {
+        "type": "object",
+        "properties": {
+          "raw": {
+            "type": "string"
+          }
+        }
+      },
+      "Exception": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "BuildingResponse": {
+        "description": "Several refs: Response stays the base class, Building is flattened.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Response"
+          },
+          {
+            "$ref": "#/components/schemas/Building"
+          }
+        ]
+      },
+      "Estate": {
+        "type": "object",
+        "properties": {
+          "estateId": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            }
+          }
+        }
+      },
+      "EstateResponse": {
+        "description": "Estate redeclares links with the base chain's type, so the flattened copy is left out.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Response"
+          },
+          {
+            "$ref": "#/components/schemas/Estate"
+          }
+        ]
+      },
+      "Asset": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "assetId": {
+                "type": "string"
+              },
+              "installedOn": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          }
+        }
+      },
+      "AssetResponse": {
+        "description": "Asset is flattened in, and its inline data stays AssetData.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Response"
+          },
+          {
+            "$ref": "#/components/schemas/Asset"
+          }
+        ]
+      },
+      "AssetResponseList": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ListResponse"
+          }
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetResponse"
+            }
+          }
+        }
+      },
+      "EnergyReport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kwh": {
+            "type": "number"
+          },
+          "measureType": {
+            "type": "string",
+            "description": "EnergyKey repeats this inline enum on every operation and property that takes a measure type.",
+            "enum": [
+              "ELECTRICITY",
+              "HEAT",
+              "WATER"
+            ]
+          },
+          "report_id": {
+            "type": "string"
+          },
+          "reportId": {
+            "type": "string"
+          },
+          "supply": {
+            "type": "string",
+            "enum": [
+              "District_Heating",
+              "district heating",
+              "Gas"
+            ]
+          }
+        }
+      },
+      "Page«List«EnergyReport»»": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnergyReport"
+            }
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          }
+        }
+      },
+      "GetEnergyReportListUsingGET1Period": {
+        "type": "object",
+        "description": "Takes the name the inline period enum of getEnergyReportListUsingGET_1 would get.",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    }
+  }
+}

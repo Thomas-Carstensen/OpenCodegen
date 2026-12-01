@@ -35,6 +35,8 @@ export interface ResolvedContentType {
   contentType: string;
   family: ContentTypeFamily;
   mediaType: OpenAPIV3.MediaTypeObject;
+  /** Every usable entry of the chosen family, in declared order (`application/json` and `text/json`, say). */
+  familyEntries: [string, OpenAPIV3.MediaTypeObject][];
 }
 
 /**
@@ -69,35 +71,75 @@ const rejectUnsupported = (contentType: string, operationId: string, direction: 
   }
 };
 
+/** The entries of a `content` map no generator rejects: everything except form-urlencoded and event-stream. */
+const usableContentEntries = (
+  content: Record<string, OpenAPIV3.MediaTypeObject> | undefined,
+): [string, OpenAPIV3.MediaTypeObject][] =>
+  Object.entries(content ?? {}).filter(
+    ([contentType]) => bareMediaType(contentType) !== FORM_URLENCODED && bareMediaType(contentType) !== EVENT_STREAM,
+  );
+
 /**
- * The entries of a `content` map a generator can use: everything except form-urlencoded and event-stream, which are
- * rejected only when nothing else is offered (ASP.NET often lists several content types for one body). Empty for an
- * empty or absent map. Throws, naming the operation, when the map holds only unsupported types.
+ * Throws, naming the operation, when a `content` map offers only types no generator supports (form-urlencoded and
+ * event-stream). They are rejected only when nothing else is offered, since ASP.NET often lists several content
+ * types for one body. An empty or absent map is the bodyless case, and fine.
  */
-export const supportedContentEntries = (
+export const assertSomethingSupported = (
   content: Record<string, OpenAPIV3.MediaTypeObject> | undefined,
   operationId: string,
   direction: ContentDirection,
-): [string, OpenAPIV3.MediaTypeObject][] => {
+): void => {
   const entries = Object.entries(content ?? {});
-  const supported = entries.filter(
-    ([contentType]) => bareMediaType(contentType) !== FORM_URLENCODED && bareMediaType(contentType) !== EVENT_STREAM,
-  );
-  if (entries.length > 0 && supported.length === 0) {
-    for (const [contentType] of entries) {
-      rejectUnsupported(contentType, operationId, direction);
-    }
-  }
-  return supported;
+  if (entries.length === 0 || usableContentEntries(content).length > 0) return;
+  for (const [contentType] of entries) rejectUnsupported(contentType, operationId, direction);
+};
+
+/** The family of a usable content type: JSON (`application/json` or `+json`), `text/*`, `multipart/form-data`, or binary. */
+const familyOf = (contentType: string): ContentTypeFamily => {
+  if (isJsonContentType(contentType)) return 'json';
+  if (isTextContentType(contentType)) return 'text';
+  if (bareMediaType(contentType) === MULTIPART_FORM_DATA) return 'multipart';
+  // Binary catch-all: application/octet-stream, image/*, application/pdf, application/vnd.* that is not +json, ...
+  return 'binary';
+};
+
+/** The families by precedence: JSON first, so `application/vnd.api+json` is JSON, not binary. */
+const FAMILY_PRECEDENCE: readonly ContentTypeFamily[] = ['json', 'text', 'multipart', 'binary'];
+
+/**
+ * The family of usable `content` entries by the fixed precedence: JSON (`application/json` or `+json`) -> `text/*` ->
+ * `multipart/form-data` -> binary catch-all. Checks no direction and never throws, so the document analysis can read
+ * which schema a generator will type before any generator has reported a spec error. Null when nothing usable is
+ * offered.
+ */
+export const pickContentType = (content: Record<string, OpenAPIV3.MediaTypeObject> | undefined): ResolvedContentType | null => {
+  const candidates = usableContentEntries(content);
+  const family = FAMILY_PRECEDENCE.find((candidate) => candidates.some(([contentType]) => familyOf(contentType) === candidate));
+  if (!family) return null;
+
+  const familyEntries = candidates.filter(([contentType]) => familyOf(contentType) === family);
+  // A concrete type is preferred to a wildcard one (ASP.NET lists `application/*+json` beside `application/json`).
+  const [contentType, mediaType] =
+    family === 'json' ? (familyEntries.find(([type]) => !type.includes('*')) ?? familyEntries[0]!) : familyEntries[0]!;
+  return {contentType, family, mediaType, familyEntries};
 };
 
 /**
- * Resolve the content-type family governing an operation's request body or response, per a fixed precedence:
- * JSON (`application/json` or `+json`, checked first so `application/vnd.api+json` is JSON, not binary) -> `text/*`
- * -> `multipart/form-data` (requests only) -> binary catch-all. Returns `null` when `content` is undefined or empty
- * (the bodyless case).
+ * The `Accept` value for a success response: the declared media types of the family the client reads (the JSON types
+ * only, when JSON is declared beside XML), comma-joined in declared order with no q-values, and wildcards as declared.
+ * Undefined when the response declares no usable content, so no `Accept` is sent.
+ */
+export const acceptedContentTypes = (content: Record<string, OpenAPIV3.MediaTypeObject> | undefined): string | undefined =>
+  pickContentType(content)
+    ?.familyEntries.map(([contentType]) => contentType)
+    .join(', ');
+
+/**
+ * Resolve the content-type family governing an operation's request body or response, by `pickContentType`'s
+ * precedence, with `text/*` allowed for responses only and `multipart/form-data` for requests only. Returns `null`
+ * when `content` is undefined or empty (the bodyless case).
  *
- * Form-urlencoded and event-stream never take part in the precedence (see `supportedContentEntries`), so a JSON type
+ * Form-urlencoded and event-stream never take part in the precedence (see `assertSomethingSupported`), so a JSON type
  * offered next to one is used. Every throw names the operation.
  */
 export const resolveContentType = (
@@ -105,40 +147,19 @@ export const resolveContentType = (
   operationId: string,
   direction: ContentDirection,
 ): ResolvedContentType | null => {
-  const candidates = supportedContentEntries(content, operationId, direction);
-  if (candidates.length === 0) return null;
-
-  // A concrete JSON type is preferred to a wildcard one (ASP.NET lists `application/*+json` beside `application/json`).
-  const jsonEntries = candidates.filter(([contentType]) => isJsonContentType(contentType));
-  const jsonEntry = jsonEntries.find(([contentType]) => !contentType.includes('*')) ?? jsonEntries[0];
-  if (jsonEntry) {
-    return {contentType: jsonEntry[0], family: 'json', mediaType: jsonEntry[1]};
+  assertSomethingSupported(content, operationId, direction);
+  const picked = pickContentType(content);
+  if (picked?.family === 'text' && direction === 'request') {
+    throw new Error(
+      `Operation '${operationId}' declares a 'text/*' request body ('${picked.contentType}'). ` +
+        `OpenCodegen does not support text/* request bodies. Use JSON or a binary content type.`,
+    );
   }
-
-  const textEntry = candidates.find(([contentType]) => isTextContentType(contentType));
-  if (textEntry) {
-    if (direction === 'request') {
-      throw new Error(
-        `Operation '${operationId}' declares a 'text/*' request body ('${textEntry[0]}'). ` +
-          `OpenCodegen does not support text/* request bodies. Use JSON or a binary content type.`,
-      );
-    }
-    return {contentType: textEntry[0], family: 'text', mediaType: textEntry[1]};
+  if (picked?.family === 'multipart' && direction === 'response') {
+    throw new Error(
+      `Operation '${operationId}' declares '${MULTIPART_FORM_DATA}' as a response content type. ` +
+        `OpenCodegen does not support multipart responses.`,
+    );
   }
-
-  const multipartEntry = candidates.find(([contentType]) => bareMediaType(contentType) === MULTIPART_FORM_DATA);
-  if (multipartEntry) {
-    if (direction === 'response') {
-      throw new Error(
-        `Operation '${operationId}' declares '${MULTIPART_FORM_DATA}' as a response content type. ` +
-          `OpenCodegen does not support multipart responses.`,
-      );
-    }
-    return {contentType: multipartEntry[0], family: 'multipart', mediaType: multipartEntry[1]};
-  }
-
-  // Binary catch-all: whatever is left (application/octet-stream, image/*, application/pdf,
-  // application/vnd.* that is not +json, or any other non-text type).
-  const [contentType, mediaType] = candidates[0]!;
-  return {contentType, family: 'binary', mediaType};
+  return picked;
 };
