@@ -1,5 +1,5 @@
 import type {CodegenConfig} from '../../../config/schema.js';
-import {isArraySchema, type Schema31} from '../../../parser/resolver.js';
+import {isArraySchema} from '../../../parser/resolver.js';
 import {firstFreeName, toCamelIdentifier} from '../../naming.js';
 import type {RawParameter} from '../../operations.js';
 import {toCamelCase, formatPropertyName, quotedKey, isValidIdentifier, jsDocLines, jsDocText, JS_RESERVED_WORDS} from '../types.js';
@@ -313,10 +313,7 @@ const methodDocLines = (op: ParsedOperation, args: DocumentedArguments): string[
 
   for (const {param, name} of args.positional) {
     lines.push(...tagLines(`@param ${name} - `, param.description || `The ${param.in} parameter '${param.name}'.`));
-    // Prefer examples[0] (OAS 3.1) over example (OAS 3.0).
-    const declared: Schema31 = param;
-    const example = Array.isArray(declared.examples) && declared.examples.length > 0 ? declared.examples[0] : declared.example;
-    if (example !== undefined) lines.push(...tagLines('@example ', JSON.stringify(example)));
+    if (param.exampleValue !== undefined) lines.push(...tagLines('@example ', JSON.stringify(param.exampleValue)));
   }
   if (args.hasBody) lines.push(...tagLines('@param body - ', op.requestBody?.description || 'The request body.'));
 

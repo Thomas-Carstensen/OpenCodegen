@@ -77,7 +77,19 @@ export const isErrorCode = (code: string): boolean =>
  */
 export interface RawParameter extends OpenAPIV3.ParameterObject {
   resolvedSchema?: OpenAPIV3.SchemaObject;
+  /** The value to show as the parameter's example: its first `examples` entry's (a `$ref` resolved), else `example`. */
+  exampleValue?: unknown;
 }
+
+/**
+ * A parameter's example for documentation. A parameter's `examples` is a map of name to Example Object (or a `$ref` to
+ * one under `components.examples`), not the array a 3.1 schema declares, so the first entry with a `value` is taken.
+ * An entry with only an `externalValue` has nothing to show, so `example` is the fallback, as when `examples` is absent.
+ */
+const parameterExample = (doc: OpenAPIV3.Document, param: OpenAPIV3.ParameterObject): unknown => {
+  const values = Object.values(param.examples ?? {}).map((entry) => resolveIfRef<OpenAPIV3.ExampleObject>(doc, entry).value);
+  return values.find((value) => value !== undefined) ?? param.example;
+};
 
 /**
  * Raw, language-neutral per-operation data for a language generator to derive its own method signature, naming, and body from.
@@ -222,6 +234,7 @@ export const walkOperations = (doc: OpenAPIV3.Document): RawOperation[] => {
         (param): RawParameter => ({
           ...param,
           resolvedSchema: param.schema ? resolveIfRef<OpenAPIV3.SchemaObject>(doc, param.schema) : undefined,
+          exampleValue: parameterExample(doc, param),
         }),
       );
 

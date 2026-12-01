@@ -919,32 +919,47 @@ describe('OAS 3.1 nullable via type array in clients', () => {
 });
 
 describe('OAS examples preference in method JSDoc', () => {
-  test('examples array preferred over example in path parameter JSDoc (OAS 3.1 style)', () => {
+  const docWithIdExamples = (
+    examples: Record<string, OpenAPIV3.ExampleObject | OpenAPIV3.ReferenceObject>,
+    componentExamples: Record<string, OpenAPIV3.ExampleObject> = {},
+  ): OpenAPIV3.Document => {
     const doc = createDoc({
       '/pets/{id}': {
         get: {
           tags: ['pets'],
           operationId: 'getPet',
-          parameters: [
-            {
-              in: 'path',
-              name: 'id',
-              required: true,
-              schema: {type: 'string'},
-              example: 'old-example',
-              examples: ['preferred-example'],
-            } as unknown as import('openapi-types').OpenAPIV3.ParameterObject,
-          ],
+          parameters: [{in: 'path', name: 'id', required: true, schema: {type: 'string'}, example: 'old-example', examples}],
           responses: {'200': {description: 'OK'}},
         },
       },
     });
+    return {...doc, components: {...doc.components, examples: componentExamples}};
+  };
 
-    const files = generateClients(doc, defaultConfig);
-    const content = files.get('pets-client.ts')!;
+  test('the first entry of a parameter examples map is preferred over example', () => {
+    const doc = docWithIdExamples({short: {value: 'preferred-example'}, long: {value: 'second-example'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
 
     expect(content).toContain('@example "preferred-example"');
     expect(content).not.toContain('@example "old-example"');
+    expect(content).not.toContain('second-example');
+  });
+
+  test('an examples entry that is a $ref is resolved under components.examples', () => {
+    const doc = docWithIdExamples({shared: {$ref: '#/components/examples/PetId'}}, {PetId: {value: 'pet-from-components'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain('@example "pet-from-components"');
+  });
+
+  test('an examples map whose entries have only an externalValue falls back to example', () => {
+    const doc = docWithIdExamples({remote: {externalValue: 'https://example.test/pet.json'}});
+
+    const content = generateClients(doc, defaultConfig).get('pets-client.ts')!;
+
+    expect(content).toContain('@example "old-example"');
   });
 
   test('example used when examples absent in path parameter JSDoc', () => {

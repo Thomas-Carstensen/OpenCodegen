@@ -73,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Own properties beside `allOf` were dropped**, which left most Dalux types empty. They are kept in both languages, and `dates.ts` covers their dates.
 - **`allOf` with several refs**: TypeScript extends all of them (`interface X extends A, B`), and C# keeps the first as the base class and flattens the others through every level of their own `allOf`.
 - **An inline type in an inherited schema was generated once per inheriting type.** It is generated once, under the schema that owns the property.
-- **Percent-encoded and `~0`/`~1`-escaped `$ref` names** resolve to their schema.
+- **Percent-encoded and `~0`/`~1`-escaped `$ref` names** resolve to their schema. A `$ref` that writes a key's `%` or `~` unencoded (`#/components/schemas/Discount%`) still resolves to that key as written, as in 0.4.0.
+- **A parameter's `examples` was read as an array**, so its `@example` JSDoc was missing or taken from `example` instead. It is read as the map OpenAPI declares: the first entry with a `value`, a `$ref` to `components.examples` resolved.
 - **TypeScript inline objects inherited the enclosing discriminator narrowing.**
 - **A TypeScript date query parameter with an identifier-shaped name** generated a quoted key and a redundant `params?.` after a `params ?` test.
 - **A generated file could overwrite another.** Two C# tags whose client files differ only in case (`PetStore`, `Petstore`) wrote one file on Windows and macOS, and `aggregateClientName: 'Types'` replaced `Types.cs`. Every generated file name is now checked ignoring case, and a clash stops generation naming both files' sources and the `tagName` hook or `aggregateClientName` that renames one.

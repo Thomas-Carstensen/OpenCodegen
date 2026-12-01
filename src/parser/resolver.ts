@@ -63,8 +63,8 @@ export const withType = (schema: OpenAPIV3.SchemaObject, type: string): OpenAPIV
 
 /**
  * OAS 3.1 fields `openapi-types` does not declare (or declares as 3.0 has them), read through one shape everywhere.
- * A schema or a parameter is assignable to it, so a reader needs no cast. `examples` is `unknown`, since a parameter
- * declares it as a map and a 3.1 schema as an array.
+ * A schema is assignable to it, so a reader needs no cast. `examples` is a 3.1 schema's array. A parameter's `examples`
+ * is a map, which `openapi-types` declares correctly and `walkOperations` reads (`RawParameter.exampleValue`).
  */
 export interface Schema31 {
   $dynamicRef?: string;
